@@ -495,31 +495,46 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
     Transaction transaction(impl->db);
     if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
     if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
-    const auto validate = [&](const ScorePosition& position) {
-        auto measure = impl->get(position.measureId);
-        if (!validPositionOffset(position.beatOffset, measure.data.timeSignature))
-            throw ScoreError("InvalidPosition", "invalid tempo point position");
+    struct OffsetLess
+    {
+        bool operator()(const std::string& a, const std::string& b) const { return compareOffsets(a, b) < 0; }
     };
-    const auto erase = [&](const ScorePosition& position) {
-        validate(position);
-        Statement q(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
-        q.text(1, position.measureId);
-        std::vector<std::string> matches;
-        while (q.step())
-            if (compareOffsets(q.text(0), position.beatOffset) == 0) matches.push_back(q.text(0));
-        for (const auto& offset : matches)
+    struct Candidate
+    {
+        std::string timeSignature;
+        std::map<std::string, double, OffsetLess> points;
+    };
+    std::map<std::string, Candidate> candidates;
+    const auto candidate = [&](const ScorePosition& position) -> Candidate& {
+        auto [it, inserted] = candidates.try_emplace(position.measureId);
+        if (inserted)
         {
-            Statement d(impl->db, "DELETE FROM tempo_points WHERE measure_id=? AND offset=?");
-            d.text(1, position.measureId); d.text(2, offset); d.step();
+            it->second.timeSignature = impl->get(position.measureId).data.timeSignature;
+            Statement q(impl->db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
+            q.text(1, position.measureId);
+            while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
         }
+        if (!validPositionOffset(position.beatOffset, it->second.timeSignature))
+            throw ScoreError("InvalidPosition", "invalid tempo point position");
+        return it->second;
     };
-    for (const auto& position : deletePoints) erase(position);
+    for (const auto& position : deletePoints) candidate(position).points.erase(position.beatOffset);
     for (const auto& point : upsertPoints)
     {
         if (!std::isfinite(point.bpm) || point.bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
-        erase(point.position);
-        Statement q(impl->db, "INSERT INTO tempo_points VALUES(?,?,?)");
-        q.text(1, point.position.measureId); q.text(2, point.position.beatOffset); q.real(3, point.bpm); q.step();
+        auto& points = candidate(point.position).points;
+        points.erase(point.position.beatOffset);
+        points.emplace(point.position.beatOffset, point.bpm);
+    }
+    for (const auto& [measureId, state] : candidates)
+    {
+        Statement remove(impl->db, "DELETE FROM tempo_points WHERE measure_id=?");
+        remove.text(1, measureId); remove.step();
+        for (const auto& [offset, bpm] : state.points)
+        {
+            Statement q(impl->db, "INSERT INTO tempo_points VALUES(?,?,?)");
+            q.text(1, measureId); q.text(2, offset); q.real(3, bpm); q.step();
+        }
     }
     Statement update(impl->db, "UPDATE tempo_default SET bpm=? WHERE id=1");
     update.real(1, defaultBpm); update.step();
@@ -591,6 +606,63 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             result->bytes += bytes;
             result->measures.push_back(std::move(measure));
         }
+        {
+            Statement qDefault(impl->db, "SELECT bpm FROM tempo_default WHERE id=1");
+            if (!qDefault.step()) throw ScoreError("StorageError", "missing tempo default");
+            result->initialBpm = qDefault.real(0);
+            Statement prior(impl->db,
+                "SELECT p.offset,p.bpm FROM tempo_points p JOIN measures m ON m.id=p.measure_id "
+                "WHERE m.order_key=(SELECT MAX(m2.order_key) FROM measures m2 "
+                "WHERE m2.order_key<? AND EXISTS(SELECT 1 FROM tempo_points p2 WHERE p2.measure_id=m2.id))");
+            prior.integer(1, start);
+            std::string latest;
+            while (prior.step())
+            {
+                const auto offset = prior.text(0);
+                if (latest.empty() || compareOffsets(latest, offset) < 0)
+                {
+                    latest = offset;
+                    result->initialBpm = prior.real(1);
+                }
+            }
+        }
+        const auto end = parseKey(result->measures.back().orderKey);
+        Statement countPoints(impl->db,
+            "SELECT COUNT(*) FROM tempo_points p JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=?");
+        countPoints.integer(1, start); countPoints.integer(2, end); countPoints.step();
+        const auto pointCount = static_cast<std::uint64_t>(countPoints.integer(0));
+        if (pointCount > (impl->options.maxReadAheadBytes - result->bytes) / sizeof(TempoPoint))
+            throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+        result->tempoPoints.reserve(static_cast<std::size_t>(pointCount));
+        const auto capacityBytes = result->tempoPoints.capacity() * sizeof(TempoPoint);
+        if (capacityBytes > impl->options.maxReadAheadBytes - result->bytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+        result->bytes += capacityBytes;
+        Statement points(impl->db,
+            "SELECT p.measure_id,p.offset,p.bpm,m.order_key FROM tempo_points p "
+            "JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=? ORDER BY m.order_key");
+        points.integer(1, start); points.integer(2, end);
+        Key previousKey = 0;
+        std::size_t groupStart = 0;
+        const auto sortGroup = [&] {
+            std::sort(result->tempoPoints.begin() + groupStart, result->tempoPoints.end(),
+                      [](const TempoPoint& a, const TempoPoint& b) {
+                          return compareOffsets(a.position.beatOffset, b.position.beatOffset) < 0;
+                      });
+        };
+        while (points.step())
+        {
+            const auto key = points.integer(3);
+            if (previousKey && key != previousKey) { sortGroup(); groupStart = result->tempoPoints.size(); }
+            previousKey = key;
+            TempoPoint point{{points.text(0), points.text(1)}, points.real(2)};
+            const auto bytes = point.position.measureId.capacity() + point.position.beatOffset.capacity() + 2;
+            if (bytes > impl->options.maxReadAheadBytes - result->bytes)
+                throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+            result->bytes += bytes;
+            result->tempoPoints.push_back(std::move(point));
+        }
+        sortGroup();
         exec(impl->db, "COMMIT");
         return result;
     }

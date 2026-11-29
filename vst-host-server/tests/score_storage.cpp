@@ -1,10 +1,13 @@
 #include "score_stream.h"
+#include "read_ahead_queue.h"
 
 #include <chrono>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 using namespace humming;
 namespace fs = std::filesystem;
@@ -73,15 +76,61 @@ int main()
         stream.applyScoreBatch({ReplaceMeasureRange{second, 1, {changed}}}, 2);
         require(snapshot->measures[1].data.notes[0].duration == "1/1", "snapshot remains immutable");
         expect("ReadAheadLimitReached", [&] { stream.readAhead(first, 3); });
+        stream.updateTempoMap(90, {{{first, "1/1"}, 110}, {{second, "1/1"}, 100}, {{second, "1/2"}, 105}}, {}, 3);
+        const auto tempoSnapshot = stream.readAhead(second, 1);
+        require(tempoSnapshot->revision == 4 && tempoSnapshot->initialBpm == 110 &&
+                tempoSnapshot->tempoPoints.size() == 2 && tempoSnapshot->tempoPoints[0].bpm == 105 &&
+                tempoSnapshot->tempoPoints[1].bpm == 100,
+                "snapshot contains preceding effective tempo and ordered local points");
+        ReadAheadQueue queue(options.maxReadAheadBytes, options.maxReadAheadMeasures);
+        queue.publish(tempoSnapshot);
+        require(queue.bytes() == tempoSnapshot->bytes, "queue metrics");
+        expect("ReadAheadLimitReached", [&] { queue.publish(tempoSnapshot); });
+        require(queue.take() == tempoSnapshot && queue.bytes() == 0 && !queue.take(),
+                "single-slot queue returns immutable snapshot and releases capacity");
+        queue.publish(tempoSnapshot);
+        require(queue.take() == tempoSnapshot, "queue can be replenished");
+        std::atomic<bool> ordered{true}, done{false};
+        std::thread producer([&] {
+            for (int i = 0; i < 1000; ++i)
+            {
+                auto item = std::make_shared<ReadAhead>(*tempoSnapshot);
+                item->revision = i;
+                for (;;)
+                {
+                    try { queue.publish(item); break; }
+                    catch (const ScoreError& e)
+                    {
+                        if (e.code != "ReadAheadLimitReached") { ordered = false; done = true; return; }
+                        std::this_thread::yield();
+                    }
+                }
+            }
+            done = true;
+        });
+        for (int i = 0; i < 1000; ++i)
+        {
+            std::shared_ptr<const ReadAhead> item;
+            while (!(item = queue.take()) && !done) std::this_thread::yield();
+            if (!item && done) item = queue.take();
+            if (!item) { ordered = false; break; }
+            if (item->revision != i) ordered = false;
+        }
+        producer.join();
+        require(ordered && queue.bytes() == 0, "SPSC handoff preserves order under contention");
     }
     {
         options.maxReadAheadBytes = 16;
         options.maxHotBytes = 1;
         options.maxArchiveBytes = archivedBytes;
+        const auto orphan = fs::path(options.archiveDirectory) / "crash-orphan.seg";
+        { std::ofstream out(orphan, std::ios::binary); out << "orphan"; }
         ScoreStream reopened(db, capabilities, options);
         require(reopened.getMeasure(first).data.notes[0].duration == "2/1", "archive survives reopen and lower hot limit");
+        require(reopened.storageMetrics().archiveBytes == archivedBytes + 6 && fs::exists(orphan),
+                "orphaned segment is counted and retained");
         expect("ReadAheadLimitReached", [&] { reopened.readAhead(first, 1); });
-        expect("StorageLimitReached", [&] { reopened.applyScoreBatch({AppendMeasures{{good}}}, 3); });
+        expect("StorageLimitReached", [&] { reopened.applyScoreBatch({AppendMeasures{{good}}}, 4); });
     }
     {
         StorageOptions batchOptions;
@@ -99,7 +148,9 @@ int main()
     {
         StorageOptions loadOptions;
         ScoreStream stream(":memory:", capabilities, loadOptions);
-        std::vector<MeasureData> many(4096, good);
+        auto stress = good;
+        stress.notes.assign(16, good.notes[0]);
+        std::vector<MeasureData> many(4096, stress);
         auto inserted = stream.applyScoreBatch({AppendMeasures{many}}, 0).inserted;
         require(inserted.size() == many.size(), "long score append");
         std::uint64_t largest = 0;
@@ -111,6 +162,25 @@ int main()
             largest = std::max(largest, view->bytes);
         }
         require(largest > 0, "snapshot accounting exercised");
+    }
+    {
+        StorageOptions limits;
+        ScoreStream stream(":memory:", capabilities, limits);
+        auto dense = good;
+        dense.notes.assign(400, good.notes[0]);
+        auto inserted = stream.applyScoreBatch({AppendMeasures{std::vector<MeasureData>(128, dense)}}, 0).inserted;
+        require(stream.readAhead(inserted[0].id, 32)->bytes <= limits.maxReadAheadBytes, "dense bounded window");
+        expect("ReadAheadLimitReached", [&] { stream.readAhead(inserted[0].id, 128); });
+    }
+    {
+        StorageOptions limits;
+        limits.maxReadAheadBytes = 1024;
+        ScoreStream stream(":memory:", capabilities, limits);
+        const auto id = stream.applyScoreBatch({AppendMeasures{{good}}}, 0).inserted[0].id;
+        std::vector<TempoPoint> points;
+        for (int i = 0; i < 20; ++i) points.push_back({{id, std::to_string(i) + "/20"}, 100});
+        stream.updateTempoMap(120, points, {}, 1);
+        expect("ReadAheadLimitReached", [&] { stream.readAhead(id, 1); });
     }
     }
     catch (const std::exception& e)

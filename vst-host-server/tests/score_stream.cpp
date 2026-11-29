@@ -59,7 +59,17 @@ int main()
         expect("MeasureNotFound", [&] { stream.applyScoreBatch({InsertMeasuresBefore{"missing", {good}}}, rev); });
         expect("RevisionConflict", [&] { stream.applyScoreBatch({AppendMeasures{{good}}}, rev - 1); });
         expect("InvalidArgument", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 2, {good}}}, rev); });
-        expect("InvalidScore", [&] { stream.applyScoreBatch({AppendMeasures{{good}}, ReplaceMeasureRange{first, 1, {invalid}}}, rev); });
+        try
+        {
+            stream.applyScoreBatch({AppendMeasures{{good}}, ReplaceMeasureRange{first, 1, {invalid}}}, rev);
+            require(false, "expected invalid score");
+        }
+        catch (const ScoreError& e)
+        {
+            require(e.code == "InvalidScore" && e.details.size() == 1 && e.details[0].measureId == first &&
+                    e.details[0].noteIndex == 0 && e.details[0].reason == "beat offset outside measure",
+                    "invalid batch returns precise note location");
+        }
         require(stream.revision() == rev && stream.getMeasure(first).data.notes[0].beatOffset == "0/1", "invalid batch rolls back");
         stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {invalid}}, ReplaceMeasureRange{first, 1, {good}}}, rev);
         require(stream.revision() == rev + 1, "validate only final state");
@@ -82,6 +92,12 @@ int main()
         MeasureData shorter{"1/16", {}};
         expect("InvalidScore", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {shorter}}}, tempoRevision); });
         require(stream.revision() == tempoRevision && stream.getTempoMap().defaultBpm == 96.5, "invalid tempo and score roll back");
+        std::vector<TempoPoint> manyPoints;
+        for (int i = 999; i >= 0; --i) manyPoints.push_back({{first, std::to_string(i) + "/1000"}, 101.0 + i});
+        stream.updateTempoMap(96.5, manyPoints, {}, tempoRevision);
+        tempo = stream.getTempoMap();
+        require(tempo.points.size() == 1000 && tempo.points.front().bpm == 101 &&
+                tempo.points.back().bpm == 1100, "bulk tempo upserts preserve exact position ordering");
     }
     {
         ScoreStream a(path, capabilities), b(path, capabilities);

@@ -56,6 +56,8 @@ int main()
     playback.next = {id, "1/1"};
     result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2})");
     require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "1/1", "tempo uses next unrendered position");
+    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":3,"requestId":"x"})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 3, "tempo payload rejects requestId");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"4/1"}})");
     require(result["error"]["code"] == "InvalidPosition", "invalid playback start rejected");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"1/1"}})");

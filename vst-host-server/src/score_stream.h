@@ -74,6 +74,8 @@ struct ReadAhead
 {
     std::int64_t revision;
     std::vector<Measure> measures;
+    double initialBpm;
+    std::vector<TempoPoint> tempoPoints;
     std::uint64_t bytes;
 };
 

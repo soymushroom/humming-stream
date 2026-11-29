@@ -14,8 +14,16 @@ old and orphaned segment files, which are never silently deleted. Archived edits
 write and flush a new segment before committing the SQLite manifest. The caller
 is responsible for scheduling archival and replacing old snapshots off the
 playback thread; no database or filesystem access is needed to read a snapshot.
-The storage test traverses 4,096 measures in 128-measure snapshots; it checks
-snapshot accounting, not sustained disk throughput or production-scale sizing.
+Snapshots include their revision, effective tempo before the first measure, and
+the tempo points within the window. `ReadAheadQueue` is a bounded single-slot,
+single-producer/single-consumer handoff; the playback owner must release older
+snapshots instead of retaining an unbounded history.
+The storage test traverses 4,096 measures with 16 notes each in 128-measure
+snapshots, and tests a dense window against the 8 MiB cap. The 8 MiB window
+provides headroom above this workload; 64 MiB leaves room for several such hot
+windows, and 1 GiB provides 16 times the hot payload budget for archival.
+These are conservative starting limits, not sustained disk-throughput or
+production-scale sizing results.
 
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.
