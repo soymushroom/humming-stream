@@ -1,0 +1,123 @@
+#include "score_types.h"
+
+#include <algorithm>
+#include <string_view>
+
+namespace humming
+{
+namespace
+{
+struct Fraction
+{
+    bool negative = false;
+    std::string numerator;
+    std::string denominator;
+};
+
+bool decimal(std::string_view input, std::string& output)
+{
+    if (input.empty() || !std::all_of(input.begin(), input.end(),
+        [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+    const auto first = input.find_first_not_of('0');
+    output = first == std::string_view::npos ? "0" : std::string(input.substr(first));
+    return true;
+}
+
+bool fraction(std::string_view input, Fraction& value)
+{
+    const auto slash = input.find('/');
+    if (slash == std::string_view::npos || input.find('/', slash + 1) != std::string_view::npos)
+        return false;
+    auto numerator = input.substr(0, slash);
+    if (!numerator.empty() && numerator.front() == '-')
+    {
+        value.negative = true;
+        numerator.remove_prefix(1);
+    }
+    if (!decimal(numerator, value.numerator) ||
+        !decimal(input.substr(slash + 1), value.denominator) || value.denominator == "0")
+        return false;
+    if (value.numerator == "0")
+        value.negative = false;
+    return true;
+}
+
+// Decimal multiplication keeps comparisons exact without a machine-integer limit.
+std::string multiply(const std::string& a, const std::string& b)
+{
+    std::vector<unsigned> digits(a.size() + b.size(), 0);
+    for (std::size_t i = a.size(); i-- > 0;)
+        for (std::size_t j = b.size(); j-- > 0;)
+            digits[i + j + 1] += static_cast<unsigned>(a[i] - '0') *
+                                 static_cast<unsigned>(b[j] - '0');
+    for (std::size_t i = digits.size(); i-- > 1;)
+    {
+        digits[i - 1] += digits[i] / 10;
+        digits[i] %= 10;
+    }
+    std::string result;
+    bool leading = true;
+    for (const auto digit : digits)
+    {
+        if (digit != 0 || !leading)
+        {
+            result.push_back(static_cast<char>('0' + digit));
+            leading = false;
+        }
+    }
+    return result.empty() ? "0" : result;
+}
+
+bool lessUnsigned(const std::string& a, const std::string& b)
+{
+    return a.size() != b.size() ? a.size() < b.size() : a < b;
+}
+}
+
+std::vector<ValidationError> validateMeasure(
+    const Measure& measure, const NotationCapabilities& capabilities)
+{
+    std::vector<ValidationError> errors;
+    Fraction signature;
+    if (!fraction(measure.data.timeSignature, signature) || signature.negative ||
+        signature.numerator == "0")
+    {
+        errors.push_back({measure.id, std::nullopt, "invalid time signature"});
+        return errors;
+    }
+
+    for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
+    {
+        const auto& note = measure.data.notes[i];
+        const auto fail = [&](const char* reason) { errors.push_back({measure.id, i, reason}); };
+        Fraction offset;
+        if (!fraction(note.beatOffset, offset) || offset.negative)
+            fail("invalid beat offset");
+        else if (!lessUnsigned(multiply(offset.numerator, signature.denominator),
+                               multiply(multiply(signature.numerator, "4"), offset.denominator)))
+            fail("beat offset outside measure");
+
+        Fraction duration;
+        if (!fraction(note.duration, duration) || duration.negative || duration.numerator == "0")
+            fail("invalid duration");
+
+        if (note.kind == "chord")
+        {
+            const auto chord = capabilities.chords.find(note.notation);
+            if (chord == capabilities.chords.end() || !chord->second.contains(note.articulation))
+                fail("unsupported chord or articulation");
+        }
+        else if (note.kind == "singleNote")
+        {
+            if (!capabilities.singleNotes.contains(note.notation) ||
+                !capabilities.singleNoteArticulations.contains(note.articulation) ||
+                note.articulation != "normal")
+                fail("unsupported single note or articulation");
+        }
+        else
+            fail("unsupported note kind");
+    }
+    return errors;
+}
+}

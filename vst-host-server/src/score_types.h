@@ -1,0 +1,57 @@
+#pragma once
+
+#include <cstddef>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace humming
+{
+struct ScoreNote
+{
+    std::string beatOffset;
+    std::string duration;
+    std::string kind;
+    std::string notation;
+    std::string articulation;
+};
+
+struct MeasureData
+{
+    std::string timeSignature;
+    std::vector<ScoreNote> notes;
+};
+
+struct Measure
+{
+    std::string id;
+    std::string orderKey;
+    MeasureData data;
+};
+
+struct ScorePosition
+{
+    std::string measureId;
+    std::string beatOffset;
+};
+
+// Populated by the instrument profile; an empty set never implies support.
+struct NotationCapabilities
+{
+    std::map<std::string, std::set<std::string>> chords;
+    std::set<std::string> singleNotes;
+    std::set<std::string> singleNoteArticulations;
+};
+
+struct ValidationError
+{
+    std::string measureId;
+    std::optional<std::size_t> noteIndex;
+    std::string reason;
+};
+
+std::vector<ValidationError> validateMeasure(
+    const Measure& measure, const NotationCapabilities& capabilities);
+}

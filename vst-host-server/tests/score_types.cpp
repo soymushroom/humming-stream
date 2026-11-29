@@ -1,0 +1,56 @@
+#include "score_types.h"
+
+#include <cstdlib>
+#include <iostream>
+
+using namespace humming;
+
+void require(bool condition, const char* message)
+{
+    if (!condition)
+    {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+
+int main()
+{
+    const NotationCapabilities capabilities{
+        {{"C", {"strumDown"}}}, {"C4"}, {"normal"}
+    };
+    Measure measure{"id", "order", {"4/4", {{"3/1", "5/1", "singleNote", "C4", "normal"}}}};
+    require(validateMeasure(measure, capabilities).empty(), "cross-bar duration must be valid");
+
+    measure.data.notes[0].beatOffset = "4/1";
+    auto errors = validateMeasure(measure, capabilities);
+    require(errors.size() == 1 && errors[0].measureId == "id" &&
+            errors[0].noteIndex == 0 && errors[0].reason == "beat offset outside measure",
+            "end boundary must be rejected with location");
+    measure.data.notes[0].beatOffset = "3999999999999999999999999999999/1000000000000000000000000000000";
+    require(validateMeasure(measure, capabilities).empty(), "large fractions must compare exactly");
+    measure.data.timeSignature = "3/4";
+    require(!validateMeasure(measure, capabilities).empty(), "new signature must revalidate notes");
+    measure.data.notes[0].beatOffset = "2/1";
+    require(validateMeasure(measure, capabilities).empty(), "simultaneous valid note and signature");
+    measure.data.notes[0].duration = "0/1";
+    require(!validateMeasure(measure, capabilities).empty(), "zero duration must fail");
+    measure.data.notes[0].duration = "1/0";
+    require(!validateMeasure(measure, capabilities).empty(), "zero denominator must fail");
+    measure.data.notes[0].duration = "1/1";
+    measure.data.notes[0].beatOffset = "-1/4";
+    require(!validateMeasure(measure, capabilities).empty(), "negative offset must fail");
+    measure.data.notes[0].beatOffset = "0/1";
+    measure.data.notes[0].notation = "D4";
+    require(!validateMeasure(measure, capabilities).empty(), "unavailable pitch must fail");
+    measure.data.notes[0].notation = "C4";
+    measure.data.notes[0].articulation = "strumDown";
+    require(!validateMeasure(measure, capabilities).empty(), "single-note strum must fail");
+    measure.data.notes[0] = {"0/1", "1/1", "chord", "Am", "strumDown"};
+    require(!validateMeasure(measure, capabilities).empty(), "unknown chord must fail");
+    measure.data.notes[0].notation = "C";
+    require(validateMeasure(measure, capabilities).empty(), "explicit capability must pass");
+    measure.data.timeSignature = "0/4";
+    errors = validateMeasure(measure, capabilities);
+    require(errors.size() == 1 && !errors[0].noteIndex, "invalid signature has measure location");
+}

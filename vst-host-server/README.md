@@ -1,6 +1,13 @@
 # C++ backend bootstrap
 
-This directory is the build/test foundation for later ScoreStream and VST host work. It intentionally contains no score or plugin logic.
+This directory contains the backend bootstrap and score data/validation foundation.
+The ScoreStream, durable storage, tempo map, API/MCP adapters, playback, and plugin
+host are not implemented yet; the bootstrap executable does not expose score commands.
+
+The score validator accepts compact fraction strings and checks note starts against
+the time signature exactly, without requiring the note end to fit inside the measure.
+Supported notation is supplied explicitly via `NotationCapabilities`; no
+Hummingbird chord or pitch mapping is assumed.
 
 ## Locked dependencies
 
