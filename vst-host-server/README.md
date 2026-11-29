@@ -2,8 +2,9 @@
 
 This directory contains the backend bootstrap, score validation, and an initial
 SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
-API/MCP adapters, playback, and plugin host are not implemented yet; the
-bootstrap executable does not expose score commands.
+The WebSocket and MCP adapters share a command dispatcher. Playback and the
+plugin host are not implemented yet; playback commands requiring the engine
+return `PlaybackUnavailable`.
 
 The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
 and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
@@ -17,7 +18,10 @@ playback thread; no database or filesystem access is needed to read a snapshot.
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.
 Supported notation is supplied explicitly via `NotationCapabilities`; no
-Hummingbird chord or pitch mapping is assumed.
+unverified Hummingbird chord mapping is assumed.
+The server exposes only single-note Normal Key notation in the documented
+E3–C7 range (Hummingbird manual p.16); no chord is exposed until its mapping is
+verified. This describes input capability, not a claim that playback is verified.
 Single notes require an uppercase A–G, optional ASCII `#` or `b`, and an octave
 in the Hummingbird convention (`E1` corresponds to MIDI 40), in addition to
 being present in the supplied capabilities. The representable MIDI range is
@@ -53,10 +57,30 @@ $ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\Co
 
 The Windows backend GitHub Actions workflow also fetches dependencies and builds and tests both configurations on a fresh Windows 2022 runner.
 
-The bootstrap executable can be run with:
+Start the score server from this directory so `score_stream.db` and
+`score_archive` stay in the project directory:
 
 ```powershell
+Set-Location vst-host-server
 & C:\Users\$env:USERNAME\hs14-build\Debug\humming_stream_server.exe
 ```
 
-Expected output: `humming_stream_server bootstrap ready`.
+The WebSocket API listens only on `127.0.0.1:8765`; send a JSON command with a
+`type` field. `--mcp` additionally serves newline-delimited MCP JSON-RPC on
+standard input/output in the same process, and exits when stdin closes. Both
+adapters use the same stream and revision checks. Writes return the new
+revision; obtain a fresh revision before retrying a failed or uncertain write.
+Score and tempo payloads do not accept `requestId`. Commands are limited to
+1 MiB and JSON nesting depth 64.
+
+For example:
+
+```json
+{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]}
+```
+
+In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
+`listMeasures`, `getMeasure`, `getTempoMap`, `updateTempoMap`,
+`getNotationCapabilities`, `getPlaybackStatus`, `startPlayback`, and
+`setPlaybackTempo` share the same argument names. Archival and snapshot
+replenishment are internal integration boundaries, not remote commands.

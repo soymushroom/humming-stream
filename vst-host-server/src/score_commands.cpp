@@ -1,0 +1,311 @@
+#include "score_commands.h"
+
+#include <cmath>
+#include <limits>
+#include <set>
+
+namespace humming
+{
+namespace
+{
+using V = juce::var;
+using A = juce::Array<V>;
+
+V object() { return V(new juce::DynamicObject()); }
+void put(V& v, const char* key, const V& value) { v.getDynamicObject()->setProperty(key, value); }
+V text(const std::string& s) { return V(juce::String::fromUTF8(s.c_str(), static_cast<int>(s.size()))); }
+V integer(std::int64_t n) { return V(static_cast<juce::int64>(n)); }
+void fields(const V& v, std::initializer_list<const char*> names)
+{
+    auto* obj = v.getDynamicObject();
+    if (!obj) throw ScoreError("InvalidArgument", "expected object");
+    std::set<std::string> allowed;
+    for (auto n : names) allowed.insert(n);
+    for (const auto& property : obj->getProperties())
+        if (!allowed.contains(property.name.toString().toStdString()))
+            throw ScoreError("InvalidArgument", "unexpected field: " + property.name.toString().toStdString());
+}
+V property(const V& v, const char* name)
+{
+    auto* obj = v.getDynamicObject();
+    if (!obj || !obj->hasProperty(name)) throw ScoreError("InvalidArgument", std::string("missing field: ") + name);
+    return obj->getProperty(name);
+}
+std::string string(const V& v)
+{
+    if (!v.isString()) throw ScoreError("InvalidArgument", "expected string");
+    return v.toString().toStdString();
+}
+std::int64_t numberInteger(const V& v)
+{
+    if (!v.isInt() && !v.isInt64()) throw ScoreError("InvalidArgument", "expected integer");
+    return static_cast<juce::int64>(v);
+}
+double number(const V& v)
+{
+    if (!v.isInt() && !v.isInt64() && !v.isDouble()) throw ScoreError("InvalidArgument", "expected number");
+    const auto value = static_cast<double>(v);
+    if (!std::isfinite(value)) throw ScoreError("InvalidArgument", "number must be finite");
+    return value;
+}
+const A& array(const V& v)
+{
+    const auto* a = v.getArray();
+    if (!a) throw ScoreError("InvalidArgument", "expected array");
+    if (a->size() > 10000) throw ScoreError("InvalidArgument", "array too large");
+    return *a;
+}
+ScorePosition position(const V& v)
+{
+    fields(v, {"measureId", "beatOffset"});
+    return {string(property(v, "measureId")), string(property(v, "beatOffset"))};
+}
+V positionJson(const ScorePosition& p)
+{
+    auto o = object(); put(o, "measureId", text(p.measureId)); put(o, "beatOffset", text(p.beatOffset)); return o;
+}
+MeasureData measureData(const V& v)
+{
+    fields(v, {"timeSignature", "notes"});
+    MeasureData result{string(property(v, "timeSignature")), {}};
+    auto notes = property(v, "notes");
+    for (const auto& n : array(notes))
+    {
+        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation"});
+        result.notes.push_back({string(property(n, "beatOffset")), string(property(n, "duration")),
+            string(property(n, "kind")), string(property(n, "notation")), string(property(n, "articulation"))});
+    }
+    return result;
+}
+std::vector<MeasureData> measures(const V& v)
+{
+    std::vector<MeasureData> result;
+    for (const auto& m : array(v)) result.push_back(measureData(m));
+    return result;
+}
+V measureJson(const Measure& m)
+{
+    auto o = object(); put(o, "id", text(m.id)); put(o, "orderKey", text(m.orderKey));
+    put(o, "timeSignature", text(m.data.timeSignature));
+    A notes;
+    for (const auto& n : m.data.notes)
+    {
+        auto item = object();
+        put(item, "beatOffset", text(n.beatOffset)); put(item, "duration", text(n.duration));
+        put(item, "kind", text(n.kind)); put(item, "notation", text(n.notation));
+        put(item, "articulation", text(n.articulation)); notes.add(item);
+    }
+    put(o, "notes", V(notes)); return o;
+}
+V errorJson(const ScoreError& e)
+{
+    auto o = object(); auto error = object(); put(error, "code", text(e.code)); put(error, "message", text(e.what()));
+    A details;
+    for (const auto& d : e.details)
+    {
+        auto item = object(); put(item, "measureId", text(d.measureId));
+        if (d.noteIndex) put(item, "noteIndex", integer(static_cast<std::int64_t>(*d.noteIndex)));
+        put(item, "reason", text(d.reason)); details.add(item);
+    }
+    put(error, "details", V(details)); put(o, "error", error); return o;
+}
+std::vector<ScoreOperation> operations(const V& v)
+{
+    std::vector<ScoreOperation> result;
+    for (const auto& o : array(v))
+    {
+        const auto name = string(property(o, "op"));
+        if (name == "appendMeasures")
+        {
+            fields(o, {"op", "measures"});
+            result.push_back(AppendMeasures{measures(property(o, "measures"))});
+        }
+        else if (name == "insertMeasuresBefore")
+        {
+            fields(o, {"op", "beforeMeasureId", "measures"});
+            result.push_back(InsertMeasuresBefore{string(property(o, "beforeMeasureId")), measures(property(o, "measures"))});
+        }
+        else if (name == "replaceMeasureRange")
+        {
+            fields(o, {"op", "firstMeasureId", "measureCount", "replacementMeasures"});
+            const auto count = numberInteger(property(o, "measureCount"));
+            if (count < 1 || count > 10000) throw ScoreError("InvalidArgument", "invalid measure count");
+            result.push_back(ReplaceMeasureRange{string(property(o, "firstMeasureId")), static_cast<std::size_t>(count),
+                                                measures(property(o, "replacementMeasures"))});
+        }
+        else throw ScoreError("InvalidArgument", "unsupported score operation");
+    }
+    return result;
+}
+}
+
+ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p)
+    : stream(s), capabilities(std::move(c)), playback(p) {}
+
+juce::var ScoreCommands::execute(const juce::var& command)
+{
+    try
+    {
+        const auto type = string(property(command, "type"));
+        auto result = object();
+        if (type == "getMeasure")
+        {
+            fields(command, {"type", "measureId"});
+            put(result, "measure", measureJson(stream.getMeasure(string(property(command, "measureId")))));
+        }
+        else if (type == "listMeasures")
+        {
+            fields(command, {"type", "afterOrderKey", "limit"});
+            const auto limit = numberInteger(property(command, "limit"));
+            if (limit <= 0 || limit > 1000) throw ScoreError("InvalidArgument", "invalid limit");
+            std::optional<std::string> cursor;
+            auto* obj = command.getDynamicObject();
+            if (obj->hasProperty("afterOrderKey") && !obj->getProperty("afterOrderKey").isVoid())
+                cursor = string(obj->getProperty("afterOrderKey"));
+            auto page = stream.listMeasures(cursor, static_cast<std::size_t>(limit));
+            A list;
+            for (const auto& m : page.measures) list.add(measureJson(m));
+            put(result, "measures", V(list));
+            put(result, "nextCursor", page.nextCursor ? text(*page.nextCursor) : V());
+        }
+        else if (type == "applyScoreBatch")
+        {
+            fields(command, {"type", "operations", "expectedRevision"});
+            auto ops = operations(property(command, "operations"));
+            const auto revision = numberInteger(property(command, "expectedRevision"));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            auto batch = stream.applyScoreBatch(ops, revision, lease->guard);
+            playback.scoreChanged();
+            put(result, "revision", integer(batch.revision));
+            A inserted; for (const auto& m : batch.inserted) inserted.add(measureJson(m));
+            put(result, "inserted", V(inserted));
+        }
+        else if (type == "getTempoMap")
+        {
+            fields(command, {"type"});
+            const auto map = stream.getTempoMap();
+            put(result, "defaultBpm", V(map.defaultBpm)); put(result, "revision", integer(map.revision));
+            A points;
+            for (const auto& p : map.points)
+            {
+                auto point = object(); put(point, "position", positionJson(p.position)); put(point, "bpm", V(p.bpm));
+                points.add(point);
+            }
+            put(result, "points", V(points));
+        }
+        else if (type == "updateTempoMap")
+        {
+            fields(command, {"type", "defaultBpm", "upsertPoints", "deletePoints", "expectedRevision"});
+            const auto bpm = number(property(command, "defaultBpm"));
+            std::vector<TempoPoint> upserts;
+            auto values = property(command, "upsertPoints");
+            for (const auto& p : array(values))
+            {
+                fields(p, {"position", "bpm"});
+                upserts.push_back({position(property(p, "position")), number(property(p, "bpm"))});
+            }
+            std::vector<ScorePosition> deletes;
+            values = property(command, "deletePoints");
+            for (const auto& p : array(values)) deletes.push_back(position(p));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, numberInteger(property(command, "expectedRevision")));
+            playback.scoreChanged();
+            put(result, "revision", integer(revision));
+        }
+        else if (type == "setPlaybackTempo")
+        {
+            fields(command, {"type", "bpm", "expectedRevision"});
+            const auto bpm = number(property(command, "bpm"));
+            const auto revision = numberInteger(property(command, "expectedRevision"));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            const auto next = playback.nextUnrenderedPosition();
+            const auto map = stream.getTempoMap();
+            const auto updated = stream.updateTempoMap(map.defaultBpm, {{next, bpm}}, {}, revision);
+            playback.scoreChanged();
+            put(result, "revision", integer(updated)); put(result, "position", positionJson(next));
+        }
+        else if (type == "getPlaybackStatus")
+        {
+            fields(command, {"type"});
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            const auto status = playback.status();
+            put(result, "state", text(status.state));
+            put(result, "position", status.position ? positionJson(*status.position) : V());
+            put(result, "revision", integer(stream.revision()));
+        }
+        else if (type == "startPlayback")
+        {
+            fields(command, {"type", "position"});
+            const auto p = position(property(command, "position"));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            const auto m = stream.getMeasure(p.measureId);
+            if (!validPositionOffset(p.beatOffset, m.data.timeSignature)) throw ScoreError("InvalidPosition", "invalid playback position");
+            playback.start(p);
+        }
+        else if (type == "getNotationCapabilities")
+        {
+            fields(command, {"type"});
+            A chords, pitches, articulations;
+            std::set<std::string> all;
+            for (const auto& [name, values] : capabilities.chords)
+            {
+                bool supported = false;
+                for (const auto& value : values) if (knownArticulation(value)) { all.insert(value); supported = true; }
+                if (supported) chords.add(text(name));
+            }
+            std::optional<std::pair<int, std::string>> lowest, highest;
+            if (capabilities.singleNoteArticulations.contains("normal"))
+                for (const auto& note : capabilities.singleNotes)
+                    if (auto pitch = singleNotePitch(note))
+                    {
+                        pitches.add(text(note));
+                        if (!lowest || *pitch < lowest->first || (*pitch == lowest->first && note.size() < lowest->second.size())) lowest = {*pitch, note};
+                        if (!highest || *pitch > highest->first || (*pitch == highest->first && note.size() < highest->second.size())) highest = {*pitch, note};
+                    }
+            if (lowest)
+            {
+                all.insert("normal");
+                auto range = object(); put(range, "min", text(lowest->second)); put(range, "max", text(highest->second));
+                put(result, "singleNoteRange", range);
+            }
+            else put(result, "singleNoteRange", V());
+            for (const auto& a : all) articulations.add(text(a));
+            put(result, "chords", V(chords)); put(result, "singleNotes", V(pitches)); put(result, "articulations", V(articulations));
+        }
+        else throw ScoreError("InvalidArgument", "unknown command");
+        return result;
+    }
+    catch (const ScoreError& e) { return errorJson(e); }
+    catch (const std::exception&) { return errorJson(ScoreError("InternalError", "command failed")); }
+}
+
+juce::var ScoreCommands::executeJson(const std::string& json)
+{
+    if (json.size() > 1024 * 1024)
+        return errorJson(ScoreError("InvalidArgument", "command exceeds 1 MiB"));
+    bool quoted = false, escape = false;
+    int depth = 0;
+    for (char c : json)
+    {
+        if (quoted)
+        {
+            if (escape) escape = false;
+            else if (c == '\\') escape = true;
+            else if (c == '"') quoted = false;
+        }
+        else if (c == '"') quoted = true;
+        else if (c == '{' || c == '[') { if (++depth > 64) return errorJson(ScoreError("InvalidArgument", "JSON nesting too deep")); }
+        else if (c == '}' || c == ']') --depth;
+    }
+    juce::var parsed;
+    if (juce::JSON::parse(juce::String::fromUTF8(json.data(), static_cast<int>(json.size())), parsed).failed())
+        return errorJson(ScoreError("InvalidArgument", "invalid JSON"));
+    return execute(parsed);
+}
+}

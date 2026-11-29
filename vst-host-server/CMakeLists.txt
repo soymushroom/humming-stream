@@ -43,15 +43,18 @@ add_library(sqlite3 STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
 target_include_directories(sqlite3 PUBLIC "${sqlite_SOURCE_DIR}")
 target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1)
 
-add_executable(humming_stream_server src/main.cpp)
-target_link_libraries(humming_stream_server PRIVATE juce::juce_core sqlite3 ixwebsocket)
-target_compile_definitions(humming_stream_server PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-
 add_library(humming_score_types STATIC src/score_types.cpp)
 target_include_directories(humming_score_types PUBLIC src)
 
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
+
+add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter.cpp src/local_api.cpp)
+target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
+target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
+add_executable(humming_stream_server src/main.cpp)
+target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -68,4 +71,7 @@ if(BUILD_TESTING)
   add_executable(humming_score_storage_test tests/score_storage.cpp)
   target_link_libraries(humming_score_storage_test PRIVATE humming_score_stream)
   add_test(NAME humming_score_storage COMMAND humming_score_storage_test)
+  add_executable(humming_score_commands_test tests/score_commands.cpp)
+  target_link_libraries(humming_score_commands_test PRIVATE humming_score_commands)
+  add_test(NAME humming_score_commands COMMAND humming_score_commands_test)
 endif()
