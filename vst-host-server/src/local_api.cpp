@@ -1,5 +1,7 @@
+#define NOMINMAX
 #include "local_api.h"
 #include "transport_session.h"
+#include "pcm_stream.h"
 #include <ixwebsocket/IXHttp.h>
 #include <ixwebsocket/IXSocket.h>
 #include <string_view>
@@ -128,23 +130,127 @@ private:
     }
 };
 
-LocalApi::LocalApi(ScoreCommands& c, int port) : commands(c), server(std::make_unique<Server>(port))
+LocalApi::LocalApi(ScoreCommands& c, int port, PcmQueue* pcm)
+    : commands(c), server(std::make_unique<Server>(port)), pcm_(pcm)
 {
     server->disablePerMessageDeflate();
     server->setConnectionStateFactory([] { return std::make_shared<ApiConnectionState>(); });
-    server->setOnClientMessageCallback([this](std::shared_ptr<ix::ConnectionState> connection, ix::WebSocket& socket,
-                                              const ix::WebSocketMessagePtr& message) {
-        auto& state = static_cast<ApiConnectionState&>(*connection);
+    server->setOnConnectionCallback([this](std::weak_ptr<ix::WebSocket> weak, std::shared_ptr<ix::ConnectionState> connection) {
+      if (auto client = weak.lock()) client->setOnMessageCallback(
+          [this, weak, state = std::static_pointer_cast<ApiConnectionState>(connection)](const ix::WebSocketMessagePtr& message) {
+        auto client = weak.lock();
+        if (!client) return;
+        auto& socket = *client;
+        if (message->type == ix::WebSocketMessageType::Close)
+        {
+            std::lock_guard lock(subscriberMutex_);
+            if (subscriber_.lock() == client)
+            {
+                subscriber_.reset();
+                if (pcm_) pcm_->subscribe(0);
+            }
+        }
         if (message->type == ix::WebSocketMessageType::Message && !message->binary)
         {
-            state.session.respond([&] {
-                const auto response = commands.executeJson(message->str);
-                return socket.sendText(juce::JSON::toString(response, true).toStdString()).success;
+            state->session.respond([&] {
+            // Larger control messages retain the existing bounded JSON parser.
+            const auto json = message->str.size() <= 128 ? juce::JSON::parse(message->str) : juce::var{};
+            const auto* object = json.getDynamicObject();
+            const auto type = object && object->getProperties().size() == 1 ?
+                              json.getProperty("type", {}).toString() : juce::String{};
+            if (type == "subscribePcm")
+            {
+                bool accepted = false;
+                {
+                    std::lock_guard lock(subscriberMutex_);
+                    if (pcm_ && subscriber_.expired())
+                    {
+                        accepted = true;
+                        subscriber_ = client;
+                        ++generation_;
+                        if (!generation_) ++generation_;
+                    }
+                }
+                const auto sent = socket.sendText(accepted ?
+                    R"({"type":"pcmSubscription","ok":true})" :
+                    R"({"type":"pcmSubscription","ok":false})").success;
+                if (accepted)
+                {
+                    std::lock_guard lock(subscriberMutex_);
+                    if (subscriber_.lock() == client)
+                    {
+                        if (sent) pcm_->subscribe(generation_);
+                        else subscriber_.reset();
+                    }
+                }
+                return sent;
+            }
+            if (type == "pcmStats")
+            {
+                return socket.sendText("{\"type\":\"pcmStats\",\"droppedBlocks\":" +
+                                       std::to_string(pcm_ ? pcm_->dropped() : 0) + "}").success;
+            }
+            const auto response = commands.executeJson(message->str);
+            return socket.sendText(juce::JSON::toString(response, true).toStdString()).success;
             }, [&] { socket.close(); });
         }
+      });
     });
 }
-LocalApi::~LocalApi() = default;
-bool LocalApi::start() { return server->listenAndStart(); }
-void LocalApi::stop() { server->stop(); }
+LocalApi::~LocalApi() { stop(); }
+bool LocalApi::start()
+{
+    if (!server->listenAndStart()) return false;
+    stopping_ = false;
+    if (pcm_) sender_ = std::thread(&LocalApi::sendPcm, this);
+    return true;
+}
+void LocalApi::stop()
+{
+    stopping_ = true;
+    if (sender_.joinable()) sender_.join();
+    if (pcm_) pcm_->subscribe(0);
+    server->stop();
+}
+void LocalApi::sendPcm()
+{
+    PcmQueue::Block block;
+    while (!stopping_)
+    {
+        if (!pcm_->pop(block))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        std::shared_ptr<ix::WebSocket> client;
+        {
+            std::lock_guard lock(subscriberMutex_);
+            client = subscriber_.lock();
+            if (!client) { pcm_->subscribe(0); continue; }
+            if (block.generation != generation_) continue;
+        }
+        const auto disconnect = [&] {
+            std::lock_guard lock(subscriberMutex_);
+            if (subscriber_.lock() == client && block.generation == generation_)
+            {
+                subscriber_.reset();
+                pcm_->subscribe(0);
+            }
+        };
+        constexpr std::size_t maxPending = 64 * 1024;
+        if (client->getReadyState() != ix::ReadyState::Open ||
+            client->bufferedAmount() + PcmQueue::bytes + 4 > maxPending)
+        {
+            disconnect();
+            client->close(1013, "PCM backpressure");
+            continue;
+        }
+        const auto bytes = PcmQueue::encode(block);
+        if (!client->sendBinary(std::string(bytes.data(), bytes.size())).success)
+        {
+            disconnect();
+            client->close();
+        }
+    }
+}
 }

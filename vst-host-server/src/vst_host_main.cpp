@@ -6,6 +6,7 @@
 #include "server_composition.h"
 #include "hummingbird_profile.h"
 #include "local_api.h"
+#include "pcm_stream.h"
 #include "mcp_adapter.h"
 #include <ixwebsocket/IXNetSystem.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -22,6 +23,7 @@
 
 namespace
 {
+static_assert(humming::PcmQueue::frames == humming::PluginRender::blockSize);
 class HostApplication;
 class EditorPanel final : public juce::Component
 {
@@ -169,7 +171,8 @@ public:
                     netReady_ = serve_;
                     server_ = std::make_unique<humming::ServerComposition>(
                         "score_stream.db", playbackOptions_, humming::StorageOptions{}, nullptr, captureGate_.get());
-                    render_ = std::make_unique<humming::PluginRender>(*plugin_, server_->playback());
+                    if (serve_) pcm_ = std::make_unique<humming::PcmQueue>();
+                    render_ = std::make_unique<humming::PluginRender>(*plugin_, server_->playback(), pcm_.get());
                     render_->start();
 #ifdef HUMMING_HOST_TESTING
                     wchar_t prefix[256]{};
@@ -248,7 +251,7 @@ public:
                     if (serve_)
                     {
                         server_->commands().setPluginStateService(state_.get());
-                        api_ = std::make_unique<humming::LocalApi>(server_->commands(), port_);
+                        api_ = std::make_unique<humming::LocalApi>(server_->commands(), port_, pcm_.get());
                         if (!api_->start()) { fail("cannot bind loopback API port"); return; }
                         if (mcp_) startMcp();
                     }
@@ -329,6 +332,7 @@ public:
         state_.reset();
         window_.reset();
         render_.reset();
+        pcm_.reset();
         server_.reset();
         if (prepared_) plugin_->releaseResources();
         plugin_.reset();
@@ -845,6 +849,7 @@ private:
     std::optional<humming::PlaybackRuntimeOptions> playbackOptions_;
     std::unique_ptr<humming::CaptureGate> captureGate_;
     std::unique_ptr<humming::ServerComposition> server_;
+    std::unique_ptr<humming::PcmQueue> pcm_;
     std::unique_ptr<humming::PluginRender> render_;
     std::unique_ptr<humming::PluginStateCoordinator> state_;
     std::unique_ptr<humming::LocalApi> api_;

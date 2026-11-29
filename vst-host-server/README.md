@@ -412,3 +412,7 @@ In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
 `setPlaybackTempo` share the same argument names. `getStorageMetrics` exposes
 storage usage, limits, and available disk space. Archival and snapshot
 replenishment are internal integration boundaries, not remote commands.
+# PCM streaming
+
+The provisional #9/#10 wire format, subscription, and backpressure contract is
+documented in [`docs/pcm-stream-contract.md`](../docs/pcm-stream-contract.md).

@@ -6,17 +6,10 @@
 #include "playback_runtime.h"
 #include "plugin_silence.h"
 #include "failure_quit_gate.h"
+#include "render_observer.h"
 
 namespace humming
 {
-// Invoked on the render thread; implementations must never block or retain audio.
-class RenderObserver
-{
-public:
-    virtual ~RenderObserver() = default;
-    virtual void rendered(const juce::AudioBuffer<float>& audio) noexcept = 0;
-};
-
 // The message thread owns the processor and may access its state only while
 // the render thread has acknowledged suspension.
 class PluginRender : private juce::AudioProcessorListener

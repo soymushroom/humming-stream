@@ -89,6 +89,11 @@ target_link_libraries(humming_restoration_schedule PUBLIC humming_midi_schedule 
 add_library(humming_score_playback_control STATIC src/score_playback_control.cpp)
 target_link_libraries(humming_score_playback_control PUBLIC humming_held_notes humming_playback_state)
 
+add_library(humming_pcm STATIC src/pcm_stream.cpp)
+target_include_directories(humming_pcm PUBLIC src)
+target_link_libraries(humming_pcm PUBLIC juce::juce_audio_basics)
+target_compile_definitions(humming_pcm PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
 add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter.cpp src/local_api.cpp)
 target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
@@ -104,6 +109,7 @@ target_link_libraries(humming_score_playback_plan PUBLIC humming_held_notes humm
 
 add_library(humming_playback_runtime STATIC src/playback_runtime.cpp)
 target_link_libraries(humming_playback_runtime PUBLIC humming_playback_boundary humming_score_playback_plan humming_playback_install)
+target_link_libraries(humming_score_commands PUBLIC humming_pcm)
 
 add_library(humming_server_composition STATIC src/server_composition.cpp)
 target_link_libraries(humming_server_composition PUBLIC humming_playback_runtime)
@@ -140,6 +146,14 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_recovery_intent_test PRIVATE HUMMING_RECOVERY_TESTING=1)
   target_link_libraries(humming_recovery_intent_test PRIVATE bcrypt)
   add_test(NAME humming_recovery_intent COMMAND humming_recovery_intent_test)
+  add_executable(humming_pcm_stream_test tests/pcm_stream.cpp)
+  target_link_libraries(humming_pcm_stream_test PRIVATE humming_pcm)
+  add_test(NAME humming_pcm_stream COMMAND humming_pcm_stream_test)
+  set_tests_properties(humming_pcm_stream PROPERTIES TIMEOUT 60)
+  add_executable(humming_pcm_websocket_test tests/pcm_websocket.cpp)
+  target_link_libraries(humming_pcm_websocket_test PRIVATE humming_score_commands)
+  add_test(NAME humming_pcm_websocket COMMAND humming_pcm_websocket_test)
+  set_tests_properties(humming_pcm_websocket PROPERTIES TIMEOUT 60)
   juce_add_plugin(humming_synthetic_vst
     COMPANY_NAME HummingSynthetic
     PLUGIN_MANUFACTURER_CODE Hsyn
