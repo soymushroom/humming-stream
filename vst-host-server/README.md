@@ -64,6 +64,34 @@ notes. The scheduler must resolve or reject such conflicts without silently
 altering score timing. The converter does not schedule notes, enforce playback
 state, verify Kontakt settings, or establish chord/single pitch alignment.
 
+## MIDI scheduling building block
+
+`MidiSchedule` converts control-thread-supplied onset and end sample positions
+into a bounded immutable event sequence. The caller must resolve score
+positions and tempo, include pre-roll, and ensure the window contains every
+relevant note. Conflicting channel-wide selection sequences, overlapping MIDI
+keys, insufficient pre-roll, unrepresentable stage gaps, and capacity overflow
+are rejected rather than retimed. These conservative checks are not a complete
+voice-management policy.
+
+`MidiScheduleCursor` copies events into caller-owned storage in half-open,
+consecutive render blocks without allocation, locking, I/O, or releasing
+ownership. A too-small output buffer leaves the cursor unchanged.
+`MidiScheduleHandoff` is a two-slot SPSC ownership handoff, bounded by event
+count. The render consumer must release each view only after all cursors using
+it have stopped; schedule destruction and handoff teardown occur off the render
+thread. Publication and replacement also occur off the render thread.
+
+`PlaybackStateMachine` models control-thread state transitions and returns
+note-ending/restoration intentions. Its caller must resolve and validate
+positions, supply actual append notifications, and apply those effects.
+
+These are not yet a playback engine: score-aware seek and skip, actual
+cross-window held notes and restoration, waiting and append integration, tempo
+resolution, edit guards, and connection to ScoreStream, commands and the VST
+render thread remain unimplemented. The scheduling tests use synthetic
+profiles only; issues #3, #4, #6 and hardware validation remain outstanding.
+
 ## Locked dependencies
 
 - C++20 and CMake 3.24 or newer.

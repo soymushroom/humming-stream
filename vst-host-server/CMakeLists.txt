@@ -49,6 +49,12 @@ target_include_directories(humming_score_types PUBLIC src)
 add_library(humming_hummingbird_midi STATIC src/hummingbird_midi.cpp)
 target_link_libraries(humming_hummingbird_midi PUBLIC humming_score_types)
 
+add_library(humming_midi_schedule STATIC src/midi_schedule.cpp)
+target_link_libraries(humming_midi_schedule PUBLIC humming_hummingbird_midi)
+
+add_library(humming_playback_state STATIC src/playback_state.cpp)
+target_link_libraries(humming_playback_state PUBLIC humming_score_types)
+
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
@@ -61,6 +67,12 @@ target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_playback_state_test tests/playback_state.cpp)
+  target_link_libraries(humming_playback_state_test PRIVATE humming_playback_state)
+  add_test(NAME humming_playback_state COMMAND humming_playback_state_test)
+  add_executable(humming_midi_schedule_test tests/midi_schedule.cpp)
+  target_link_libraries(humming_midi_schedule_test PRIVATE humming_midi_schedule)
+  add_test(NAME humming_midi_schedule COMMAND humming_midi_schedule_test)
   add_executable(humming_hummingbird_midi_test tests/hummingbird_midi.cpp)
   target_link_libraries(humming_hummingbird_midi_test PRIVATE humming_hummingbird_midi)
   add_test(NAME humming_hummingbird_midi COMMAND humming_hummingbird_midi_test)
