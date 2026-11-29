@@ -60,6 +60,7 @@ struct StorageOptions
     std::uint64_t maxArchiveBytes = 1024ULL * 1024 * 1024;
     std::uint64_t maxReadAheadBytes = 8ULL * 1024 * 1024;
     std::size_t maxReadAheadMeasures = 128;
+    std::uint64_t minFreeBytes = 64ULL * 1024 * 1024;
 };
 struct StorageMetrics
 {
@@ -69,6 +70,9 @@ struct StorageMetrics
     std::uint64_t maxArchiveBytes;
     std::uint64_t maxReadAheadBytes;
     std::size_t maxReadAheadMeasures;
+    std::uint64_t databaseDiskAvailable;
+    std::uint64_t archiveDiskAvailable;
+    std::uint64_t minFreeBytes;
 };
 struct ReadAhead
 {

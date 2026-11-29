@@ -248,6 +248,34 @@ public:
     }
     ~Impl() { if (db) sqlite3_close(db); }
 
+    std::uint64_t availableSpace(std::filesystem::path path)
+    {
+        std::error_code ec;
+        if (path.empty()) path = ".";
+        path = std::filesystem::absolute(path, ec);
+        if (ec) throw ScoreError("StorageError", ec.message());
+        while (!std::filesystem::exists(path, ec))
+        {
+            if (ec) throw ScoreError("StorageError", ec.message());
+            const auto parent = path.parent_path();
+            if (parent == path || parent.empty()) throw ScoreError("StorageError", "cannot find storage volume");
+            path = parent;
+        }
+        const auto info = std::filesystem::space(path, ec);
+        if (ec) throw ScoreError("StorageError", ec.message());
+        return info.available;
+    }
+    std::uint64_t databaseAvailable()
+    {
+        const auto* filename = sqlite3_db_filename(db, "main");
+        return filename && *filename ? availableSpace(std::filesystem::u8path(filename).parent_path()) : UINT64_MAX;
+    }
+    void requireDatabaseSpace()
+    {
+        if (databaseAvailable() <= options.minFreeBytes)
+            throw ScoreError("StorageLimitReached", "database disk reserve reached");
+    }
+
     Key revision()
     {
         Statement q(db, "SELECT revision FROM metadata WHERE id=1");
@@ -318,6 +346,9 @@ public:
         const auto used = *pending.archiveBytes;
         if (used > options.maxArchiveBytes || data.size() > options.maxArchiveBytes - used)
             throw ScoreError("StorageLimitReached", "archive capacity reached");
+        const auto available = availableSpace(std::filesystem::u8path(options.archiveDirectory));
+        if (available <= options.minFreeBytes || data.size() > available - options.minFreeBytes)
+            throw ScoreError("StorageLimitReached", "archive disk reserve reached");
         std::error_code ec;
         const auto directory = std::filesystem::u8path(options.archiveDirectory);
         std::filesystem::create_directories(directory, ec);
@@ -495,6 +526,7 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
     Transaction transaction(impl->db);
     if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
     if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    impl->requireDatabaseSpace();
     struct OffsetLess
     {
         bool operator()(const std::string& a, const std::string& b) const { return compareOffsets(a, b) < 0; }
@@ -548,6 +580,7 @@ void ScoreStream::archiveBefore(const std::string& beforeMeasureId)
     std::lock_guard lock(impl->mutex);
     Transaction transaction(impl->db);
     PendingFiles pending;
+    impl->requireDatabaseSpace();
     const auto before = impl->key(beforeMeasureId);
     Key cursor = 0;
     for (;;)
@@ -573,7 +606,8 @@ StorageMetrics ScoreStream::storageMetrics()
 {
     std::lock_guard lock(impl->mutex);
     return {impl->hotBytes(), impl->archiveBytes(), impl->options.maxHotBytes, impl->options.maxArchiveBytes,
-            impl->options.maxReadAheadBytes, impl->options.maxReadAheadMeasures};
+            impl->options.maxReadAheadBytes, impl->options.maxReadAheadMeasures, impl->databaseAvailable(),
+            impl->availableSpace(std::filesystem::u8path(impl->options.archiveDirectory)), impl->options.minFreeBytes};
 }
 
 std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& firstMeasureId, std::size_t count)
@@ -678,6 +712,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     PendingFiles pending;
     if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
     if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    impl->requireDatabaseSpace();
     std::set<std::string> changed;
     std::vector<std::string> inserted;
     const auto current = [&]() -> std::optional<Key> {

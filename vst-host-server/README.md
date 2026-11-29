@@ -9,7 +9,10 @@ return `PlaybackUnavailable`.
 The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
 and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
 values, not production load-tested sizing. `StorageOptions` can override them;
-`storageMetrics()` reports payload use and limits. Archive accounting includes
+`storageMetrics()` reports payload use, limits and available disk space. Writes
+are rejected when the database volume reaches a 64 MiB free-space reserve;
+segment creation also checks its volume and segment size against that reserve.
+The reserve can be changed through `StorageOptions`. Archive accounting includes
 old and orphaned segment files, which are never silently deleted. Archived edits
 write and flush a new segment before committing the SQLite manifest. The caller
 is responsible for scheduling archival and replacing old snapshots off the

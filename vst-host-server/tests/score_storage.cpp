@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 using namespace humming;
@@ -143,6 +144,15 @@ int main()
         require(batchStream.storageMetrics().hotBytes == before && batchStream.storageMetrics().archiveBytes == 0 &&
                 batchStream.getMeasure(batch.inserted[0].id).data.notes[0].duration == "1/1",
                 "multi-segment archive failure rolls back manifest and files");
+    }
+    {
+        StorageOptions reserve;
+        reserve.archiveDirectory = (dir / "reserve-archive").string();
+        reserve.minFreeBytes = std::numeric_limits<std::uint64_t>::max();
+        ScoreStream reserved((dir / "reserve.sqlite").string(), capabilities, reserve);
+        expect("StorageLimitReached", [&] { reserved.applyScoreBatch({AppendMeasures{{good}}}, 0); });
+        require(reserved.revision() == 0 && reserved.listMeasures({}, 1).measures.empty(),
+                "disk reserve rejects writes without modifying score");
     }
     fs::remove_all(dir);
     {
