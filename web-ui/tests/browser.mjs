@@ -50,6 +50,10 @@ const state = {
   tempoPoints: [],
   playbackUnavailable: false,
   staleNextTempo: false,
+  delayNextSkip: false,
+  delayNextHydration: false,
+  releaseHydration: null,
+  bumpRevisionOnHydration: false,
   commands: [],
 };
 
@@ -80,7 +84,20 @@ apiServer.on("connection", (socket) => {
         break;
       }
       case "getMeasure":
-        reply({ measure: measures.find((measure) => measure.id === command.measureId) });
+        if (state.delayNextHydration) {
+          state.delayNextHydration = false;
+          state.releaseHydration = () => {
+            if (socket.readyState === socket.OPEN) {
+              if (state.bumpRevisionOnHydration) {
+                state.bumpRevisionOnHydration = false;
+                state.playback = { ...state.playback, revision: state.playback.revision + 1 };
+              }
+              reply({ measure: measures.find((measure) => measure.id === command.measureId) });
+            }
+          };
+        } else {
+          reply({ measure: measures.find((measure) => measure.id === command.measureId) });
+        }
         break;
       case "getPlaybackStatus":
         reply(state.playbackUnavailable
@@ -122,7 +139,14 @@ apiServer.on("connection", (socket) => {
           ...state.playback,
           position: { measureId: measures[destination].id, beatOffset: "0/1" },
         };
-        reply({});
+        if (state.delayNextSkip) {
+          state.delayNextSkip = false;
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) reply({});
+          }, 1500);
+        } else {
+          reply({});
+        }
         break;
       }
       case "setPlaybackTempo":
@@ -192,6 +216,9 @@ try {
   await page.addInitScript(
     (url) => {
       window.__SCORE_WS_URL__ = url;
+      const originalSetTimeout = window.setTimeout.bind(window);
+      window.setTimeout = (callback, delay, ...args) =>
+        originalSetTimeout(callback, delay === 10000 ? 1000 : delay, ...args);
     },
     `ws://127.0.0.1:${apiPort}`,
   );
@@ -258,6 +285,7 @@ try {
     { type: "skipPlayback", direction: "previous", measureCount: 1 },
     "native keyboard activation sends the named skip action",
   );
+  await page.waitForFunction(() => !document.querySelector('[aria-label="再生"]').disabled);
 
   await page.evaluate(() => {
     document.body.tabIndex = -1;
@@ -353,6 +381,34 @@ try {
     { type: "startPlayback", position: { measureId: "m-06", beatOffset: "2/1" } },
     "restarting while waiting uses the saved playback position",
   );
+  const beforeTimeout = state.commands.length;
+  state.delayNextSkip = true;
+  state.delayNextHydration = true;
+  state.bumpRevisionOnHydration = true;
+  await page.getByRole("button", { name: "1小節進む" }).click();
+  await page.getByRole("alert").getByText(/操作の結果は不明/).waitFor();
+  await page.getByText("API 未接続").waitFor();
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
+  await page.getByText("API 接続中").waitFor();
+  while (!state.releaseHydration) await new Promise((resolveWait) => setTimeout(resolveWait, 5));
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true,
+    "transport stays disabled until the score and current status have been reloaded");
+  state.releaseHydration();
+  await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+  await page.getByText("m-07 · 0/1").waitFor();
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isEnabled(), true);
+  assert.match(await page.getByRole("alert").innerText(), /操作の結果は不明/,
+    "reconnection does not erase the uncertain result warning");
+  assert.equal(state.commands.slice(beforeTimeout).filter((command) =>
+    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
+  ).length, 1, "an uncertain skip is never automatically replayed");
+  assert.ok(state.commands.slice(beforeTimeout).some((command) => command.type === "listMeasures"),
+    "the score is reloaded on the new connection");
+  assert.ok(state.commands.slice(beforeTimeout).filter((command) =>
+    command.type === "listMeasures" && !command.afterOrderKey,
+  ).length >= 2, "a revision change during reloading triggers a fresh score read");
+  await page.getByRole("button", { name: "1小節進む" }).click();
+  await page.getByText("m-08 · 0/1").waitFor();
   state.playbackUnavailable = true;
   await page.getByText("再生エンジン未提供").waitFor();
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
