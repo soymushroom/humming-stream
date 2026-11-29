@@ -27,6 +27,8 @@ $ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\Co
 & $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Release --output-on-failure
 ```
 
+The Windows backend GitHub Actions workflow also fetches dependencies and builds and tests both configurations on a fresh Windows 2022 runner.
+
 The bootstrap executable can be run with:
 
 ```powershell
