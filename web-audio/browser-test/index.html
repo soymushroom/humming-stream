@@ -42,8 +42,69 @@ async function run() {
     if (left[i] !== expected || right[i] !== -expected) throw new Error(`Unexpected frame ${i}: ${left[i]}, ${right[i]}`);
   }
 }
+
+async function recovery() {
+  const context = new OfflineAudioContext(2, 2560, 48000);
+  await context.audioWorklet.addModule("../src/pcm-worklet.js");
+  const node = new AudioWorkletNode(context, "humming-pcm", {
+    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+    processorOptions: { capacityFrames: 8192 }
+  });
+  node.connect(context.destination);
+  let accept, underrun;
+  const recovered = new Promise((resolve) => { underrun = resolve; });
+  node.port.onmessage = ({ data }) => {
+    if (data.type === "accepted") accept();
+    else if (data.type === "underrun") underrun(data.position);
+  };
+  async function send(start, value) {
+    const samples = new Float32Array(1024).fill(value);
+    const accepted = new Promise((resolve) => { accept = resolve; });
+    node.port.postMessage({ start, samples: samples.buffer }, [samples.buffer]);
+    await accepted;
+  }
+  await send(0n, 0.25);
+  const pauses = [512, 1024, 1536, 2048].map((frame) => context.suspend(frame / 48000));
+  const rendering = context.startRendering();
+  for (let i = 0; i < pauses.length; i++) {
+    await pauses[i];
+    if (i > 0) await send(BigInt(i * 512), 0.75);
+    await context.resume();
+  }
+  const output = await rendering;
+  const floor = await recovered;
+  if (floor !== 2560n) throw new Error(`Unexpected recovery floor ${floor}`);
+  const first = output.getChannelData(0);
+  if (first[0] !== 0.25 || first[512] !== 0 || first[2559] !== 0) throw new Error("Delayed stream did not reproduce underrun");
+
+  const next = new OfflineAudioContext(2, 2048, 48000);
+  await next.audioWorklet.addModule("../src/pcm-worklet.js");
+  const replacement = new AudioWorkletNode(next, "humming-pcm", {
+    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+    processorOptions: { capacityFrames: 8192, minimumPosition: floor }
+  });
+  replacement.connect(next.destination);
+  async function sendNext(position, value) {
+    const samples = new Float32Array(1024).fill(value);
+    const accepted = new Promise((resolve) => { replacement.port.onmessage = resolve; });
+    replacement.port.postMessage({ start: position, samples: samples.buffer }, [samples.buffer]);
+    await accepted;
+  }
+  await sendNext(floor - 512n, 0.75);
+  await sendNext(floor, 0.5);
+  const nextPauses = [512, 1024, 1536].map((frame) => next.suspend(frame / 48000));
+  const nextRendering = next.startRendering();
+  for (let i = 0; i < nextPauses.length; i++) {
+    await nextPauses[i];
+    await sendNext(floor + BigInt((i + 1) * 512), 0.5);
+    await next.resume();
+  }
+  const resumed = await nextRendering;
+  if (!resumed.getChannelData(0).every((sample) => sample === 0.5)) throw new Error("Recovery replayed old data or failed to resume");
+}
 try {
   await run();
+  await recovery();
   await fetch("/result", { method: "POST", body: "ok" });
 } catch (error) {
   await fetch("/result", { method: "POST", body: error.stack || String(error) });

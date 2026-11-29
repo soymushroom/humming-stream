@@ -1,6 +1,8 @@
 const FRAME_BYTES = 8 + 512 * 2 * 4;
 const MAX_IN_FLIGHT = 16;
 const UINT64_LIMIT = 2n ** 64n;
+const MAX_RECOVERIES = 3;
+const RECOVERY_DELAY_MS = 100;
 
 export function decodePcm(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== FRAME_BYTES) throw new Error("Invalid PCM frame size");
@@ -25,13 +27,20 @@ export class PcmClient {
     this.onState = onState;
     this.session = null;
     this.sequence = 0;
+    this.recovering = false;
   }
 
   async start() {
     const sequence = ++this.sequence;
+    this.recovering = false;
     if (this.session) await this.closeSession(this.session);
     if (sequence !== this.sequence) return;
-    const session = { closed: false, pending: 0, lastEnd: null, subscribed: false };
+    await this.connect(sequence, { attempts: 0, minimumPosition: null });
+  }
+
+  async connect(sequence, recovery) {
+    if (sequence !== this.sequence) return;
+    const session = { closed: false, pending: 0, lastEnd: null, subscribed: false, recovery };
     this.session = session;
     try {
       const context = new AudioContext({ sampleRate: 48000 });
@@ -41,7 +50,7 @@ export class PcmClient {
       if (session.closed) return;
       const node = new AudioWorkletNode(context, "humming-pcm", {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-        processorOptions: { capacityFrames: this.capacityFrames }
+        processorOptions: { capacityFrames: this.capacityFrames, minimumPosition: recovery.minimumPosition }
       });
       session.node = node;
       node.connect(context.destination);
@@ -49,6 +58,7 @@ export class PcmClient {
         if (session.closed) return;
         if (data.type === "accepted") session.pending--;
         else if (data.type === "error") this.fail(session, data.message);
+        else if (data.type === "underrun") this.recover(session, sequence, data.position);
       };
       node.onprocessorerror = () => this.fail(session, "AudioWorklet processor error");
       await context.resume();
@@ -91,6 +101,36 @@ export class PcmClient {
     }
   }
 
+  recover(session, sequence, position) {
+    if (session.closed || sequence !== this.sequence) return;
+    const recovery = session.recovery;
+    if (typeof position !== "bigint" || position < 0n) {
+      this.fail(session, "Invalid underrun position");
+      return;
+    }
+    if (recovery.attempts >= MAX_RECOVERIES) {
+      this.fail(session, "PCM underrun recovery limit exceeded");
+      return;
+    }
+    recovery.attempts++;
+    if (recovery.minimumPosition === null || position > recovery.minimumPosition) recovery.minimumPosition = position;
+    this.recovering = true;
+    void this.closeSession(session).then(async () => {
+      if (sequence !== this.sequence) return;
+      this.onState({ state: "recovering", attempt: recovery.attempts, maxAttempts: MAX_RECOVERIES, position: recovery.minimumPosition.toString() });
+      await new Promise((resolve) => setTimeout(resolve, RECOVERY_DELAY_MS));
+      if (sequence === this.sequence) {
+        this.recovering = false;
+        try { await this.connect(sequence, recovery); } catch { /* connect reports its own error */ }
+      }
+    }).catch((error) => {
+      if (sequence === this.sequence) {
+        this.recovering = false;
+        this.onState({ state: "error", message: error.message });
+      }
+    });
+  }
+
   fail(session, message) {
     if (session.closed) return;
     void this.closeSession(session).catch(() => {});
@@ -115,8 +155,10 @@ export class PcmClient {
   async stop() {
     ++this.sequence;
     const session = this.session;
-    if (!session) return;
-    await this.closeSession(session);
+    const recovering = this.recovering;
+    this.recovering = false;
+    if (!session && !recovering) return;
+    if (session) await this.closeSession(session);
     this.onState({ state: "stopped" });
   }
 }
