@@ -83,7 +83,7 @@ target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::j
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 
 add_library(humming_playback_boundary STATIC src/playback_boundary.cpp)
-target_link_libraries(humming_playback_boundary PUBLIC humming_score_commands humming_score_playback_control)
+target_link_libraries(humming_playback_boundary PUBLIC humming_score_commands humming_score_playback_control humming_tempo_timeline)
 
 add_library(humming_playback_install STATIC src/score_playback_install.cpp)
 target_link_libraries(humming_playback_install PUBLIC humming_realtime_midi)
@@ -96,6 +96,12 @@ target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_waiting_tempo_test tests/waiting_tempo.cpp)
+  target_link_libraries(humming_waiting_tempo_test PRIVATE humming_tempo_timeline humming_realtime_midi)
+  add_test(NAME humming_waiting_tempo COMMAND humming_waiting_tempo_test)
+  add_executable(humming_render_fence_test tests/render_fence.cpp)
+  target_link_libraries(humming_render_fence_test PRIVATE humming_playback_boundary humming_score_playback_plan humming_playback_install)
+  add_test(NAME humming_render_fence COMMAND humming_render_fence_test)
   add_executable(humming_score_playback_integration_test tests/score_playback_integration.cpp)
   target_link_libraries(humming_score_playback_integration_test PRIVATE humming_playback_boundary humming_score_playback_plan humming_playback_install)
   add_test(NAME humming_score_playback_integration COMMAND humming_score_playback_integration_test)

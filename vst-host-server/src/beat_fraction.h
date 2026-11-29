@@ -50,6 +50,7 @@ struct BeatFraction
     BeatFraction operator+(const BeatFraction& b) const { return {n * b.d + b.n * d, d * b.d}; }
     BeatFraction operator-(const BeatFraction& b) const { return {n * b.d - b.n * d, d * b.d}; }
     BeatFraction operator*(const BeatFraction& b) const { return {n * b.n, d * b.d}; }
+    BeatFraction operator/(const BeatFraction& b) const { return {n * b.d, d * b.n}; }
     bool operator<(const BeatFraction& b) const { return n * b.d < b.n * d; }
     bool operator<=(const BeatFraction& b) const { return n * b.d <= b.n * d; }
     std::string text() const { return n.toString(10).toStdString() + "/" + d.toString(10).toStdString(); }

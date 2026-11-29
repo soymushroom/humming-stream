@@ -98,6 +98,7 @@ int main() try
 
     boundary.reachedEnd();
     require(boundary.takeNotice(notice) && notice.state == PlaybackState::WaitingForData, "waiting notice");
+    require(!boundary.detectAppended(), "waiting does not invent an appended measure");
     std::thread waiting([&] {
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
@@ -109,7 +110,7 @@ int main() try
     result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"G1","articulation":"normal"}]}]}]})");
     require(static_cast<int>(result["revision"]) == 3 && boundary.takeScoreChange(), "append notifies worker");
     const auto newId = result["inserted"][0]["id"].toString().toStdString();
-    require(boundary.notifyAppended({newId, "0/1"}) && boundary.takeNotice(notice) &&
+    require(boundary.detectAppended() && boundary.takeNotice(notice) &&
             notice.state == PlaybackState::Playing, "worker resumes appended measure");
     plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
         stream, converter, {newId, "0/1"}, 2, 48000, 0, 8, PlanMode::continuation));

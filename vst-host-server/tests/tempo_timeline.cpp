@@ -31,6 +31,19 @@ int main()
             "internal fractions can exceed external component length");
     require(timeline.samplesBetween({a, "0/1"}, {a, "3/1"}) == 96000, "tempo change");
     require(timeline.samplesBetween({a, "3/1"}, {b, "2/1"}) == 120000, "cross-bar tempo changes");
+    const auto atChange = timeline.positionAtSample({a, "0/1"}, 48000);
+    const auto atBar = timeline.positionAtSample({a, "0/1"}, 144000);
+    const auto afterChange = timeline.positionAtSample({a, "0/1"}, 216000);
+    require(atChange && atChange->measureId == a && atChange->beatOffset == "2/1" &&
+            atBar && atBar->measureId == b && atBar->beatOffset == "0/1" &&
+            afterChange && afterChange->measureId == b && afterChange->beatOffset == "2/1",
+            "inverse clock crosses tempo and measure boundaries");
+    require(timeline.samplesToWindowEnd({a, "0/1"}) == 240000 &&
+            !timeline.positionAtSample({a, "0/1"}, 240000), "inverse clock stops at window end");
+    require(timeline.lastRenderedMeasure({a, "0/1"}, 144000) == a &&
+            timeline.lastRenderedMeasure({a, "0/1"}, 144001) == b,
+            "started measure guard respects a half-open render boundary");
+    expect("InvalidArgument", [&] { timeline.positionAtSample({a, "0/1"}, -1); });
     require(timeline.samplesForDuration({a, "3/1"}, "4/1") == 144000, "duration through window end");
     expect("ReadAheadLimitReached", [&] { timeline.samplesForDuration({a, "3/1"}, "5/1"); });
     require(timeline.samplesForDuration({a, "3/1"}, "5/1", true) == 168000,

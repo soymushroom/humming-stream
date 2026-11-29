@@ -1,4 +1,5 @@
 #include "score_plan_handoff.h"
+#include "render_fence.h"
 
 #include <array>
 #include <atomic>
@@ -34,15 +35,28 @@ int main()
     ScorePlanHandoff handoff(4);
     if (!handoff.publish(prepared)) return 1;
     RealtimeMidi renderer;
+    RenderFence fence;
+    fence.acquire();
+    fence.resume();
+    fence.release();
     bool ok = false;
     std::thread renderThread([&] {
         insideRender = true;
         const auto view = handoff.take();
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
-        ok = view.plan && installScorePlan(renderer, *view.plan, 1, output, written) &&
-             renderer.render(PlaybackState::Playing, 128, output, written) && written == 3 &&
-             output[2].number == 40;
+        const bool maintenance = fence.tryBeginMaintenance();
+        ok = view.plan && maintenance && installScorePlan(renderer, *view.plan, 1, output, written);
+        if (maintenance) fence.finishMaintenance();
+        const bool block = ok && fence.tryBeginBlock(128);
+        ok = block && renderer.render(PlaybackState::Playing, 128, output, written) &&
+             written == 3 && output[2].number == 40;
+        if (block) fence.finishBlock(ok);
+        std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+        std::size_t count = 0;
+        const bool snapshot = ok && fence.tryBeginMaintenance();
+        ok = snapshot && renderer.snapshotVoices(voices, count) && count == 1;
+        if (snapshot) fence.finishMaintenance();
         ok = ok && renderer.render(PlaybackState::Stopped, 128, output, written);
         handoff.release(view);
         insideRender = false;

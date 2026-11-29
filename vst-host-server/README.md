@@ -121,13 +121,19 @@ tempo replanning can cancel pending events and release an in-flight selection
 without ending trigger voices. A mock plugin test checks sample-offset output.
 
 `ScorePlaybackBoundary` connects the typed command dispatcher to the control
-prototype and a bounded nonblocking SPSC notice queue. Its position
-acknowledgement **must** be made off the render thread at a host-established
-block fence; it is not itself a fence. The mock test explicitly establishes
-that condition, then rebuilds future timing and retimes active notes after a
-tempo command. The score-change notification requires a control worker to
-refresh plans and report appended data. The production server is not wired to
-this boundary and still reports playback unavailable.
+prototype and a bounded nonblocking SPSC notice queue. An optional `RenderFence`
+serializes a command lease with an in-flight render block; control may wait,
+but a render callback never waits. A score write suspends subsequent blocks
+until the worker installs a current plan and configures its clock. A refused
+block does not advance transport; the host must define how to handle its audio.
+While playback is active, tempo-map updates may touch only points at or after
+the next unrendered position and cannot change the default tempo.
+The bounded clock converts rendered sample counts back to score positions off
+the render thread, including tempo and measure changes. At a window end the
+worker must replenish or enter waiting before further commands can use the
+clock. The integration test supplies a worker and maintenance callbacks; the
+production server is not wired to this boundary and still reports playback
+unavailable.
 
 `prepareScorePlan` performs bounded `readAhead`, tempo integration and held-note
 lookup on a worker using an explicitly supplied profile. A revision-tagged plan
@@ -140,10 +146,22 @@ data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
 No automatic worker or production profile is installed by these tests.
 
-These are not yet a playback engine: the real block fence, automatic
-score-change/append classification, plan compilation/replacement at arbitrary block
-boundaries, safe retiming after time spent waiting, automatic restoration and
-retiming, and server/VST render-thread
+`findAppended` detects the actual successor of the exhausted tail after a
+score-change notification, including coalesced writes. The worker must prepare
+and install the plan, then `completeAppended` rechecks its revision before
+resuming. A concurrent test runs those steps with a synthetic profile; there
+is no long-lived worker in the server. `prepareWaitingRetimes` scales the
+fenced, actual remaining voice samples when a waiting tempo changes, including
+notes already due. It rounds each conversion to a sample, so repeated changes
+can accumulate rounding. It is not connected to `setPlaybackTempo`: at an
+exhausted score tail the existing `ScorePosition` rules have no representable
+next measure position. The fenced boundary rejects that command instead of
+silently rewriting a rendered position.
+
+These are not yet a playback engine: continuous worker scheduling,
+arbitrary-block replanning (including MIDI pre-roll and sample-rounding
+collisions), end-of-score tempo persistence and command wiring, automatic
+restoration and retiming, non-silent behavior during fences, and server/VST render-thread
 connection remain unimplemented. Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
 validation remain outstanding. Building the VST host is issue #8.

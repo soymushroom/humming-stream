@@ -119,4 +119,26 @@ int main()
             notice.state == PlaybackState::Playing, "worker resumes appended range");
     require(appendApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"].toString().toStdString() == newId,
             "appended range visible");
+
+    ScoreStream detectionStream(":memory:", converter.capabilities());
+    const auto tail = detectionStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
+    ScorePlaybackBoundary detection(detectionStream);
+    ScoreCommands detectionApi(detectionStream, converter.capabilities(), detection);
+    detectionApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
+                             R"(","beatOffset":"0/1"}})");
+    require(detection.takeNotice(notice), "detect start notice");
+    detection.reachedEnd();
+    require(detection.takeNotice(notice), "detect waiting notice");
+    result = detectionApi.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 2 && detection.takeScoreChange() &&
+            !detection.detectAppended(), "tempo notification does not simulate an append");
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    const auto appendedId = result["inserted"][0]["id"].toString().toStdString();
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+                                     appendedId + R"(","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    const auto insertedId = result["inserted"][0]["id"].toString().toStdString();
+    require(detection.takeScoreChange() && detection.detectAppended() && detection.takeNotice(notice) &&
+            notice.state == PlaybackState::Playing &&
+            detectionApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"].toString().toStdString() == insertedId,
+            "coalesced writes resume at actual successor, not first append result");
 }

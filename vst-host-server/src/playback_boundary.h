@@ -2,6 +2,8 @@
 
 #include "score_commands.h"
 #include "score_playback_control.h"
+#include "render_fence.h"
+#include "tempo_timeline.h"
 
 #include <array>
 #include <atomic>
@@ -22,6 +24,7 @@ class ScorePlaybackBoundary : public PlaybackBoundary
 {
 public:
     explicit ScorePlaybackBoundary(ScoreStream& stream);
+    ScorePlaybackBoundary(ScoreStream& stream, RenderFence& fence);
     std::unique_ptr<PlaybackLease> acquireEditLease() override;
     PlaybackStatus status() override;
     void start(const ScorePosition&) override;
@@ -35,13 +38,33 @@ public:
     void acknowledgeNextUnrendered(const ScorePosition& position);
     void reachedEnd();
     bool notifyAppended(const ScorePosition& firstNewPosition);
+    // Worker only after a score-change notification: compare the actual
+    // successor of the exhausted tail, not the type of the last command.
+    bool detectAppended();
+    std::optional<NavigationResult> findAppended();
+    // Called after the render maintenance callback installed the candidate.
+    // Stale candidates leave the transport suspended and waiting.
+    bool completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
+                          std::int64_t sampleRate);
     bool takeNotice(PlaybackNotice& notice) noexcept;
     bool takeScoreChange() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
+
+    // Worker only, after the corresponding plan has been installed through a
+    // render maintenance callback. Resumes blocks only for the current revision.
+    void configureClock(const ReadAhead& snapshot, const ScorePosition& origin,
+                        std::int64_t sampleRate, std::uint64_t preRollSamples);
 
 private:
     bool room() const noexcept;
     void publish(PlaybackEffects effects) noexcept;
     ScorePlaybackControl control_;
+    ScoreStream& stream_;
+    RenderFence* fence_ = nullptr;
+    std::unique_ptr<TempoTimeline> clock_;
+    ScorePosition clockOrigin_;
+    std::string clockLastMeasure_;
+    std::optional<std::string> waitingTail_;
+    std::uint64_t preRoll_ = 0;
     std::mutex mutex_;
     static constexpr std::uint32_t capacity = 32;
     std::array<PlaybackNotice, capacity> notices_{};

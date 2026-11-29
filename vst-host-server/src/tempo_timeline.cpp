@@ -92,6 +92,23 @@ public:
         return rounded.toInt64();
     }
 
+    BeatFraction beatAtSamples(const BeatFraction& from, BeatFraction remaining) const
+    {
+        auto cursor = from;
+        double bpm = points.front().bpm;
+        for (std::size_t i = 1; i < points.size(); ++i)
+        {
+            const auto& point = points[i];
+            if (point.beat <= cursor) { bpm = point.bpm; continue; }
+            const auto interval = (point.beat - cursor) * samplesPerBeat(sampleRate, bpm);
+            if (remaining < interval) break;
+            remaining = remaining - interval;
+            cursor = point.beat;
+            bpm = point.bpm;
+        }
+        return cursor + remaining / samplesPerBeat(sampleRate, bpm);
+    }
+
     std::int64_t revision;
     std::int64_t sampleRate;
     BeatFraction end;
@@ -108,6 +125,31 @@ std::int64_t TempoTimeline::samplesBetween(const ScorePosition& from, const Scor
 {
     return impl_->samples(impl_->absolute(from), impl_->absolute(to));
 }
+std::int64_t TempoTimeline::samplesToWindowEnd(const ScorePosition& from) const
+{
+    return impl_->samples(impl_->absolute(from), impl_->end);
+}
+std::optional<ScorePosition> TempoTimeline::positionAtSample(const ScorePosition& from,
+                                                             std::int64_t samples) const
+{
+    if (samples < 0) throw ScoreError("InvalidArgument", "negative sample offset");
+    const auto cursor = impl_->beatAtSamples(impl_->absolute(from),
+        BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1)));
+    if (impl_->end <= cursor) return std::nullopt;
+    for (std::size_t i = impl_->bars.size(); i-- > 0;)
+        if (impl_->bars[i].start <= cursor)
+            return ScorePosition{impl_->bars[i].id, (cursor - impl_->bars[i].start).text()};
+    throw ScoreError("InvalidPosition", "sample position precedes window");
+}
+std::string TempoTimeline::lastRenderedMeasure(const ScorePosition& from, std::int64_t samples) const
+{
+    if (samples <= 0) throw ScoreError("InvalidArgument", "no score samples have been rendered");
+    const auto cursor = impl_->beatAtSamples(impl_->absolute(from),
+        BeatFraction(Integer(static_cast<juce::int64>(samples)) * Integer(2) - Integer(1), Integer(2)));
+    for (std::size_t i = impl_->bars.size(); i-- > 0;)
+        if (impl_->bars[i].start < cursor || i == 0) return impl_->bars[i].id;
+    throw ScoreError("InvalidPosition", "sample position precedes window");
+}
 std::int64_t TempoTimeline::samplesForDuration(const ScorePosition& from, const std::string& duration,
                                                bool waitingAtScoreEnd) const
 {
@@ -118,5 +160,33 @@ std::int64_t TempoTimeline::samplesForDuration(const ScorePosition& from, const 
     if (impl_->end < finish && !waitingAtScoreEnd)
         throw ScoreError("ReadAheadLimitReached", "duration exceeds tempo snapshot");
     return impl_->samples(start, finish);
+}
+std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voices,
+                                              double previousBpm, double nextBpm)
+{
+    checkBpm(previousBpm);
+    checkBpm(nextBpm);
+    if (voices.size() > RealtimeVoices::capacity)
+        throw ScoreError("PlaybackLimitReached", "active note limit reached");
+    const auto ratio = samplesPerBeat(1, nextBpm) / samplesPerBeat(1, previousBpm);
+    std::vector<VoiceRetime> result;
+    result.reserve(voices.size());
+    for (const auto& voice : voices)
+    {
+        if (voice.channel < 1 || voice.channel > 16 || voice.note < 0 || voice.note > 127 ||
+            std::any_of(result.begin(), result.end(), [&](const VoiceRetime& v) {
+                return v.channel == voice.channel && v.note == voice.note;
+            }))
+            throw ScoreError("InvalidArgument", "invalid waiting voice snapshot");
+        if (voice.remainingSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            throw ScoreError("PlaybackLimitReached", "waiting duration exceeds sample range");
+        const auto value = BeatFraction(Integer(static_cast<juce::int64>(voice.remainingSamples)), Integer(1)) * ratio;
+        auto rounded = value.n / value.d;
+        if ((value.n % value.d) * Integer(2) >= value.d) ++rounded;
+        if (rounded > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
+            throw ScoreError("PlaybackLimitReached", "waiting duration exceeds sample range");
+        result.push_back({voice.channel, voice.note, static_cast<std::uint64_t>(rounded.toInt64())});
+    }
+    return result;
 }
 }

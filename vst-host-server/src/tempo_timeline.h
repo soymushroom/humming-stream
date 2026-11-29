@@ -1,6 +1,7 @@
 #pragma once
 
 #include "score_stream.h"
+#include "realtime_voices.h"
 
 #include <memory>
 
@@ -18,6 +19,11 @@ public:
     std::int64_t revision() const noexcept;
     std::int64_t sampleRate() const noexcept;
     std::int64_t samplesBetween(const ScorePosition& from, const ScorePosition& to) const;
+    // Exact tempo integration inverted at a sample boundary. An empty result
+    // denotes the end of the read-ahead window, not a valid score position.
+    std::optional<ScorePosition> positionAtSample(const ScorePosition& from, std::int64_t samples) const;
+    std::string lastRenderedMeasure(const ScorePosition& from, std::int64_t samples) const;
+    std::int64_t samplesToWindowEnd(const ScorePosition& from) const;
     // Extrapolate beyond the window only when the caller has confirmed that
     // the score currently ends there and no future tempo points exist.
     std::int64_t samplesForDuration(const ScorePosition& from, const std::string& duration,
@@ -26,4 +32,9 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// Worker-side conversion for held voices after time elapsed in WaitingForData.
+// The snapshot must remain fenced until the returned retimes are installed.
+std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voices,
+                                              double previousBpm, double nextBpm);
 }

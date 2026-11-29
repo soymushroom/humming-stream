@@ -55,6 +55,15 @@ void ScorePlaybackControl::acknowledgeNextUnrendered(const ScorePosition& positi
     rememberStarted(position.measureId);
     state_.advance(position);
 }
+void ScorePlaybackControl::acknowledgeRenderBoundary(const ScorePosition& position,
+                                                      const std::string& lastRenderedMeasure)
+{
+    if (state_.state() != PlaybackState::Playing)
+        throw ScoreError("InvalidPlaybackState", "playback is not playing");
+    validatePosition(position);
+    rememberStarted(lastRenderedMeasure);
+    state_.advance(position);
+}
 
 bool ScorePlaybackControl::appended(const ScorePosition& firstNewPosition)
 {

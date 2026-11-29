@@ -10,6 +10,16 @@ bool RealtimeVoices::active(int channel, int note) const noexcept
         return voice.used && voice.channel == channel && voice.note == note;
     });
 }
+bool RealtimeVoices::snapshot(std::span<VoiceRetime> output, std::size_t& written) const noexcept
+{
+    written = 0;
+    const auto count = static_cast<std::size_t>(std::count_if(voices_.begin(), voices_.end(),
+                                                              [](const Voice& v) { return v.used; }));
+    if (count > output.size()) return false;
+    for (const auto& voice : voices_)
+        if (voice.used) output[written++] = {voice.channel, voice.note, voice.remaining};
+    return true;
+}
 
 bool RealtimeVoices::retime(std::span<const VoiceRetime> changes) noexcept
 {
@@ -18,13 +28,12 @@ bool RealtimeVoices::retime(std::span<const VoiceRetime> changes) noexcept
     for (std::size_t i = 0; i < changes.size(); ++i)
     {
         const auto& change = changes[i];
-        if (!change.remainingSamples) return false;
         for (std::size_t j = 0; j < i; ++j)
             if (changes[j].channel == change.channel && changes[j].note == change.note) return false;
         auto voice = std::find_if(next.begin(), next.end(), [&](const Voice& v) {
             return v.used && v.channel == change.channel && v.note == change.note;
         });
-        if (voice == next.end() || voice->remaining == 0) return false;
+        if (voice == next.end() || (voice->remaining == 0 && change.remainingSamples != 0)) return false;
         voice->remaining = change.remainingSamples;
     }
     voices_ = next;

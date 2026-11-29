@@ -24,6 +24,7 @@ public:
     PlaybackEffects skip(SkipDirection direction, std::size_t count);
     // Called off-thread after receiving an acknowledged next-unrendered position.
     void acknowledgeNextUnrendered(const ScorePosition& position);
+    void acknowledgeRenderBoundary(const ScorePosition& position, const std::string& lastRenderedMeasure);
     void reachedEnd() noexcept { state_.reachedEnd(); }
     bool appended(const ScorePosition& firstNewPosition);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations, std::int64_t expectedRevision);
