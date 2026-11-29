@@ -8,6 +8,13 @@ The score validator accepts compact fraction strings and checks note starts agai
 the time signature exactly, without requiring the note end to fit inside the measure.
 Supported notation is supplied explicitly via `NotationCapabilities`; no
 Hummingbird chord or pitch mapping is assumed.
+Single notes require an uppercase A–G, optional ASCII `#` or `b`, and an octave
+in the Hummingbird convention (`E1` corresponds to MIDI 40), in addition to
+being present in the supplied capabilities. The representable MIDI range is
+0–127; the profile must further restrict this to its verified Normal Key range.
+Fraction numerator and denominator components are limited to 128 decimal digits
+each, including leading zeroes, to bound validation work. This is an explicit
+implementation limit not specified in the initial plan; longer inputs are rejected.
 
 ## Locked dependencies
 

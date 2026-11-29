@@ -16,7 +16,8 @@ struct Fraction
 
 bool decimal(std::string_view input, std::string& output)
 {
-    if (input.empty() || !std::all_of(input.begin(), input.end(),
+    constexpr std::size_t maxDigits = 128;
+    if (input.empty() || input.size() > maxDigits || !std::all_of(input.begin(), input.end(),
         [](char c) { return c >= '0' && c <= '9'; }))
         return false;
     const auto first = input.find_first_not_of('0');
@@ -73,6 +74,41 @@ bool lessUnsigned(const std::string& a, const std::string& b)
 {
     return a.size() != b.size() ? a.size() < b.size() : a < b;
 }
+
+bool validPitch(const std::string& input)
+{
+    if (input.size() < 2 || input.size() > 4)
+        return false;
+    int semitone;
+    switch (input[0])
+    {
+        case 'C': semitone = 0; break;
+        case 'D': semitone = 2; break;
+        case 'E': semitone = 4; break;
+        case 'F': semitone = 5; break;
+        case 'G': semitone = 7; break;
+        case 'A': semitone = 9; break;
+        case 'B': semitone = 11; break;
+        default: return false;
+    }
+    std::size_t pos = 1;
+    if (input[pos] == '#' || input[pos] == 'b')
+    {
+        semitone += input[pos] == '#' ? 1 : -1;
+        ++pos;
+    }
+    bool negative = false;
+    if (pos < input.size() && input[pos] == '-')
+    {
+        negative = true;
+        ++pos;
+    }
+    if (pos + 1 != input.size() || input[pos] < '0' || input[pos] > '9')
+        return false;
+    const int octave = (input[pos] - '0') * (negative ? -1 : 1);
+    const int pitch = (octave + 2) * 12 + semitone;
+    return pitch >= 0 && pitch <= 127;
+}
 }
 
 std::vector<ValidationError> validateMeasure(
@@ -110,7 +146,7 @@ std::vector<ValidationError> validateMeasure(
         }
         else if (note.kind == "singleNote")
         {
-            if (!capabilities.singleNotes.contains(note.notation) ||
+            if (!validPitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
                 note.articulation != "normal")
                 fail("unsupported single note or articulation");
