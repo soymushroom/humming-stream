@@ -134,6 +134,12 @@ if(BUILD_TESTING)
   add_dependencies(humming_vst_playback_integration_test humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_playback_integration COMMAND humming_vst_playback_integration_test
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_concurrent_capture_test tests/vst_concurrent_capture.cpp)
+  target_link_libraries(humming_vst_concurrent_capture_test PRIVATE humming_plugin_render)
+  target_compile_definitions(humming_vst_concurrent_capture_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+  add_dependencies(humming_vst_concurrent_capture_test humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_concurrent_capture COMMAND humming_vst_concurrent_capture_test
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
   add_executable(humming_plugin_host_test tests/plugin_host.cpp)
   target_link_libraries(humming_plugin_host_test PRIVATE humming_plugin_render)
   target_compile_definitions(humming_plugin_host_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)

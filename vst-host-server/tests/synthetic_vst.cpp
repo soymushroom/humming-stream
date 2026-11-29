@@ -1,5 +1,9 @@
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "synthetic_capture_report.h"
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #define NOMINMAX
 #include <windows.h>
 
@@ -18,6 +22,8 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         buffer.clear();
+        const bool duringCapture = captureRunning.load();
+        if (duringCapture) ++overlappingBlocks;
         auto it = midi.begin();
         const auto end = midi.end();
         for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
@@ -25,6 +31,9 @@ public:
             while (it != end && (*it).samplePosition == sample)
             {
                 const auto message = (*it).getMessage();
+                if (message.getChannel() == 16 && message.isController() &&
+                    message.getControllerNumber() == 119 && message.getControllerValue() == 42)
+                    captureArmed = true;
                 if (message.getChannel() == 5)
                 {
                     if (message.isController() && message.getControllerNumber() == 24 && message.getControllerValue() == 0) flags |= 1;
@@ -38,6 +47,7 @@ public:
             if (buffer.getNumChannels() > 0) buffer.setSample(0, sample, playing ? 0.25f : 0.0f);
             if (buffer.getNumChannels() > 1) buffer.setSample(1, sample, static_cast<float>(flags) / 100.0f);
         }
+        if (duringCapture && buffer.getNumChannels() > 0) buffer.setSample(0, 0, 0.125f);
         if (ready) SetEvent(ready);
     }
     bool hasEditor() const override { return true; }
@@ -51,7 +61,24 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock& block) override { block.append(&value, sizeof(value)); }
+    void getStateInformation(juce::MemoryBlock& block) override
+    {
+        if (!captureArmed.load()) { block.append(&value, sizeof(value)); return; }
+        using clock = std::chrono::steady_clock;
+        const auto nowNs = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            clock::now().time_since_epoch()).count(); };
+        SyntheticCaptureReport report;
+        report.messageThread = juce::MessageManager::getInstanceWithoutCreating() != nullptr &&
+                               juce::MessageManager::getInstanceWithoutCreating()->isThisTheMessageThread();
+        overlappingBlocks = 0;
+        report.startNs = nowNs();
+        captureRunning = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        captureRunning = false;
+        report.endNs = nowNs();
+        report.overlappingBlocks = overlappingBlocks.load();
+        block.append(&report, sizeof(report));
+    }
     void setStateInformation(const void* data, int bytes) override
     {
         if (bytes == sizeof(value)) { std::memcpy(&value, data, sizeof(value)); ++value; }
@@ -60,6 +87,8 @@ private:
     int value = 17;
     int flags = 0;
     bool playing = false;
+    std::atomic<bool> captureArmed{false}, captureRunning{false};
+    std::atomic<std::uint32_t> overlappingBlocks{0};
     HANDLE ready = nullptr;
 };
 
