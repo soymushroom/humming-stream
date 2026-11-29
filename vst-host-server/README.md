@@ -214,7 +214,39 @@ These are not yet a complete playback engine: arbitrary-block replanning
 during fences, and actual server/VST render-thread connection remain incomplete.
 Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
-validation remain outstanding. Building the VST host is issue #8.
+validation remain outstanding.
+
+## Experimental VST3 host
+
+`humming_vst_host` is an isolated host prototype, separate from the score
+server. It requires an explicit `--plugin` VST3 path; it does not scan plugin
+directories. Run it from a project-owned working directory. `--gui` opens the
+plugin editor for manual patch selection; closing that window saves
+`hummingbird_state.bin` in the working directory. Without `--gui`, startup is
+headless and restores that file if present. No audio or MIDI device is opened.
+The host processes silent 48 kHz / 512-sample blocks on a separate thread and
+discards the output. State capture suspends processing at a block boundary,
+without waiting on the message thread for the current render block.
+
+For example, after building, explicitly supply the target path (do not run this
+until the operator is ready to load the real plugin):
+
+```powershell
+Set-Location vst-host-server
+& ..\build\Debug\humming_vst_host.exe --plugin 'C:\Program Files\Common Files\VST3\Kontakt 8.vst3' --gui
+# Close the editor to save; later, omit --gui for headless restoration.
+```
+
+This is not yet connected to the score server, playback runtime, MCP, or
+WebSocket `saveState`; it cannot play a score or stream PCM. The regular server
+remains score-only and reports playback unavailable. The synthetic processor
+test exercises message dispatch, state round-trip, block-boundary suspension
+and shutdown. A separate process test uses only a project-built synthetic VST3
+to test GUI close/save, restore, headless startup and render readiness. Neither
+test is a Kontakt integration result. No Kontakt,
+Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
+quality has been verified. A plugin may itself block inside `processBlock` or
+state capture; this host cannot guarantee third-party internals are nonblocking.
 
 ## Locked dependencies
 

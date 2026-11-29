@@ -100,8 +100,37 @@ target_link_libraries(humming_server_composition PUBLIC humming_playback_runtime
 add_executable(humming_stream_server src/main.cpp)
 target_link_libraries(humming_stream_server PRIVATE humming_server_composition)
 
+add_library(humming_plugin_render STATIC src/plugin_render.cpp src/plugin_state.cpp)
+target_include_directories(humming_plugin_render PUBLIC src)
+target_link_libraries(humming_plugin_render PUBLIC juce::juce_audio_processors)
+target_compile_definitions(humming_plugin_render PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+
+add_executable(humming_vst_host WIN32 src/vst_host_main.cpp)
+target_link_libraries(humming_vst_host PRIVATE humming_plugin_render juce::juce_gui_extra)
+
 include(CTest)
 if(BUILD_TESTING)
+  juce_add_plugin(humming_synthetic_vst
+    COMPANY_NAME HummingSynthetic
+    PLUGIN_MANUFACTURER_CODE Hsyn
+    PLUGIN_CODE Hst1
+    FORMATS VST3
+    PRODUCT_NAME "Humming Synthetic"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+  target_sources(humming_synthetic_vst PRIVATE tests/synthetic_vst.cpp)
+  target_link_libraries(humming_synthetic_vst PRIVATE juce::juce_audio_processors juce::juce_audio_utils)
+  target_compile_definitions(humming_synthetic_vst PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+  add_executable(humming_vst_process_test tests/vst_process.cpp)
+  add_dependencies(humming_vst_process_test humming_vst_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_process COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_plugin_host_test tests/plugin_host.cpp)
+  target_link_libraries(humming_plugin_host_test PRIVATE humming_plugin_render)
+  target_compile_definitions(humming_plugin_host_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+  add_test(NAME humming_plugin_host COMMAND humming_plugin_host_test)
   add_executable(humming_playback_runtime_test tests/playback_runtime.cpp)
   target_link_libraries(humming_playback_runtime_test PRIVATE humming_server_composition)
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
