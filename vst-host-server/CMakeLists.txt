@@ -58,6 +58,9 @@ target_link_libraries(humming_playback_state PUBLIC humming_score_types)
 add_library(humming_realtime_voices STATIC src/realtime_voices.cpp)
 target_link_libraries(humming_realtime_voices PUBLIC humming_hummingbird_midi humming_playback_state)
 
+add_library(humming_realtime_midi STATIC src/realtime_midi.cpp)
+target_link_libraries(humming_realtime_midi PUBLIC humming_realtime_voices humming_midi_schedule)
+
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
@@ -79,11 +82,20 @@ add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter
 target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 
+add_library(humming_playback_boundary STATIC src/playback_boundary.cpp)
+target_link_libraries(humming_playback_boundary PUBLIC humming_score_commands humming_score_playback_control)
+
 add_executable(humming_stream_server src/main.cpp)
 target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_playback_boundary_test tests/playback_boundary.cpp)
+  target_link_libraries(humming_playback_boundary_test PRIVATE humming_playback_boundary humming_realtime_midi humming_tempo_timeline)
+  add_test(NAME humming_playback_boundary COMMAND humming_playback_boundary_test)
+  add_executable(humming_realtime_midi_test tests/realtime_midi.cpp)
+  target_link_libraries(humming_realtime_midi_test PRIVATE humming_realtime_midi)
+  add_test(NAME humming_realtime_midi COMMAND humming_realtime_midi_test)
   add_executable(humming_playback_commands_test tests/playback_commands.cpp)
   target_link_libraries(humming_playback_commands_test PRIVATE humming_score_commands humming_score_playback_control humming_realtime_voices)
   add_test(NAME humming_playback_commands COMMAND humming_playback_commands_test)

@@ -25,6 +25,7 @@ public:
     // Called off-thread after receiving an acknowledged next-unrendered position.
     void acknowledgeNextUnrendered(const ScorePosition& position);
     void reachedEnd() noexcept { state_.reachedEnd(); }
+    bool appended(const ScorePosition& firstNewPosition);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations, std::int64_t expectedRevision);
     std::int64_t setPlaybackTempo(double bpm, std::int64_t expectedRevision);
     std::shared_ptr<const ReadAhead> readAhead(std::size_t count);

@@ -56,6 +56,14 @@ void ScorePlaybackControl::acknowledgeNextUnrendered(const ScorePosition& positi
     state_.advance(position);
 }
 
+bool ScorePlaybackControl::appended(const ScorePosition& firstNewPosition)
+{
+    validatePosition(firstNewPosition);
+    if (!state_.appended(firstNewPosition)) return false;
+    startedThrough_ = firstNewPosition.measureId;
+    return true;
+}
+
 BatchResult ScorePlaybackControl::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                                    std::int64_t expectedRevision)
 {

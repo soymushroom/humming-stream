@@ -112,16 +112,28 @@ rejected. The caller must ensure the snapshot remains current.
 `RealtimeVoices` is a fixed-capacity trigger-note ledger with no allocation or
 I/O on render calls. It advances pending note ends during `WaitingForData`,
 freezes them during pause, and accepts block-boundary retiming. Its caller
-must separately deliver ordered selection/shape events, supply tempo-resolved
-durations, publish retiming at a safe block boundary and manage transitions.
-Command parsing and MCP tool definitions now include pause/resume/stop/skip,
-but the production server still reports playback unavailable.
+must supply tempo-resolved durations, publish retiming at a safe block boundary
+and manage transitions. `MidiRenderPlan` and `RealtimeMidi` combine ordered
+selection/shape messages with this ledger; `RenderPlanHandoff` offers a bounded
+SPSC handoff. A plan must be detached or replaced before its view is released,
+and cannot be replaced until its setup/trigger events have drained. A mock
+plugin test checks the actual sample-offset MIDI output.
 
-These are not yet a playback engine: automatic restoration and retiming,
-selection/trigger event integration, safe snapshot replacement and connection
-to the VST render thread and production command boundary remain unimplemented.
-The tests use synthetic profiles only; #6 is incomplete, real-device values
-are unavailable, and issues #3, #4 and hardware validation remain outstanding.
+`ScorePlaybackBoundary` connects the typed command dispatcher to the control
+prototype and a bounded nonblocking SPSC notice queue. Its position
+acknowledgement **must** be made off the render thread at a host-established
+block fence; it is not itself a fence. The mock test explicitly establishes
+that condition, then rebuilds future timing and retimes active notes after a
+tempo command. The score-change notification requires a control worker to
+refresh plans and report appended data. The production server is not wired to
+this boundary and still reports playback unavailable.
+
+These are not yet a playback engine: the real block fence, automatic
+score-change/append handling, plan compilation/replacement at arbitrary block
+boundaries, automatic restoration and retiming, and server/VST render-thread
+connection remain unimplemented. Tests use synthetic profiles only; #6 is
+incomplete, real-device values are unavailable, and issues #3, #4 and hardware
+validation remain outstanding. Building the VST host is issue #8.
 
 ## Locked dependencies
 
