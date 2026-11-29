@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PcmRing } from "../src/pcm-ring.js";
+import { decodePcm, PcmClient } from "../src/pcm-client.js";
+
+function block(start, left = 0.25, right = -0.5) {
+  const buffer = new ArrayBuffer(4104);
+  const view = new DataView(buffer);
+  view.setBigUint64(0, start, true);
+  for (let i = 0; i < 512; i++) {
+    view.setFloat32(8 + i * 8, left, true);
+    view.setFloat32(12 + i * 8, right, true);
+  }
+  return buffer;
+}
+
+function render(ring, count) {
+  const l = new Float32Array(count), r = new Float32Array(count);
+  ring.render(l, r);
+  return [Array.from(l), Array.from(r)];
+}
+
+test("contract decoding is little-endian, stereo and strictly sized", () => {
+  const start = 2n ** 53n + 123n;
+  const decoded = decodePcm(block(start));
+  assert.equal(decoded.start, start);
+  assert.deepEqual(Array.from(decoded.samples.slice(0, 4)), [0.25, -0.5, 0.25, -0.5]);
+  assert.throws(() => decodePcm(new ArrayBuffer(4103)));
+  assert.throws(() => decodePcm(block(2n ** 64n - 511n)), /overflow/);
+  const invalid = block(0n);
+  new DataView(invalid).setFloat32(8, NaN, true);
+  assert.throws(() => decodePcm(invalid), /sample/);
+});
+
+test("continuous and sparse blocks preserve stereo and timeline, including long gaps", () => {
+  const ring = new PcmRing(6);
+  const start = 2n ** 53n + 17n;
+  ring.push(start, new Float32Array([1, 2, 3, 4]));
+  ring.push(start + 2n, new Float32Array([5, 6]));
+  ring.push(start + 5n, new Float32Array([7, 8]));
+  assert.deepEqual(render(ring, 6), [[1, 3, 5, 0, 0, 7], [2, 4, 6, 0, 0, 8]]);
+  ring.push(start + 2n ** 54n, new Float32Array([9, 10]));
+  assert.deepEqual(render(ring, 3), [[0, 0, 0], [0, 0, 0]]);
+  assert.equal(ring.position, start + 9n);
+  assert.equal(ring.length, 1);
+});
+
+test("underrun advances only on rendering; late blocks are trimmed, future position preserved", () => {
+  const ring = new PcmRing(4);
+  assert.deepEqual(render(ring, 3)[0], [0, 0, 0]);
+  assert.equal(ring.position, null);
+  ring.push(10n, new Float32Array([1, 1]));
+  assert.deepEqual(render(ring, 3)[0], [1, 0, 0]);
+  ring.push(11n, new Float32Array([2, 2, 3, 3, 4, 4]));
+  assert.deepEqual(render(ring, 2)[0], [4, 0]);
+});
+
+test("overlap and capacity overflow fail without corrupting queued data", () => {
+  const ring = new PcmRing(2);
+  ring.push(1n, new Float32Array([1, 1, 2, 2]));
+  assert.throws(() => ring.push(2n, new Float32Array([3, 3])), /overlapping/);
+  assert.throws(() => ring.push(3n, new Float32Array([3, 3])), /capacity/);
+  assert.deepEqual(render(ring, 2)[0], [1, 2]);
+  ring.push(3n, new Float32Array([3, 3]));
+  assert.deepEqual(render(ring, 1)[0], [3]);
+});
+
+test("subscription, bounded delivery, disconnect and fresh reconnect", async () => {
+  const sockets = [], contexts = [], nodes = [], states = [];
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  globalThis.AudioContext = class {
+    constructor() { this.sampleRate = 48000; this.state = "suspended"; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; contexts.push(this); }
+    async resume() { this.state = "running"; }
+    async close() { this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage: (data) => this.messages.push(data), close() {} }; this.messages = []; nodes.push(this); }
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    send(data) { this.sent = data; }
+    close() { this.closed = true; }
+  };
+  try {
+    const client = new PcmClient({ onState: (s) => states.push(s) });
+    await client.start();
+    sockets[0].onopen();
+    assert.equal(sockets[0].sent, '{"type":"subscribePcm"}');
+    sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    sockets[0].onmessage({ data: block(1000n) });
+    assert.equal(nodes[0].messages[0].start, 1000n);
+    sockets[0].onmessage({ data: block(1000n) });
+    assert.match(states.at(-1).message, /Overlapping/);
+    assert.equal(sockets[0].closed, true);
+    assert.equal(contexts[0].state, "closed");
+    await client.start();
+    sockets[1].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    for (let i = 0; i < 17; i++) sockets[1].onmessage?.({ data: block(BigInt(i * 512)) });
+    assert.match(states.at(-1).message, /capacity/);
+    await client.start();
+    sockets[2].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    sockets[2].onmessage({ data: block(0n) });
+    nodes[2].port.onmessage({ data: { type: "accepted" } });
+    sockets[2].onclose();
+    assert.match(states.at(-1).message, /closed/);
+    await client.start();
+    sockets[3].onmessage({ data: '{"type":"pcmSubscription","ok":false}' });
+    assert.match(states.at(-1).message, /rejected/);
+    await client.start();
+    sockets[4].onmessage({ data: block(0n) });
+    assert.match(states.at(-1).message, /before subscription/);
+    await client.start();
+    sockets[5].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    nodes[5].port.onmessage({ data: { type: "error", message: "PCM ring capacity exceeded" } });
+    assert.match(states.at(-1).message, /ring capacity/);
+    await client.start();
+    await client.stop();
+    assert.equal(states.at(-1).state, "stopped");
+  } finally {
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
+test("rejects a browser output rate other than 48 kHz", async () => {
+  const previous = globalThis.AudioContext;
+  let context;
+  globalThis.AudioContext = class {
+    constructor() { context = this; this.sampleRate = 44100; this.state = "suspended"; }
+    async close() { this.state = "closed"; }
+  };
+  try {
+    await assert.rejects(new PcmClient().start(), /48000/);
+    assert.equal(context.state, "closed");
+  } finally { globalThis.AudioContext = previous; }
+});
+
+test("stop during worklet loading prevents a late socket connection", async () => {
+  const previous = globalThis.AudioContext;
+  let release, context;
+  globalThis.AudioContext = class {
+    constructor() {
+      context = this;
+      this.sampleRate = 48000;
+      this.state = "suspended";
+      this.audioWorklet = { addModule: () => new Promise((resolve) => { release = resolve; }) };
+    }
+    async close() { this.state = "closed"; }
+  };
+  try {
+    const client = new PcmClient();
+    const starting = client.start();
+    await client.stop();
+    release();
+    await starting;
+    assert.equal(context.state, "closed");
+    assert.equal(client.session, null);
+  } finally { globalThis.AudioContext = previous; }
+});
