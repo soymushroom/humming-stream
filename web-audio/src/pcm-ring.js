@@ -1,7 +1,8 @@
 // Positions stay integer and exact even after Number's 53-bit precision limit.
 export class PcmRing {
-  constructor(capacityFrames) {
+  constructor(capacityFrames, minimumPosition = null) {
     if (!Number.isSafeInteger(capacityFrames) || capacityFrames < 1) throw new RangeError("Invalid capacity");
+    if (minimumPosition !== null && (typeof minimumPosition !== "bigint" || minimumPosition < 0n)) throw new RangeError("Invalid minimum position");
     this.capacity = capacityFrames;
     this.positions = new BigUint64Array(capacityFrames);
     this.left = new Float32Array(capacityFrames);
@@ -9,7 +10,9 @@ export class PcmRing {
     this.head = 0;
     this.length = 0;
     this.position = null;
+    this.minimumPosition = minimumPosition;
     this.lastEnd = null;
+    this.emptyFrames = 0;
   }
 
   push(start, samples) {
@@ -19,11 +22,11 @@ export class PcmRing {
       throw new Error("Invalid or overlapping PCM block");
     }
     const end = start + BigInt(count);
-    const skip = this.position !== null && this.position > start
-      ? Number((this.position < end ? this.position : end) - start) : 0;
+    const position = this.position ?? (this.minimumPosition !== null && this.minimumPosition > start ? this.minimumPosition : start);
+    const skip = position > start ? Number((position < end ? position : end) - start) : 0;
     if (count - skip > this.capacity - this.length) throw new Error("PCM ring capacity exceeded");
     this.lastEnd = end;
-    if (this.position === null) this.position = start;
+    if (this.position === null) this.position = position;
     for (let i = skip; i < count; i++) {
       const slot = (this.head + this.length) % this.capacity;
       this.positions[slot] = start + BigInt(i);
@@ -33,11 +36,13 @@ export class PcmRing {
     }
   }
 
-  render(left, right) {
+  render(left, right, underrunLimit = Infinity) {
     left.fill(0);
     right.fill(0);
-    if (this.position === null) return;
+    if (this.position === null) return false;
     for (let i = 0; i < left.length; i++) {
+      if (this.length) this.emptyFrames = 0;
+      else this.emptyFrames++;
       if (this.length && this.positions[this.head] === this.position) {
         left[i] = this.left[this.head];
         right[i] = this.right[this.head];
@@ -45,6 +50,8 @@ export class PcmRing {
         this.length--;
       }
       this.position++;
+      if (this.emptyFrames >= underrunLimit) return true;
     }
+    return false;
   }
 }

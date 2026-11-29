@@ -158,3 +158,50 @@ test("stop during worklet loading prevents a late socket connection", async () =
     assert.equal(client.session, null);
   } finally { globalThis.AudioContext = previous; }
 });
+
+test("recovery reconnects with a monotonic floor, stops after three attempts and can be cancelled", async () => {
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const nodes = [], sockets = [], states = [];
+  globalThis.AudioContext = class {
+    constructor() { this.sampleRate = 48000; this.state = "suspended"; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
+    async resume() { this.state = "running"; }
+    async close() { this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor(_context, _name, options) { this.options = options; this.port = { postMessage() {}, close() {} }; nodes.push(this); }
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    close() { this.closed = true; }
+  };
+  const waitFor = async (condition) => {
+    const deadline = Date.now() + 2000;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for recovery");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  try {
+    const client = new PcmClient({ onState: (state) => states.push(state) });
+    await client.start();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      nodes[attempt - 1].port.onmessage({ data: { type: "underrun", position: BigInt(attempt * 2048) } });
+      await waitFor(() => sockets.length === attempt + 1);
+      assert.equal(sockets[attempt - 1].closed, true);
+      assert.equal(nodes[attempt].options.processorOptions.minimumPosition, BigInt(attempt * 2048));
+      assert.ok(states.some((s) => s.state === "recovering" && s.attempt === attempt && s.maxAttempts === 3));
+    }
+    nodes[3].port.onmessage({ data: { type: "underrun", position: 8192n } });
+    assert.match(states.at(-1).message, /limit exceeded/);
+    await client.start();
+    nodes[4].port.onmessage({ data: { type: "underrun", position: 100n } });
+    await client.stop();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(sockets.length, 5);
+    assert.equal(states.at(-1).state, "stopped");
+  } finally {
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});

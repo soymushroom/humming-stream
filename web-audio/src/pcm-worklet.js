@@ -3,7 +3,7 @@ import { PcmRing } from "./pcm-ring.js";
 class PcmProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    this.ring = new PcmRing(options.processorOptions.capacityFrames);
+    this.ring = new PcmRing(options.processorOptions.capacityFrames, options.processorOptions.minimumPosition ?? null);
     this.failed = false;
     this.port.onmessage = ({ data }) => {
       if (this.failed) return;
@@ -19,7 +19,10 @@ class PcmProcessor extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const output = outputs[0];
-    if (!this.failed && output?.length >= 2) this.ring.render(output[0], output[1]);
+    if (!this.failed && output?.length >= 2 && this.ring.render(output[0], output[1], 2048)) {
+      this.failed = true;
+      this.port.postMessage({ type: "underrun", position: this.ring.position });
+    }
     return !this.failed;
   }
 }
