@@ -1,6 +1,6 @@
 #include "local_api.h"
 #include "mcp_adapter.h"
-#include "unavailable_playback.h"
+#include "server_composition.h"
 #include <ixwebsocket/IXNetSystem.h>
 
 #include <atomic>
@@ -37,10 +37,8 @@ int main(int argc, char** argv)
     if (!ix::initNetSystem()) { std::cerr << "network initialization failed\n"; return 1; }
     try
     {
-        auto capabilities = humming::documentedHummingbirdCapabilities();
-        humming::ScoreStream stream("score_stream.db", capabilities);
-        humming::UnavailablePlayback playback;
-        humming::ScoreCommands commands(stream, capabilities, playback);
+        humming::ServerComposition server("score_stream.db");
+        auto& commands = server.commands();
         humming::LocalApi api(commands);
         if (!api.start()) { std::cerr << "cannot bind 127.0.0.1:8765\n"; ix::uninitNetSystem(); return 1; }
         if (mcp)

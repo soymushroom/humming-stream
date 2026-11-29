@@ -18,6 +18,9 @@ public:
     TempoTimeline& operator=(const TempoTimeline&) = delete;
     std::int64_t revision() const noexcept;
     std::int64_t sampleRate() const noexcept;
+    double bpmAtWindowEnd() const noexcept;
+    std::string durationForSamples(const ScorePosition& from, std::uint64_t samples,
+                                   bool atScoreEnd = false) const;
     std::int64_t samplesBetween(const ScorePosition& from, const ScorePosition& to) const;
     // Exact tempo integration inverted at a sample boundary. An empty result
     // denotes the end of the read-ahead window, not a valid score position.

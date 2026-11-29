@@ -26,6 +26,7 @@ public:
     explicit ScorePlaybackBoundary(ScoreStream& stream);
     ScorePlaybackBoundary(ScoreStream& stream, RenderFence& fence);
     std::unique_ptr<PlaybackLease> acquireEditLease() override;
+    std::unique_ptr<PlaybackLease> acquireStopLease() override;
     PlaybackStatus status() override;
     void start(const ScorePosition&) override;
     void pause() override;
@@ -57,6 +58,12 @@ public:
                         std::int64_t sampleRate, std::uint64_t preRollSamples);
 
 private:
+    friend class PlaybackRuntime;
+    std::unique_ptr<PlaybackLease> acquireWorkerLease();
+    void synchronizeClock();
+    void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
+    void reachedEndLocked();
+    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t);
     bool room() const noexcept;
     void publish(PlaybackEffects effects) noexcept;
     ScorePlaybackControl control_;
@@ -72,7 +79,12 @@ private:
     std::array<PlaybackNotice, capacity> notices_{};
     std::atomic<std::uint32_t> write_{0}, read_{0};
     std::atomic<bool> changed_{false};
+    std::atomic<std::uint64_t> generation_{0};
+    std::atomic<PlaybackState> renderState_{PlaybackState::Stopped};
+    std::atomic<bool> stopSettled_{true};
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<PlaybackState>::is_always_lock_free);
 };
 }

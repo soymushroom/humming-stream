@@ -31,6 +31,11 @@ int main()
     require(timeline.samplesForDuration({a, "0/1"}, "1/" + std::string("1") + std::string(128, '0')) == 0,
             "internal fractions can exceed external component length");
     require(timeline.samplesBetween({a, "0/1"}, {a, "3/1"}) == 96000, "tempo change");
+    require(timeline.durationForSamples({a, "0/1"}, 96000) == "3/1",
+            "remaining sample duration is inverted across tempo changes");
+    expect("ReadAheadLimitReached", [&] { timeline.durationForSamples({a, "0/1"}, 264000); });
+    require(timeline.durationForSamples({a, "0/1"}, 264000, true) == "8/1",
+            "sample duration extrapolation requires confirmed score end");
     require(timeline.samplesBetween({a, "3/1"}, {b, "2/1"}) == 120000, "cross-bar tempo changes");
     const auto atChange = timeline.positionAtSample({a, "0/1"}, 48000);
     const auto atBar = timeline.positionAtSample({a, "0/1"}, 144000);

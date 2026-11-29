@@ -36,6 +36,20 @@ ScorePlaybackBoundary::ScorePlaybackBoundary(ScoreStream& stream, RenderFence& f
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
 {
     auto lease = std::make_unique<LockedLease>(mutex_, fence_);
+    synchronizeClock();
+    lease->guard = control_.editGuard();
+    return lease;
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
+{
+    return std::make_unique<LockedLease>(mutex_, fence_);
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
+{
+    return acquireWorkerLease();
+}
+void ScorePlaybackBoundary::synchronizeClock()
+{
     if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
     {
         if (fence_->remaining() == 0)
@@ -49,8 +63,6 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
             control_.acknowledgeRenderBoundary(*next, clock_->lastRenderedMeasure(clockOrigin_, rendered));
         }
     }
-    lease->guard = control_.editGuard();
-    return lease;
 }
 PlaybackStatus ScorePlaybackBoundary::status() { return {name(control_.state()), control_.position()}; }
 bool ScorePlaybackBoundary::room() const noexcept
@@ -62,6 +74,8 @@ void ScorePlaybackBoundary::publish(PlaybackEffects effects) noexcept
     const auto index = write_.load(std::memory_order_relaxed);
     notices_[index % capacity] = {control_.state(), effects.endNotes, effects.restoreNotes};
     write_.store(index + 1, std::memory_order_release);
+    renderState_.store(control_.state(), std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
 }
 void ScorePlaybackBoundary::start(const ScorePosition& position)
 {
@@ -90,6 +104,7 @@ void ScorePlaybackBoundary::stop()
     const auto effects = control_.stop();
     waitingTail_.reset();
     if (fence_) { fence_->suspend(); clock_.reset(); }
+    stopSettled_.store(false, std::memory_order_release);
     publish(effects);
 }
 void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
@@ -118,11 +133,17 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
 {
     if (fence_) fence_->suspend();
     changed_.store(true, std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
 }
 void ScorePlaybackBoundary::configureClock(const ReadAhead& snapshot, const ScorePosition& origin,
                                            std::int64_t sampleRate, std::uint64_t preRollSamples)
 {
     LockedLease lease(mutex_, fence_);
+    configureClockLocked(snapshot, origin, sampleRate, preRollSamples);
+}
+void ScorePlaybackBoundary::configureClockLocked(const ReadAhead& snapshot, const ScorePosition& origin,
+                                                 std::int64_t sampleRate, std::uint64_t preRollSamples)
+{
     if (!fence_) throw ScoreError("PlaybackUnavailable", "render fence is not configured");
     if (waitingTail_) throw ScoreError("InvalidPlaybackState", "waiting continuation requires installed plan");
     if (snapshot.revision != stream_.revision())
@@ -147,6 +168,10 @@ void ScorePlaybackBoundary::acknowledgeNextUnrendered(const ScorePosition& posit
 void ScorePlaybackBoundary::reachedEnd()
 {
     LockedLease lock(mutex_, fence_);
+    reachedEndLocked();
+}
+void ScorePlaybackBoundary::reachedEndLocked()
+{
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto previous = control_.state();
     if (previous == PlaybackState::Playing)
@@ -199,6 +224,11 @@ bool ScorePlaybackBoundary::completeAppended(const ReadAhead& snapshot, const Sc
                                               std::int64_t sampleRate)
 {
     LockedLease lock(mutex_, fence_);
+    return completeAppendedLocked(snapshot, first, sampleRate);
+}
+bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, const ScorePosition& first,
+                                                    std::int64_t sampleRate)
+{
     if (!fence_ || !waitingTail_) return false;
     const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
     if (next.revision != snapshot.revision || !next.position ||

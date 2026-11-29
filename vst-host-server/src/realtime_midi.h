@@ -29,8 +29,9 @@ private:
     friend class RealtimeMidi;
 };
 
-// Single render-thread owner. The caller must keep attached plans alive and
-// reclaim them off-thread after detach() or replacement. No allocation, locks, or I/O here.
+// Single owner at a time; ownership may transfer at an exclusive block fence.
+// Attached plans must outlive the renderer's reference and be reclaimed off-thread.
+// No allocation, locks, or I/O here.
 class RealtimeMidi
 {
 public:

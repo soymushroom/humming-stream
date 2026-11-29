@@ -146,6 +146,18 @@ TempoTimeline::TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate)
 TempoTimeline::~TempoTimeline() = default;
 std::int64_t TempoTimeline::revision() const noexcept { return impl_->revision; }
 std::int64_t TempoTimeline::sampleRate() const noexcept { return impl_->sampleRate; }
+double TempoTimeline::bpmAtWindowEnd() const noexcept { return impl_->points.back().bpm; }
+std::string TempoTimeline::durationForSamples(const ScorePosition& from, std::uint64_t samples,
+                                              bool atScoreEnd) const
+{
+    if (samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        throw ScoreError("PlaybackLimitReached", "sample duration exceeds range");
+    const auto start = impl_->absolute(from);
+    const auto end = impl_->beatAtSamples(start, BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1)));
+    if (!atScoreEnd && impl_->end < end)
+        throw ScoreError("ReadAheadLimitReached", "duration exceeds tempo snapshot");
+    return (end - start).text();
+}
 std::int64_t TempoTimeline::samplesBetween(const ScorePosition& from, const ScorePosition& to) const
 {
     return impl_->samples(impl_->absolute(from), impl_->absolute(to));

@@ -7,7 +7,7 @@
 
 namespace humming
 {
-enum class PlanMode { startOrSeek, continuation, tempoChange };
+enum class PlanMode { startOrSeek, continuation, tempoChange, tempoChangeFromLedger };
 
 struct PreparedScorePlan
 {

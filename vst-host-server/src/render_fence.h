@@ -82,7 +82,7 @@ private:
     static constexpr unsigned idle = 0, running = 1, requested = 2, held = 3;
     static_assert(std::atomic<unsigned>::is_always_lock_free);
     std::atomic<unsigned> state_{idle};
-    std::uint64_t samples_ = 0, limit_ = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t samples_ = 0, limit_ = (std::numeric_limits<std::uint64_t>::max)();
     std::uint32_t pending_ = 0;
     bool suspended_ = true;
 };

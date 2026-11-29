@@ -17,7 +17,7 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     {
         if (!candidate.render(PlaybackState::Stopped, 1, events, count)) return false;
     }
-    else if (prepared.mode == PlanMode::tempoChange)
+    else if (prepared.mode == PlanMode::tempoChange || prepared.mode == PlanMode::tempoChangeFromLedger)
     {
         if (!candidate.cancelPending(events, count) || !candidate.retime(prepared.retimes)) return false;
     }

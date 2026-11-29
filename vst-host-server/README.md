@@ -3,8 +3,9 @@
 This directory contains the backend bootstrap, score validation, and an initial
 SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
 The WebSocket and MCP adapters share a command dispatcher. Playback and the
-plugin host are not implemented yet; playback commands requiring the engine
-return `PlaybackUnavailable`.
+plugin host are not enabled in the ordinary server; playback commands requiring
+the engine return `PlaybackUnavailable` unless a host explicitly injects a
+profile and render callback.
 
 The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
 and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
@@ -135,9 +136,8 @@ the next unrendered position and cannot change the default tempo.
 The bounded clock converts rendered sample counts back to score positions off
 the render thread, including tempo and measure changes. At a window end the
 worker must replenish or enter waiting before further commands can use the
-clock. The integration test supplies a worker and maintenance callbacks; the
-production server is not wired to this boundary and still reports playback
-unavailable.
+clock. The ordinary executable supplies no playback configuration and still
+reports playback unavailable.
 
 `prepareScorePlan` performs bounded `readAhead`, tempo integration and held-note
 lookup on a worker using an explicitly supplied profile. A revision-tagged plan
@@ -154,7 +154,7 @@ No automatic worker or production profile is installed by these tests.
 score-change notification, including coalesced writes. The worker must prepare
 and install the plan, then `completeAppended` rechecks its revision before
 resuming. A concurrent test runs those steps with a synthetic profile; there
-is no long-lived worker in the server. `prepareWaitingRetimes` scales the
+is worker detects this on notifications. `prepareWaitingRetimes` scales the
 fenced, actual remaining voice samples when a waiting tempo changes, including
 notes already due. It rounds each conversion to a sample, so repeated changes
 can accumulate rounding. The fenced `setPlaybackTempo` command now stores a
@@ -166,14 +166,42 @@ revision without an appended successor. When a successor exists,
 samples through its tempo timeline, and a continuation install applies those
 retimes atomically. The worker must keep rendering fenced from snapshot through
 installation, track which tempo has actually been applied to the voices, and
-retry if a later revision invalidates its work. The test exercises this manual
-coordination; it is not an automatic production worker.
+retry if a later revision invalidates its work.
 
-These are not yet a playback engine: continuous worker scheduling,
-arbitrary-block replanning (including MIDI pre-roll and sample-rounding
-collisions), automatic restoration and retiming, non-silent behavior during
-fences, and server/VST render-thread
-connection remain unimplemented. Tests use synthetic profiles only; #6 is
+`ServerComposition` is the C++ injection boundary used by the executable. With
+no options it constructs the existing score-only server. A host may explicitly
+supply `PlaybackRuntimeOptions` containing a complete profile, sample rate,
+pre-roll and bounded read-ahead/event limits. It must use the composition's
+`commands()` for all score writes and its `playback()` for the audio callback;
+direct writes through another database connection bypass notifications and
+are unsupported. The host must deliver `initialization()` before playback.
+The profile source and its hardware verification are the host's responsibility;
+no unverified values are installed by this repository.
+
+The runtime owns an automatic worker that serializes commands, read-ahead,
+revision checks and plan changes under a block fence. The render callback
+performs no SQLite, filesystem, network or allocation work and never waits on
+the worker. The worker temporarily owns the render state only while holding that
+exclusive fence; render calls during this work are refused. `render()` reports
+the number of frames actually consumed: it can stop at a window boundary, or
+return zero consumed while delivering cleanup events. The host must dispatch
+those events, handle refused or partial audio without advancing the score for
+the remainder, and retry after the worker advances. This is not a guarantee of
+gap-free audio. On worker failure `lastError()` reports the error and the fence
+remains suspended until a subsequent command; unsupported scheduling is never
+silently shifted.
+
+To shut down gracefully, send `stopPlayback`, keep rendering and delivering
+cleanup events until `shutdownReady()` is true, then stop callbacks and destroy
+the composition. Destruction joins the worker but cannot deliver MIDI to a
+host that has already stopped callbacks. A test injects a synthetic profile
+through this same composition, exercises MCP commands and mock render output,
+conflicting writes, failure, read-ahead, stop and shutdown.
+
+These are not yet a complete playback engine: arbitrary-block replanning
+(including MIDI pre-roll and sample-rounding collisions), non-silent behavior
+during fences, and actual server/VST render-thread connection remain incomplete.
+Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
 validation remain outstanding. Building the VST host is issue #8.
 

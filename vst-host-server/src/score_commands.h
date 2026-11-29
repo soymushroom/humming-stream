@@ -25,6 +25,8 @@ class PlaybackBoundary
 public:
     virtual ~PlaybackBoundary() = default;
     virtual std::unique_ptr<PlaybackLease> acquireEditLease() = 0;
+    // Stop can proceed even when no current score position is available.
+    virtual std::unique_ptr<PlaybackLease> acquireStopLease() { return acquireEditLease(); }
     virtual PlaybackStatus status() = 0;
     virtual void start(const ScorePosition&) = 0;
     virtual void pause() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }

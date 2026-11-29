@@ -23,7 +23,8 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
 {
     if (preRollSamples < 0 || (mode != PlanMode::startOrSeek && preRollSamples != 0) ||
         !maxEvents || (mode != PlanMode::startOrSeek &&
-        mode != PlanMode::continuation && mode != PlanMode::tempoChange))
+        mode != PlanMode::continuation && mode != PlanMode::tempoChange &&
+        mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
     const auto snapshot = stream.readAhead(position.measureId, maxMeasures);
     if (!validPositionOffset(position.beatOffset, snapshot->measures.front().data.timeSignature))
@@ -37,7 +38,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
     std::vector<TimedScoreNote> notes;
     std::vector<VoiceRetime> retimes;
 
-    if (mode != PlanMode::continuation)
+    if (mode != PlanMode::continuation && mode != PlanMode::tempoChangeFromLedger)
     {
         const auto held = findHeldNotes(stream, position, maxEvents);
         if (held.revision != snapshot->revision)

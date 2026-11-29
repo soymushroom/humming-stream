@@ -276,7 +276,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
         else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
         {
             fields(command, {"type"});
-            auto lease = playback.acquireEditLease();
+            auto lease = type == "stopPlayback" ? playback.acquireStopLease() : playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (type == "pausePlayback") playback.pause();
             else if (type == "resumePlayback") playback.resume();
