@@ -125,6 +125,8 @@ void serverInjection(const HummingbirdProfile& profile)
                "server host receives stop cleanup");
 
     ServerComposition ordinary(":memory:");
+    require(ordinary.commands().executeJson(R"({"type":"saveState"})")["error"]["code"] == "PluginStateUnavailable",
+            "ordinary server has no plugin state service");
     const auto append = ordinary.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     const auto ordinaryId = append["inserted"][0]["id"].toString().toStdString();
     require(!ordinary.playback() &&

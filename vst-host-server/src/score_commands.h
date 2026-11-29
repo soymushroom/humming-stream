@@ -1,6 +1,7 @@
 #pragma once
 
 #include "score_stream.h"
+#include "plugin_state_service.h"
 #include <juce_core/juce_core.h>
 
 namespace humming
@@ -44,12 +45,16 @@ public:
 class ScoreCommands
 {
 public:
-    ScoreCommands(ScoreStream& stream, NotationCapabilities capabilities, PlaybackBoundary& playback);
+    ScoreCommands(ScoreStream& stream, NotationCapabilities capabilities, PlaybackBoundary& playback,
+                  PluginStateService* pluginState = nullptr);
     juce::var execute(const juce::var& command);
     juce::var executeJson(const std::string& json);
+    // Install before publishing this dispatcher to any adapter threads.
+    void setPluginStateService(PluginStateService* service) noexcept { pluginState = service; }
 private:
     ScoreStream& stream;
     NotationCapabilities capabilities;
     PlaybackBoundary& playback;
+    PluginStateService* pluginState;
 };
 }

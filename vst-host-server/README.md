@@ -210,21 +210,21 @@ through this same composition, exercises MCP commands and mock render output,
 conflicting writes, failure, read-ahead, stop and shutdown.
 
 These are not yet a complete playback engine: arbitrary-block replanning
-(including MIDI pre-roll and sample-rounding collisions), non-silent behavior
-during fences, and actual server/VST render-thread connection remain incomplete.
+(including MIDI pre-roll and sample-rounding collisions) and non-silent behavior
+during fences remain incomplete.
 Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
 validation remain outstanding.
 
 ## Experimental VST3 host
 
-`humming_vst_host` is an isolated host prototype, separate from the score
-server. It requires an explicit `--plugin` VST3 path; it does not scan plugin
+`humming_vst_host` is an experimental host. It requires an explicit `--plugin`
+VST3 path; it does not scan plugin
 directories. Run it from a project-owned working directory. `--gui` opens the
 plugin editor for manual patch selection; closing that window saves
 `hummingbird_state.bin` in the working directory. Without `--gui`, startup is
 headless and restores that file if present. No audio or MIDI device is opened.
-The host processes silent 48 kHz / 512-sample blocks on a separate thread and
+The host processes 48 kHz / 512-sample blocks on a separate thread and
 discards the output. State capture suspends processing at a block boundary,
 without waiting on the message thread for the current render block.
 
@@ -237,13 +237,31 @@ Set-Location vst-host-server
 # Close the editor to save; later, omit --gui for headless restoration.
 ```
 
-This is not yet connected to the score server, playback runtime, MCP, or
-WebSocket `saveState`; it cannot play a score or stream PCM. The regular server
-remains score-only and reports playback unavailable. The synthetic processor
-test exercises message dispatch, state round-trip, block-boundary suspension
-and shutdown. A separate process test uses only a project-built synthetic VST3
-to test GUI close/save, restore, headless startup and render readiness. Neither
-test is a Kontakt integration result. No Kontakt,
+Add `--serve` to start the local score WebSocket API, or `--mcp` for that API
+plus newline-delimited MCP on stdin/stdout. `--port N` optionally changes the
+loopback port (default 8765). The WebSocket `{"type":"saveState"}` and MCP
+`savePluginState` commands use the same host state service. An ordinary
+`humming_stream_server` without a host returns `PluginStateUnavailable`.
+The host serializes state capture on the JUCE message thread after the render
+thread acknowledges suspension; concurrent requests return `PluginStateBusy`.
+The adapter waits at most 15 seconds. `PluginStateTimeout` has an indeterminate
+outcome: a plugin may still complete an in-flight save, so inspect state before
+retrying. GUI-close saves use the same coordinator.
+
+`PluginRender` accepts the composition's optional injected `PlaybackRuntime`:
+it sends profile initialization and sample-offset MIDI to the plugin, without
+database, network or message-loop waits on the render thread. A refused or
+partially consumed block still processes 512 plugin samples, while the
+unconsumed score does not advance. This can cause an audible gap or timing
+discontinuity; gap-free playback is not yet implemented. PCM is discarded,
+not streamed (#9). The executable supplies no profile, so both it and the
+regular score-only server report playback unavailable; no unverified target
+settings are implied. The C++ injection boundary is exercised with a synthetic
+profile only.
+
+Synthetic tests cover MIDI offsets and generated audio through a project-built
+VST3, save failures/concurrency, WebSocket and MCP saves, state restore,
+headless startup, and shutdown. None is a Kontakt integration result. No Kontakt,
 Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
 quality has been verified. A plugin may itself block inside `processBlock` or
 state capture; this host cannot guarantee third-party internals are nonblocking.

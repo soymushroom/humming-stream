@@ -23,7 +23,7 @@ struct PlaybackRuntimeOptions
 class PlaybackRuntime
 {
 public:
-    PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options);
+    PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState = nullptr);
     ~PlaybackRuntime();
     PlaybackRuntime(const PlaybackRuntime&) = delete;
     PlaybackRuntime& operator=(const PlaybackRuntime&) = delete;

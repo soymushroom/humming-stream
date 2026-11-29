@@ -6,9 +6,9 @@
 
 namespace humming
 {
-PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options)
+PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState)
     : stream_(stream), converter_(options.profile), options_(std::move(options)),
-      boundary_(stream_, fence_), commands_(stream_, converter_.capabilities(), boundary_)
+      boundary_(stream_, fence_), commands_(stream_, converter_.capabilities(), boundary_, pluginState)
 {
     if (options_.sampleRate <= 0 || options_.preRollSamples < 0 ||
         !options_.maxMeasures || !options_.maxEvents)

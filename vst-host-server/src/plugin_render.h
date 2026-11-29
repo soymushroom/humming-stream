@@ -3,9 +3,18 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <thread>
+#include "playback_runtime.h"
 
 namespace humming
 {
+// Invoked on the render thread; implementations must never block or retain audio.
+class RenderObserver
+{
+public:
+    virtual ~RenderObserver() = default;
+    virtual void rendered(const juce::AudioBuffer<float>& audio) noexcept = 0;
+};
+
 // The message thread owns the processor and may access its state only while
 // the render thread has acknowledged suspension.
 class PluginRender
@@ -13,7 +22,8 @@ class PluginRender
 public:
     static constexpr int blockSize = 512;
     static constexpr double sampleRate = 48000.0;
-    explicit PluginRender(juce::AudioProcessor& processor);
+    explicit PluginRender(juce::AudioProcessor& processor, PlaybackRuntime* playback = nullptr,
+                          RenderObserver* observer = nullptr);
     ~PluginRender();
     void start();
     void stop();
@@ -22,14 +32,20 @@ public:
     bool failed() const noexcept { return failed_.load(); }
     void resume() noexcept;
     std::uint64_t blocks() const noexcept { return blocks_.load(); }
+    std::uint64_t refusedBlocks() const noexcept { return refused_.load(); }
 
 private:
     void run() noexcept;
+    void runImpl();
     juce::AudioProcessor& processor_;
+    PlaybackRuntime* playback_;
+    RenderObserver* observer_;
+    std::vector<MidiAction> initialization_;
     std::atomic<int> state_{0};
     std::atomic<bool> stopping_{false};
     std::atomic<bool> failed_{false};
     std::atomic<std::uint64_t> blocks_{0};
+    std::atomic<std::uint64_t> refused_{0};
     std::thread thread_;
     void* stopEvent_ = nullptr;
     void* timer_ = nullptr;

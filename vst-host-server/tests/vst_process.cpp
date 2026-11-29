@@ -1,4 +1,6 @@
 #define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <chrono>
 #include <filesystem>
@@ -67,6 +69,76 @@ bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     if (!process.wait()) { process.terminate(); return false; }
     return window && process.succeeded();
 }
+
+bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
+{
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
+    const SOCKET probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int size = sizeof(address);
+    const bool reserved = probe != INVALID_SOCKET &&
+        bind(probe, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+        getsockname(probe, reinterpret_cast<sockaddr*>(&address), &size) == 0;
+    if (probe != INVALID_SOCKET) closesocket(probe);
+    WSACleanup();
+    if (!reserved) return false;
+
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE childIn = nullptr, parentIn = nullptr, parentOut = nullptr, childOut = nullptr;
+    if (!CreatePipe(&childIn, &parentIn, &security, 0) || !CreatePipe(&parentOut, &childOut, &security, 0))
+    {
+        if (childIn) CloseHandle(childIn);
+        if (parentIn) CloseHandle(parentIn);
+        if (parentOut) CloseHandle(parentOut);
+        if (childOut) CloseHandle(childOut);
+        return false;
+    }
+    SetHandleInformation(parentIn, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(parentOut, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = childIn;
+    startup.hStdOutput = childOut;
+    startup.hStdError = childOut;
+    Process process;
+    std::wstring command = L"\"" + host + L"\" --plugin \"" + plugin + L"\" --mcp --port " +
+                           std::to_wstring(ntohs(address.sin_port));
+    const bool started = CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, cwd.c_str(), &startup, &process.info) != FALSE;
+    CloseHandle(childIn);
+    CloseHandle(childOut);
+    if (!started) { CloseHandle(parentIn); CloseHandle(parentOut); return false; }
+    const std::string request = R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})" "\n";
+    DWORD written = 0;
+    bool ok = WriteFile(parentIn, request.data(), static_cast<DWORD>(request.size()), &written, nullptr) &&
+              written == request.size();
+    std::string response;
+    for (int i = 0; i < 300 && !process.exited() && response.find('\n') == std::string::npos; ++i)
+    {
+        DWORD available = 0, count = 0;
+        if (!PeekNamedPipe(parentOut, nullptr, 0, nullptr, &available, nullptr)) break;
+        if (available)
+        {
+            char buffer[1024];
+            if (!ReadFile(parentOut, buffer, std::min<DWORD>(sizeof(buffer), available), &count, nullptr)) break;
+            response.append(buffer, count);
+        }
+        else std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ok &= response.find("\"id\": 9") != std::string::npos &&
+          response.find("\"isError\"") == std::string::npos &&
+          response.find("\"result\"") != std::string::npos;
+    CloseHandle(parentIn);
+    if (!process.wait()) { process.terminate(); ok = false; }
+    ok &= process.succeeded();
+    if (!ok) std::cerr << "MCP process response: " << response << '\n';
+    CloseHandle(parentOut);
+    return ok;
+}
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -76,9 +148,12 @@ int wmain(int argc, wchar_t** argv)
     if (!std::filesystem::create_directory(cwd)) return 1;
     const auto state = cwd / L"hummingbird_state.bin";
     bool ok = guiRun(argv[1], argv[2], cwd.wstring());
+    if (!ok) std::cerr << "first GUI run failed\n";
     const auto first = read(state);
     ok &= !first.empty();
-    ok &= guiRun(argv[1], argv[2], cwd.wstring());
+    const bool secondRun = guiRun(argv[1], argv[2], cwd.wstring());
+    if (!secondRun) std::cerr << "second GUI run failed\n";
+    ok &= secondRun;
     const auto second = read(state);
     ok &= !second.empty() && first != second;
     Process headless;
@@ -98,7 +173,13 @@ int wmain(int argc, wchar_t** argv)
         if (!headless.wait()) { headless.terminate(); ok = false; }
     }
     else ok = false;
+    const bool mcpOk = mcpRun(argv[1], argv[2], cwd.wstring());
+    if (!mcpOk) std::cerr << "MCP run failed\n";
+    ok &= mcpOk;
     std::filesystem::remove(state);
+    std::filesystem::remove(cwd / L"score_stream.db");
+    std::filesystem::remove(cwd / L"score_stream.db-wal");
+    std::filesystem::remove(cwd / L"score_stream.db-shm");
     std::filesystem::remove(cwd);
     if (!ok) std::cerr << "synthetic VST3 process test failed\n";
     return ok ? 0 : 1;

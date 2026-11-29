@@ -143,8 +143,8 @@ std::vector<ScoreOperation> operations(const V& v)
 }
 }
 
-ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p)
-    : stream(s), capabilities(std::move(c)), playback(p) {}
+ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p, PluginStateService* state)
+    : stream(s), capabilities(std::move(c)), playback(p), pluginState(state) {}
 
 juce::var ScoreCommands::execute(const juce::var& command)
 {
@@ -152,7 +152,13 @@ juce::var ScoreCommands::execute(const juce::var& command)
     {
         const auto type = string(property(command, "type"));
         auto result = object();
-        if (type == "getMeasure")
+        if (type == "saveState" || type == "savePluginState")
+        {
+            fields(command, {"type"});
+            if (!pluginState) throw ScoreError("PluginStateUnavailable", "plugin host is not available");
+            pluginState->save();
+        }
+        else if (type == "getMeasure")
         {
             fields(command, {"type", "measureId"});
             put(result, "measure", measureJson(stream.getMeasure(string(property(command, "measureId")))));

@@ -100,13 +100,13 @@ target_link_libraries(humming_server_composition PUBLIC humming_playback_runtime
 add_executable(humming_stream_server src/main.cpp)
 target_link_libraries(humming_stream_server PRIVATE humming_server_composition)
 
-add_library(humming_plugin_render STATIC src/plugin_render.cpp src/plugin_state.cpp)
+add_library(humming_plugin_render STATIC src/plugin_render.cpp src/plugin_state.cpp src/plugin_state_coordinator.cpp)
 target_include_directories(humming_plugin_render PUBLIC src)
-target_link_libraries(humming_plugin_render PUBLIC juce::juce_audio_processors)
+target_link_libraries(humming_plugin_render PUBLIC juce::juce_audio_processors humming_playback_runtime)
 target_compile_definitions(humming_plugin_render PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
 
 add_executable(humming_vst_host WIN32 src/vst_host_main.cpp)
-target_link_libraries(humming_vst_host PRIVATE humming_plugin_render juce::juce_gui_extra)
+target_link_libraries(humming_vst_host PRIVATE humming_plugin_render humming_server_composition juce::juce_gui_extra)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -123,9 +123,16 @@ if(BUILD_TESTING)
   target_link_libraries(humming_synthetic_vst PRIVATE juce::juce_audio_processors juce::juce_audio_utils)
   target_compile_definitions(humming_synthetic_vst PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
   add_executable(humming_vst_process_test tests/vst_process.cpp)
+  target_link_libraries(humming_vst_process_test PRIVATE ws2_32)
   add_dependencies(humming_vst_process_test humming_vst_host humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_process COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_playback_integration_test tests/vst_playback_integration.cpp)
+  target_link_libraries(humming_vst_playback_integration_test PRIVATE humming_plugin_render humming_server_composition)
+  target_compile_definitions(humming_vst_playback_integration_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+  add_dependencies(humming_vst_playback_integration_test humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_playback_integration COMMAND humming_vst_playback_integration_test
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
   add_executable(humming_plugin_host_test tests/plugin_host.cpp)
   target_link_libraries(humming_plugin_host_test PRIVATE humming_plugin_render)

@@ -1,0 +1,187 @@
+#define NOMINMAX
+#include "local_api.h"
+#include "mcp_adapter.h"
+#include "plugin_state_coordinator.h"
+#include "server_composition.h"
+#include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXWebSocket.h>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <thread>
+
+using namespace humming;
+using namespace std::chrono_literals;
+
+namespace
+{
+void require(bool ok, const char* message)
+{
+    if (!ok) { std::cerr << message << '\n'; std::exit(1); }
+}
+template<class F> void eventually(F condition, const char* message)
+{
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (!condition() && std::chrono::steady_clock::now() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    require(condition(), message);
+}
+struct Observer final : RenderObserver
+{
+    std::atomic<int> flags{0}, onset{-1};
+    std::atomic<bool> sounding{false};
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        if (audio.getNumChannels() < 2) return;
+        flags = static_cast<int>(std::lround(audio.getSample(1, audio.getNumSamples() - 1) * 100));
+        bool audible = false;
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            if (audio.getSample(0, i) > 0.2f)
+            {
+                audible = true;
+                int unset = -1;
+                onset.compare_exchange_strong(unset, i);
+                break;
+            }
+        sounding = audible;
+    }
+};
+}
+
+int main(int argc, char** argv)
+{
+    require(argc == 2, "expected synthetic VST3 path");
+    juce::ScopedJuceInitialiser_GUI juce;
+    juce::AudioPluginFormatManager formats;
+    formats.addFormat(new juce::VST3PluginFormat());
+    juce::OwnedArray<juce::PluginDescription> types;
+    formats.getFormat(0)->findAllTypesForFile(types, argv[1]);
+    require(types.size() == 1, "find synthetic VST3");
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::atomic<bool> created{false};
+    formats.createPluginInstanceAsync(*types[0], 48000, 512,
+        [&](std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String&) {
+            plugin = std::move(instance);
+            created = true;
+        });
+    eventually([&] { return created.load(); }, "plugin creation");
+    require(plugin != nullptr, "synthetic VST3 loaded");
+    plugin->setRateAndBufferSizeDetails(48000, 512);
+    plugin->prepareToPlay(48000, 512);
+
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 64});
+    Observer observer;
+    PluginRender render(*plugin, server.playback(), &observer);
+    render.start();
+    const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile("vst-integration-state");
+    require(!folder.exists(), "test state folder must not exist");
+    const auto file = folder.getChildFile("state.bin");
+    PluginStateCoordinator state(*plugin, render, file);
+    server.commands().setPluginStateService(&state);
+
+    const auto added = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"4/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    require(!id.empty(), "append score");
+    require(server.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                          R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start playback");
+    eventually([&] { return (observer.flags.load() & 15) == 15 && observer.sounding.load(); },
+               "initialization and score MIDI reach synthetic VST audio output");
+    require(observer.onset == 96, "sample-accurate MIDI onset");
+
+    std::atomic<bool> done{false};
+    juce::var failed;
+    std::thread first([&] { failed = server.commands().executeJson(R"({"type":"saveState"})"); done = true; });
+    eventually([&] { return done.load(); }, "failed save responds");
+    first.join();
+    require(failed["error"]["code"] == "PluginStateError", "missing parent rejects save");
+    const auto beforeResume = render.blocks();
+    eventually([&] { return render.blocks() > beforeResume; }, "render resumes after save failure");
+    require(folder.createDirectory().wasOk(), "create isolated state folder");
+
+    done = false;
+    juce::var saved;
+    std::thread saving([&] { saved = server.commands().executeJson(R"({"type":"saveState"})"); done = true; });
+    for (int i = 0; i < 500 && !state.busy(); ++i) std::this_thread::sleep_for(2ms);
+    require(state.busy(), "first save entered coordinator");
+    McpAdapter mcp(server.commands());
+    std::optional<std::string> busy;
+    std::thread competing([&] {
+        busy = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})");
+    });
+    competing.join();
+    require(busy && static_cast<bool>(juce::JSON::parse(*busy)["result"]["isError"]), "concurrent MCP save rejected");
+    const auto busyResult = juce::JSON::parse(juce::JSON::parse(*busy)["result"]["content"][0]["text"].toString());
+    require(busyResult["error"]["code"] == "PluginStateBusy", "concurrent save returns busy");
+    eventually([&] { return done.load(); }, "API save completes");
+    saving.join();
+    require(saved["error"].isVoid() && file.existsAsFile(), "API save succeeds");
+    done = false;
+    std::optional<std::string> mcpSaved;
+    std::thread mcpSaving([&] {
+        mcpSaved = mcp.handleLine(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})");
+        done = true;
+    });
+    eventually([&] { return done.load(); }, "MCP save completes");
+    mcpSaving.join();
+    require(mcpSaved && juce::JSON::parse(*mcpSaved)["result"]["isError"].isVoid(), "MCP save succeeds");
+
+    // Exercise the real loopback WebSocket adapter with an ephemeral test port.
+    require(ix::initNetSystem(), "initialize test networking");
+    juce::StreamingSocket probe;
+    require(probe.createListener(0, "127.0.0.1"), "reserve loopback test port");
+    const int port = probe.getBoundPort();
+    probe.close();
+    LocalApi api(server.commands(), port);
+    require(api.start(), "start test API");
+    ix::WebSocket client;
+    client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+    client.setExtraHeaders({{"Origin", "http://localhost"}});
+    std::atomic<bool> reply{false}, wsOk{false};
+    client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+        if (message->type == ix::WebSocketMessageType::Open) client.sendText(R"({"type":"saveState"})");
+        if (message->type == ix::WebSocketMessageType::Message)
+        {
+            const auto response = juce::JSON::parse(message->str);
+            wsOk = response.getDynamicObject() && response["error"].isVoid();
+            reply = true;
+        }
+    });
+    client.start();
+    eventually([&] { return reply.load(); }, "WebSocket save response");
+    require(wsOk, "WebSocket save succeeds");
+    client.stop();
+    api.stop();
+    ix::uninitNetSystem();
+
+    require(server.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop score");
+    eventually([&] { return (observer.flags.load() & 16) != 0 && !observer.sounding.load(); },
+               "stop sends note-off and audio becomes silent");
+    eventually([&] { return server.playback()->shutdownReady(); }, "playback shutdown cleanup");
+    done = false;
+    juce::var closeSave;
+    std::thread closingSave([&] { closeSave = server.commands().executeJson(R"({"type":"saveState"})"); done = true; });
+    for (int i = 0; i < 500 && !state.busy(); ++i) std::this_thread::sleep_for(2ms);
+    require(state.busy(), "close save entered coordinator");
+    bool closeDone = false, closeOk = false;
+    state.saveAndClose([&](bool ok) { closeOk = ok; closeDone = true; });
+    eventually([&] { return done.load() && closeDone; }, "close joins pending save");
+    closingSave.join();
+    require(closeOk && closeSave["error"].isVoid(), "concurrent close and save both succeed");
+    state.shutdown();
+    PluginStateCoordinator stoppingState(*plugin, render, file);
+    server.commands().setPluginStateService(&stoppingState);
+    done = false;
+    juce::var cancelled;
+    std::thread pending([&] { cancelled = server.commands().executeJson(R"({"type":"saveState"})"); done = true; });
+    for (int i = 0; i < 500 && !stoppingState.busy(); ++i) std::this_thread::sleep_for(2ms);
+    require(stoppingState.busy(), "shutdown save entered coordinator");
+    stoppingState.shutdown();
+    pending.join();
+    require(done && cancelled["error"]["code"] == "PluginStateUnavailable", "shutdown wakes a pending save");
+    render.stop();
+    plugin->releaseResources();
+    require(file.deleteFile() && folder.deleteFile(), "remove synthetic state");
+    return 0;
+}

@@ -18,6 +18,16 @@ bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,
     if (!render.suspended()) return false;
     juce::MemoryBlock state;
     plugin.getStateInformation(state);
-    return file.replaceWithData(state.getData(), state.getSize());
+    if (state.getSize() > INT_MAX) return false;
+    juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
+    {
+        juce::FileOutputStream stream(temporary.getFile());
+        if (!stream.openedOk() || (state.getSize() && !stream.write(state.getData(), state.getSize())))
+            return false;
+        stream.flush();
+        if (stream.getStatus().failed()) return false;
+    }
+    if (temporary.getFile().getSize() != static_cast<juce::int64>(state.getSize())) return false;
+    return temporary.overwriteTargetFileWithTemporary();
 }
 }

@@ -7,7 +7,9 @@
 
 namespace humming
 {
-PluginRender::PluginRender(juce::AudioProcessor& processor) : processor_(processor)
+PluginRender::PluginRender(juce::AudioProcessor& processor, PlaybackRuntime* playback, RenderObserver* observer)
+    : processor_(processor), playback_(playback), observer_(observer),
+      initialization_(playback ? playback->initialization() : std::vector<MidiAction>{})
 {
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stopEvent_) throw std::runtime_error("cannot create render stop event");
@@ -51,10 +53,28 @@ void PluginRender::resume() noexcept { state_ = 0; }
 
 void PluginRender::run() noexcept
 {
+    try { runImpl(); }
+    catch (...) { failed_ = true; }
+}
+
+void PluginRender::runImpl()
+{
     const HANDLE handles[]{static_cast<HANDLE>(stopEvent_), static_cast<HANDLE>(timer_)};
     juce::AudioBuffer<float> audio(std::max(2, std::max(processor_.getTotalNumInputChannels(),
                                                         processor_.getTotalNumOutputChannels())), blockSize);
     juce::MidiBuffer midi;
+    constexpr std::size_t maxEvents = 16 * 128 + RealtimeVoices::capacity * 4;
+    std::array<RenderMidiEvent, maxEvents> events{};
+    midi.ensureSize(static_cast<int>((maxEvents + initialization_.size()) * 16));
+    bool initialized = false;
+    const auto addMidi = [&](MidiMessage type, int channel, int number, int value, int offset)
+    {
+        const auto status = type == MidiMessage::noteOn ? 0x90 :
+                            type == MidiMessage::noteOff ? 0x80 : 0xb0;
+        const unsigned char bytes[]{static_cast<unsigned char>(status | (channel - 1)),
+                                    static_cast<unsigned char>(number), static_cast<unsigned char>(value)};
+        midi.addEvent(bytes, 3, offset);
+    };
     using clock = std::chrono::steady_clock;
     const auto period = std::chrono::duration_cast<clock::duration>(
         std::chrono::duration<double>(blockSize / sampleRate));
@@ -67,7 +87,29 @@ void PluginRender::run() noexcept
         {
             audio.clear();
             midi.clear();
+            if (!initialized)
+            {
+                for (const auto& action : initialization_)
+                    addMidi(action.message, action.channel, action.number, action.value, 0);
+                initialized = true;
+            }
+            if (playback_)
+            {
+                std::size_t written = 0;
+                std::uint32_t consumed = 0;
+                if (playback_->render(blockSize, events, written, consumed))
+                {
+                    for (std::size_t i = 0; i < written; ++i)
+                    {
+                        const auto& event = events[i];
+                        addMidi(event.message, event.channel, event.number, event.value,
+                                static_cast<int>(event.sampleOffset));
+                    }
+                }
+                else ++refused_;
+            }
             processor_.processBlock(audio, midi);
+            if (observer_) observer_->rendered(audio);
             ++blocks_;
         }
         next += period;
