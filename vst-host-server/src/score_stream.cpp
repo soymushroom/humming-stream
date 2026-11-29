@@ -59,6 +59,7 @@ public:
         return p ? std::string(p, sqlite3_column_bytes(stmt, i)) : std::string();
     }
     bool isNull(int i) const { return sqlite3_column_type(stmt, i) == SQLITE_NULL; }
+    int byteCount(int i) const { return sqlite3_column_bytes(stmt, i); }
 private:
     sqlite3* db;
     sqlite3_stmt* stmt = nullptr;
@@ -202,7 +203,10 @@ public:
         : capabilities(std::move(c)), options(std::move(o))
     {
         if (options.archiveDirectory.empty())
-            options.archiveDirectory = (std::filesystem::u8path(path).parent_path() / "score_archive").string();
+        {
+            const auto directory = (std::filesystem::u8path(path).parent_path() / "score_archive").u8string();
+            options.archiveDirectory.assign(directory.begin(), directory.end());
+        }
         if (options.maxHotBytes == 0 || options.maxArchiveBytes == 0 ||
             options.maxReadAheadBytes == 0 || options.maxReadAheadMeasures == 0)
             throw ScoreError("InvalidArgument", "storage limits must be positive");
@@ -290,7 +294,7 @@ public:
         q.step();
         return static_cast<std::uint64_t>(q.integer(0));
     }
-    std::string readArchive(const std::string& filename)
+    std::string readArchive(const std::string& filename, std::uint64_t maxBytes = UINT64_MAX)
     {
         if (filename.size() != 40 || filename.substr(36) != ".seg" ||
             filename.substr(0, 36).find_first_not_of("0123456789abcdef-") != std::string::npos)
@@ -299,8 +303,9 @@ public:
         if (!input) throw ScoreError("StorageError", "cannot open archive segment");
         input.seekg(0, std::ios::end);
         const auto size = input.tellg();
-        if (size < 0 || static_cast<std::uint64_t>(size) > options.maxHotBytes)
-            throw ScoreError("StorageError", "invalid archive segment size");
+        if (size < 0) throw ScoreError("StorageError", "invalid archive segment size");
+        if (static_cast<std::uint64_t>(size) > maxBytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
         input.seekg(0);
         std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         if (input.bad()) throw ScoreError("StorageError", "cannot read archive segment");
@@ -340,12 +345,14 @@ public:
         if (!ok) throw ScoreError(full ? "StorageLimitReached" : "StorageError", "cannot persist archive segment");
         return name;
     }
-    Measure get(const std::string& id)
+    Measure get(const std::string& id, std::uint64_t maxBytes = UINT64_MAX)
     {
         Statement q(db, "SELECT id,order_key,data,archive FROM measures WHERE id=?");
         q.text(1, id);
         if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
-        return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3)) : q.blob(2))};
+        if (!q.isNull(2) && static_cast<std::uint64_t>(q.byteCount(2)) > maxBytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
+        return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3), maxBytes) : q.blob(2))};
     }
     std::vector<std::pair<std::string, Key>> neighbors(Key lo, Key hi)
     {
@@ -547,12 +554,13 @@ void ScoreStream::archiveBefore(const std::string& beforeMeasureId)
 StorageMetrics ScoreStream::storageMetrics()
 {
     std::lock_guard lock(impl->mutex);
-    return {impl->hotBytes(), impl->archiveBytes(), impl->options.maxHotBytes, impl->options.maxArchiveBytes};
+    return {impl->hotBytes(), impl->archiveBytes(), impl->options.maxHotBytes, impl->options.maxArchiveBytes,
+            impl->options.maxReadAheadBytes, impl->options.maxReadAheadMeasures};
 }
 
 std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& firstMeasureId, std::size_t count)
 {
-    if (count == 0 || count > impl->options.maxReadAheadMeasures)
+    if (count == 0 || count > impl->options.maxReadAheadMeasures || count > static_cast<std::size_t>(maxKey))
         throw ScoreError("ReadAheadLimitReached", "read-ahead measure limit reached");
     if (count > (impl->options.maxReadAheadBytes - std::min<std::uint64_t>(impl->options.maxReadAheadBytes, sizeof(ReadAhead))) / sizeof(Measure))
         throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
@@ -569,7 +577,7 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         q.integer(1, start); q.integer(2, static_cast<Key>(count));
         while (q.step())
         {
-            auto measure = impl->get(q.text(0));
+            auto measure = impl->get(q.text(0), impl->options.maxReadAheadBytes - result->bytes);
             std::uint64_t bytes = measure.id.capacity() + measure.orderKey.capacity() +
                                   measure.data.timeSignature.capacity() + measure.data.notes.capacity() * sizeof(ScoreNote);
             for (const auto& note : measure.data.notes)

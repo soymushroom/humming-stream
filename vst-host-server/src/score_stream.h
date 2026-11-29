@@ -67,6 +67,8 @@ struct StorageMetrics
     std::uint64_t archiveBytes;
     std::uint64_t maxHotBytes;
     std::uint64_t maxArchiveBytes;
+    std::uint64_t maxReadAheadBytes;
+    std::size_t maxReadAheadMeasures;
 };
 struct ReadAhead
 {

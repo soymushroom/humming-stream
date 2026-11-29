@@ -48,6 +48,7 @@ int main()
         stream.archiveBefore(second);
         const auto archived = stream.storageMetrics();
         require(archived.hotBytes < initial.hotBytes && archived.archiveBytes > 0, "archive moves data");
+        require(archived.maxReadAheadMeasures == 2 && archived.maxReadAheadBytes == 4096, "read-ahead limits observable");
         require(stream.getMeasure(first).data.notes[0].duration == "1/1", "archive resolves by ID");
         const auto oldFile = fs::directory_iterator(options.archiveDirectory)->path();
         std::ifstream in(oldFile, std::ios::binary);
@@ -73,11 +74,28 @@ int main()
     }
     {
         options.maxReadAheadBytes = 16;
+        options.maxHotBytes = 1;
         ScoreStream reopened(db, capabilities, options);
-        require(reopened.getMeasure(first).data.notes[0].duration == "2/1", "archive survives reopen");
+        require(reopened.getMeasure(first).data.notes[0].duration == "2/1", "archive survives reopen and lower hot limit");
         expect("ReadAheadLimitReached", [&] { reopened.readAhead(first, 1); });
     }
     fs::remove_all(dir);
+    {
+        StorageOptions loadOptions;
+        ScoreStream stream(":memory:", capabilities, loadOptions);
+        std::vector<MeasureData> many(4096, good);
+        auto inserted = stream.applyScoreBatch({AppendMeasures{many}}, 0).inserted;
+        require(inserted.size() == many.size(), "long score append");
+        std::uint64_t largest = 0;
+        for (std::size_t i = 0; i + 128 <= inserted.size(); i += 127)
+        {
+            const auto view = stream.readAhead(inserted[i].id, 128);
+            require(view->measures.size() == 128 && view->bytes <= loadOptions.maxReadAheadBytes,
+                    "long score keeps snapshots bounded");
+            largest = std::max(largest, view->bytes);
+        }
+        require(largest > 0, "snapshot accounting exercised");
+    }
     }
     catch (const std::exception& e)
     {

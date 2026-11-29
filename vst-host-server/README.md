@@ -14,6 +14,8 @@ old and orphaned segment files, which are never silently deleted. Archived edits
 write and flush a new segment before committing the SQLite manifest. The caller
 is responsible for scheduling archival and replacing old snapshots off the
 playback thread; no database or filesystem access is needed to read a snapshot.
+The storage test traverses 4,096 measures in 128-measure snapshots; it checks
+snapshot accounting, not sustained disk throughput or production-scale sizing.
 
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.
