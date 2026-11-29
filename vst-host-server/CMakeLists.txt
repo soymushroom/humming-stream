@@ -54,8 +54,3 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_stream_smoke PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   add_test(NAME humming_stream_smoke COMMAND humming_stream_smoke)
 endif()
-
-
-
-
-

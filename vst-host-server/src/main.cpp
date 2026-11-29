@@ -23,5 +23,3 @@ int main()
     std::cout << "humming_stream_server bootstrap ready" << std::endl;
     return 0;
 }
-
-

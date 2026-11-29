@@ -15,13 +15,16 @@ IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=
 
 The verified machine has Visual Studio 2022 Community MSVC 14.42, Windows SDK 10.0.22621.0, and the bundled CMake 3.29. Visual Studio 2026 Build Tools are not installed, so the documented Visual Studio 2022 fallback is used.
 
-Use a Visual Studio Developer PowerShell, or invoke the bundled CMake directly. A short build/dependency root avoids Windows path-length failures while keeping source changes in this worktree:
+From the repository root, invoke the bundled CMake and CTest directly. A short build/dependency root avoids Windows path-length failures:
 
 ```powershell
 $cmake = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+$ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe'
 & $cmake -S vst-host-server -B C:\Users\$env:USERNAME\hs14-build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_CXX_STANDARD=20 -DFETCHCONTENT_BASE_DIR=C:\Users\$env:USERNAME\hs14-deps
 & $cmake --build C:\Users\$env:USERNAME\hs14-build --config Debug --parallel 2
-& ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Debug --output-on-failure
+& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Debug --output-on-failure
+& $cmake --build C:\Users\$env:USERNAME\hs14-build --config Release --parallel 2
+& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Release --output-on-failure
 ```
 
 The bootstrap executable can be run with:
