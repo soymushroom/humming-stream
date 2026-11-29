@@ -1,6 +1,47 @@
 # C++ backend bootstrap
 
-This directory is the build/test foundation for later ScoreStream and VST host work. It intentionally contains no score or plugin logic.
+This directory contains the backend bootstrap, score validation, and an initial
+SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
+The WebSocket and MCP adapters share a command dispatcher. Playback and the
+plugin host are not implemented yet; playback commands requiring the engine
+return `PlaybackUnavailable`.
+
+The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
+and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
+values, not production load-tested sizing. `StorageOptions` can override them;
+`storageMetrics()` reports payload use, limits and available disk space. Writes
+are rejected when the database volume reaches a 64 MiB free-space reserve;
+segment creation also checks its volume and segment size against that reserve.
+The reserve can be changed through `StorageOptions`. Archive accounting includes
+old and orphaned segment files, which are never silently deleted. Archived edits
+write and flush a new segment before committing the SQLite manifest. The caller
+is responsible for scheduling archival and replacing old snapshots off the
+playback thread; no database or filesystem access is needed to read a snapshot.
+Snapshots include their revision, effective tempo before the first measure, and
+the tempo points within the window. `ReadAheadQueue` is a bounded single-slot,
+single-producer/single-consumer handoff; the playback owner must release older
+snapshots instead of retaining an unbounded history.
+The storage test traverses 4,096 measures with 16 notes each in 128-measure
+snapshots, and tests a dense window against the 8 MiB cap. The 8 MiB window
+provides headroom above this workload; 64 MiB leaves room for several such hot
+windows, and 1 GiB provides 16 times the hot payload budget for archival.
+These are conservative starting limits, not sustained disk-throughput or
+production-scale sizing results.
+
+The score validator accepts compact fraction strings and checks note starts against
+the time signature exactly, without requiring the note end to fit inside the measure.
+Supported notation is supplied explicitly via `NotationCapabilities`; no
+unverified Hummingbird chord mapping is assumed.
+The server exposes only single-note Normal Key notation in the documented
+E3–C7 range (Hummingbird manual p.16); no chord is exposed until its mapping is
+verified. This describes input capability, not a claim that playback is verified.
+Single notes require an uppercase A–G, optional ASCII `#` or `b`, and an octave
+in the Hummingbird convention (`E1` corresponds to MIDI 40), in addition to
+being present in the supplied capabilities. The representable MIDI range is
+0–127; the profile must further restrict this to its verified Normal Key range.
+Fraction numerator and denominator components are limited to 128 decimal digits
+each, including leading zeroes, to bound validation work. This is an explicit
+implementation limit not specified in the initial plan; longer inputs are rejected.
 
 ## Locked dependencies
 
@@ -29,10 +70,41 @@ $ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\Co
 
 The Windows backend GitHub Actions workflow also fetches dependencies and builds and tests both configurations on a fresh Windows 2022 runner.
 
-The bootstrap executable can be run with:
+Start the score server from this directory so `score_stream.db` and
+`score_archive` stay in the project directory:
 
 ```powershell
+Set-Location vst-host-server
 & C:\Users\$env:USERNAME\hs14-build\Debug\humming_stream_server.exe
 ```
 
-Expected output: `humming_stream_server bootstrap ready`.
+The WebSocket API listens only on `127.0.0.1:8765`; send a JSON command with a
+`type` field. An Origin header, if present, must be an `http` or `https` origin
+whose host is exactly `localhost` or `127.0.0.1`, with an optional valid port.
+Other, malformed, and duplicate Origins are rejected before upgrade. Clients
+without an Origin header are allowed. This prevents untrusted websites from
+accessing the API through a browser; it is **not authentication**: local
+processes can omit or spoof Origin and access the API. IXWebSocket clients
+automatically send a `ws` Origin unless explicitly overridden; use a permitted
+`http` or `https` Origin with those clients. The handshake is limited to 8 KiB
+per line, 64 KiB overall, and 127 header fields.
+
+`--mcp` additionally serves newline-delimited MCP JSON-RPC on
+standard input/output in the same process, and exits when stdin closes. Both
+adapters use the same stream and revision checks. Writes return the new
+revision; obtain a fresh revision before retrying a failed or uncertain write.
+Score and tempo payloads do not accept `requestId`. Commands are limited to
+1 MiB and JSON nesting depth 64.
+
+For example:
+
+```json
+{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]}
+```
+
+In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
+`listMeasures`, `getMeasure`, `getTempoMap`, `updateTempoMap`,
+`getNotationCapabilities`, `getPlaybackStatus`, `startPlayback`, and
+`setPlaybackTempo` share the same argument names. `getStorageMetrics` exposes
+storage usage, limits, and available disk space. Archival and snapshot
+replenishment are internal integration boundaries, not remote commands.

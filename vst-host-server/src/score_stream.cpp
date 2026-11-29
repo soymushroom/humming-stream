@@ -1,0 +1,806 @@
+#include "score_stream.h"
+
+#include <sqlite3.h>
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+namespace humming
+{
+ScoreError::ScoreError(std::string c, std::string message, std::vector<ValidationError> d)
+    : std::runtime_error(std::move(message)), code(std::move(c)), details(std::move(d)) {}
+
+namespace
+{
+using Key = std::int64_t;
+constexpr Key maxKey = std::numeric_limits<Key>::max();
+
+void check(int result, sqlite3* db)
+{
+    if (result != SQLITE_OK && result != SQLITE_DONE && result != SQLITE_ROW)
+        throw ScoreError((result & 0xff) == SQLITE_FULL ? "StorageLimitReached" : "StorageError", sqlite3_errmsg(db));
+}
+
+class Statement
+{
+public:
+    Statement(sqlite3* db, const char* sql) : db(db)
+    {
+        check(sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr), db);
+    }
+    ~Statement() { sqlite3_finalize(stmt); }
+    void text(int i, const std::string& s) { check(sqlite3_bind_text64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT, SQLITE_UTF8), db); }
+    void blob(int i, const std::string& s) { check(sqlite3_bind_blob64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT), db); }
+    void integer(int i, Key v) { check(sqlite3_bind_int64(stmt, i, v), db); }
+    void real(int i, double v) { check(sqlite3_bind_double(stmt, i, v), db); }
+    bool step() { int r = sqlite3_step(stmt); check(r, db); return r == SQLITE_ROW; }
+    Key integer(int i) const { return sqlite3_column_int64(stmt, i); }
+    double real(int i) const { return sqlite3_column_double(stmt, i); }
+    std::string text(int i) const
+    {
+        auto p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, i));
+        return p ? std::string(p, sqlite3_column_bytes(stmt, i)) : std::string();
+    }
+    std::string blob(int i) const
+    {
+        auto p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, i));
+        return p ? std::string(p, sqlite3_column_bytes(stmt, i)) : std::string();
+    }
+    bool isNull(int i) const { return sqlite3_column_type(stmt, i) == SQLITE_NULL; }
+    int byteCount(int i) const { return sqlite3_column_bytes(stmt, i); }
+private:
+    sqlite3* db;
+    sqlite3_stmt* stmt = nullptr;
+};
+
+void exec(sqlite3* db, const char* sql)
+{
+    char* message = nullptr;
+    const int result = sqlite3_exec(db, sql, nullptr, nullptr, &message);
+    if (result != SQLITE_OK)
+    {
+        std::string text = message ? message : sqlite3_errmsg(db);
+        sqlite3_free(message);
+        throw ScoreError((result & 0xff) == SQLITE_FULL ? "StorageLimitReached" : "StorageError", text);
+    }
+}
+
+class Transaction
+{
+public:
+    explicit Transaction(sqlite3* d) : db(d) { exec(db, "BEGIN IMMEDIATE"); }
+    ~Transaction() { if (!done) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
+    void commit() { exec(db, "COMMIT"); done = true; }
+private:
+    sqlite3* db;
+    bool done = false;
+};
+
+class PendingFiles
+{
+public:
+    ~PendingFiles()
+    {
+        if (!committed)
+            for (const auto& file : files) { std::error_code ec; std::filesystem::remove(file, ec); }
+    }
+    std::vector<std::filesystem::path> files;
+    std::optional<std::uint64_t> archiveBytes;
+    bool committed = false;
+};
+
+std::string keyString(Key key)
+{
+    std::ostringstream s;
+    s << std::hex << std::setfill('0') << std::setw(16) << key;
+    return s.str();
+}
+
+Key parseKey(const std::string& value)
+{
+    if (value.size() != 16 || value[0] > '7')
+        throw ScoreError("InvalidCursor", "invalid order key");
+    Key out = 0;
+    for (char c : value)
+    {
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else throw ScoreError("InvalidCursor", "invalid order key");
+        out = out * 16 + digit;
+    }
+    return out;
+}
+
+std::string uuid7()
+{
+    std::array<unsigned char, 16> b{};
+    if (BCryptGenRandom(nullptr, b.data(), static_cast<ULONG>(b.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        throw ScoreError("RandomError", "UUID generation failed");
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for (int i = 5; i >= 0; --i) b[5 - i] = static_cast<unsigned char>(static_cast<std::uint64_t>(now) >> (i * 8));
+    b[6] = (b[6] & 15) | 0x70;
+    b[8] = (b[8] & 63) | 0x80;
+    const char* hex = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < b.size(); ++i)
+    {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
+        result += hex[b[i] >> 4];
+        result += hex[b[i] & 15];
+    }
+    return result;
+}
+
+void putString(std::string& out, const std::string& value)
+{
+    const auto n = static_cast<std::uint64_t>(value.size());
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>(n >> (i * 8)));
+    out += value;
+}
+
+std::string getString(const std::string& data, std::size_t& offset)
+{
+    if (data.size() - offset < 8) throw ScoreError("StorageError", "corrupt measure");
+    std::uint64_t n = 0;
+    for (int i = 0; i < 8; ++i) n |= std::uint64_t(static_cast<unsigned char>(data[offset++])) << (i * 8);
+    if (n > data.size() - offset) throw ScoreError("StorageError", "corrupt measure");
+    std::string result = data.substr(offset, static_cast<std::size_t>(n));
+    offset += static_cast<std::size_t>(n);
+    return result;
+}
+
+std::string encode(const MeasureData& measure)
+{
+    std::string data;
+    putString(data, measure.timeSignature);
+    for (const auto& note : measure.notes)
+    {
+        putString(data, note.beatOffset);
+        putString(data, note.duration);
+        putString(data, note.kind);
+        putString(data, note.notation);
+        putString(data, note.articulation);
+    }
+    return data;
+}
+
+MeasureData decode(const std::string& data)
+{
+    std::size_t pos = 0;
+    MeasureData result;
+    result.timeSignature = getString(data, pos);
+    while (pos < data.size())
+    {
+        ScoreNote note;
+        note.beatOffset = getString(data, pos);
+        note.duration = getString(data, pos);
+        note.kind = getString(data, pos);
+        note.notation = getString(data, pos);
+        note.articulation = getString(data, pos);
+        result.notes.push_back(std::move(note));
+    }
+    return result;
+}
+}
+
+class ScoreStream::Impl
+{
+public:
+    Impl(const std::string& path, NotationCapabilities c, StorageOptions o)
+        : capabilities(std::move(c)), options(std::move(o))
+    {
+        if (options.archiveDirectory.empty())
+        {
+            const auto directory = (std::filesystem::u8path(path).parent_path() / "score_archive").u8string();
+            options.archiveDirectory.assign(directory.begin(), directory.end());
+        }
+        if (options.maxHotBytes == 0 || options.maxArchiveBytes == 0 ||
+            options.maxReadAheadBytes == 0 || options.maxReadAheadMeasures == 0)
+            throw ScoreError("InvalidArgument", "storage limits must be positive");
+        const auto result = sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+        if (result != SQLITE_OK)
+        {
+            std::string message = db ? sqlite3_errmsg(db) : "cannot open database";
+            if (db) sqlite3_close(db);
+            db = nullptr;
+            throw ScoreError("StorageError", message);
+        }
+        try
+        {
+            sqlite3_busy_timeout(db, 5000);
+            exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
+                     "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+                     "INSERT OR IGNORE INTO metadata VALUES(1,0);"
+                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
+                     "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
+                     "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
+                     "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
+            bool hasArchive = false;
+            {
+                Statement columns(db, "PRAGMA table_info(measures)");
+                while (columns.step()) if (columns.text(1) == "archive") hasArchive = true;
+            }
+            if (!hasArchive)
+            {
+                // Earlier versions stored only hot blobs and declared data NOT NULL.
+                exec(db, "BEGIN IMMEDIATE;"
+                         "ALTER TABLE measures RENAME TO measures_old;"
+                         "CREATE TABLE measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
+                         "INSERT INTO measures(id,order_key,data) SELECT id,order_key,data FROM measures_old;"
+                         "DROP TABLE measures_old; COMMIT;");
+            }
+        }
+        catch (...) { sqlite3_close(db); db = nullptr; throw; }
+    }
+    ~Impl() { if (db) sqlite3_close(db); }
+
+    std::uint64_t availableSpace(std::filesystem::path path)
+    {
+        std::error_code ec;
+        if (path.empty()) path = ".";
+        path = std::filesystem::absolute(path, ec);
+        if (ec) throw ScoreError("StorageError", ec.message());
+        while (!std::filesystem::exists(path, ec))
+        {
+            if (ec) throw ScoreError("StorageError", ec.message());
+            const auto parent = path.parent_path();
+            if (parent == path || parent.empty()) throw ScoreError("StorageError", "cannot find storage volume");
+            path = parent;
+        }
+        const auto info = std::filesystem::space(path, ec);
+        if (ec) throw ScoreError("StorageError", ec.message());
+        return info.available;
+    }
+    std::uint64_t databaseAvailable()
+    {
+        const auto* filename = sqlite3_db_filename(db, "main");
+        return filename && *filename ? availableSpace(std::filesystem::u8path(filename).parent_path()) : UINT64_MAX;
+    }
+    void requireDatabaseSpace()
+    {
+        if (databaseAvailable() <= options.minFreeBytes)
+            throw ScoreError("StorageLimitReached", "database disk reserve reached");
+    }
+
+    Key revision()
+    {
+        Statement q(db, "SELECT revision FROM metadata WHERE id=1");
+        if (!q.step()) throw ScoreError("StorageError", "missing revision");
+        return q.integer(0);
+    }
+    Key key(const std::string& id)
+    {
+        Statement q(db, "SELECT order_key FROM measures WHERE id=?");
+        q.text(1, id);
+        if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
+        return q.integer(0);
+    }
+    std::uint64_t archiveBytes()
+    {
+        std::error_code ec;
+        const auto dir = std::filesystem::u8path(options.archiveDirectory);
+        if (!std::filesystem::exists(dir, ec))
+        {
+            if (ec) throw ScoreError("StorageError", ec.message());
+            return 0;
+        }
+        std::uint64_t total = 0;
+        std::filesystem::directory_iterator it(dir, ec), end;
+        if (ec) throw ScoreError("StorageError", ec.message());
+        for (; it != end; it.increment(ec))
+        {
+            if (ec) throw ScoreError("StorageError", ec.message());
+            if (!it->is_regular_file(ec))
+            {
+                if (ec) throw ScoreError("StorageError", ec.message());
+                throw ScoreError("StorageError", "unexpected archive directory entry");
+            }
+            const auto size = it->file_size(ec);
+            if (ec || size > std::numeric_limits<std::uint64_t>::max() - total)
+                throw ScoreError("StorageError", "cannot measure archive");
+            total += size;
+        }
+        if (ec) throw ScoreError("StorageError", ec.message());
+        return total;
+    }
+    std::uint64_t hotBytes()
+    {
+        Statement q(db, "SELECT COALESCE(SUM(length(data)),0) FROM measures");
+        q.step();
+        return static_cast<std::uint64_t>(q.integer(0));
+    }
+    std::string readArchive(const std::string& filename, std::uint64_t maxBytes = UINT64_MAX)
+    {
+        if (filename.size() != 40 || filename.substr(36) != ".seg" ||
+            filename.substr(0, 36).find_first_not_of("0123456789abcdef-") != std::string::npos)
+            throw ScoreError("StorageError", "invalid archive filename");
+        std::ifstream input(std::filesystem::u8path(options.archiveDirectory) / filename, std::ios::binary);
+        if (!input) throw ScoreError("StorageError", "cannot open archive segment");
+        input.seekg(0, std::ios::end);
+        const auto size = input.tellg();
+        if (size < 0) throw ScoreError("StorageError", "invalid archive segment size");
+        if (static_cast<std::uint64_t>(size) > maxBytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
+        input.seekg(0);
+        std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        if (input.bad()) throw ScoreError("StorageError", "cannot read archive segment");
+        return data;
+    }
+    std::string writeArchive(const std::string& data, PendingFiles& pending)
+    {
+        if (!pending.archiveBytes) pending.archiveBytes = archiveBytes();
+        const auto used = *pending.archiveBytes;
+        if (used > options.maxArchiveBytes || data.size() > options.maxArchiveBytes - used)
+            throw ScoreError("StorageLimitReached", "archive capacity reached");
+        const auto available = availableSpace(std::filesystem::u8path(options.archiveDirectory));
+        if (available <= options.minFreeBytes || data.size() > available - options.minFreeBytes)
+            throw ScoreError("StorageLimitReached", "archive disk reserve reached");
+        std::error_code ec;
+        const auto directory = std::filesystem::u8path(options.archiveDirectory);
+        std::filesystem::create_directories(directory, ec);
+        if (ec) throw ScoreError("StorageError", ec.message());
+        const std::string name = uuid7() + ".seg";
+        const auto path = directory / name;
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            throw ScoreError(GetLastError() == ERROR_DISK_FULL ? "StorageLimitReached" : "StorageError", "cannot create archive segment");
+        pending.files.push_back(path);
+        bool ok = true, full = false;
+        std::size_t written = 0;
+        while (written < data.size())
+        {
+            DWORD amount = 0;
+            const auto chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - written, 1024 * 1024));
+            if (!WriteFile(file, data.data() + written, chunk, &amount, nullptr) || amount != chunk)
+            {
+                full = GetLastError() == ERROR_DISK_FULL;
+                ok = false;
+                break;
+            }
+            written += amount;
+        }
+        if (ok && !FlushFileBuffers(file)) { full = GetLastError() == ERROR_DISK_FULL; ok = false; }
+        if (!CloseHandle(file)) ok = false;
+        if (!ok) throw ScoreError(full ? "StorageLimitReached" : "StorageError", "cannot persist archive segment");
+        *pending.archiveBytes += data.size();
+        return name;
+    }
+    Measure get(const std::string& id, std::uint64_t maxBytes = UINT64_MAX)
+    {
+        Statement q(db, "SELECT id,order_key,data,archive FROM measures WHERE id=?");
+        q.text(1, id);
+        if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
+        if (!q.isNull(2) && static_cast<std::uint64_t>(q.byteCount(2)) > maxBytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
+        return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3), maxBytes) : q.blob(2))};
+    }
+    std::vector<std::pair<std::string, Key>> neighbors(Key lo, Key hi)
+    {
+        Statement q(db, "SELECT id,order_key FROM measures WHERE order_key>? AND order_key<? ORDER BY order_key");
+        q.integer(1, lo); q.integer(2, hi);
+        std::vector<std::pair<std::string, Key>> result;
+        while (q.step()) result.emplace_back(q.text(0), q.integer(1));
+        return result;
+    }
+
+    // Expand only around an exhausted gap, redistributing that contiguous window.
+    std::vector<Key> allocate(Key before, std::size_t count)
+    {
+        if (count == 0 || count > 1000000) throw ScoreError("InvalidArgument", "invalid insert count");
+        Key left = 0;
+        {
+            Statement q(db, "SELECT COALESCE(MAX(order_key),0) FROM measures WHERE order_key<?");
+            q.integer(1, before); q.step(); left = q.integer(0);
+        }
+        Key outerLeft = left;
+        Key outerRight = before;
+        auto room = [&] {
+            const auto existing = neighbors(outerLeft, outerRight).size();
+            return (outerRight - outerLeft) / static_cast<Key>(existing + count + 1) > 0;
+        };
+        while (!room())
+        {
+            const Key oldLeft = outerLeft, oldRight = outerRight;
+            if (outerLeft > 0)
+            {
+                Statement q(db, "SELECT COALESCE(MAX(order_key),0) FROM measures WHERE order_key<?");
+                q.integer(1, outerLeft); q.step(); outerLeft = q.integer(0);
+            }
+            if (outerRight < maxKey)
+            {
+                Statement q(db, "SELECT COALESCE(MIN(order_key),?) FROM measures WHERE order_key>?");
+                q.integer(1, maxKey); q.integer(2, outerRight); q.step(); outerRight = q.integer(0);
+            }
+            if (oldLeft == outerLeft && oldRight == outerRight)
+                throw ScoreError("StorageLimitReached", "order key space exhausted");
+        }
+        auto existing = neighbors(outerLeft, outerRight);
+        const auto step = (outerRight - outerLeft) / static_cast<Key>(existing.size() + count + 1);
+        std::vector<std::pair<std::string, Key>> updated;
+        std::vector<Key> result;
+        std::size_t slot = 0;
+        bool inserted = false;
+        const auto assignInsert = [&] {
+            for (std::size_t i = 0; i < count; ++i)
+                result.push_back(outerLeft + static_cast<Key>(++slot) * step);
+        };
+        for (const auto& [id, old] : existing)
+        {
+            if (!inserted && old >= before) { assignInsert(); inserted = true; }
+            updated.emplace_back(id, outerLeft + static_cast<Key>(++slot) * step);
+        }
+        if (!inserted) assignInsert();
+        for (const auto& [id, k] : updated)
+        {
+            Statement q(db, "UPDATE measures SET order_key=-order_key WHERE id=?");
+            q.text(1, id); q.step();
+        }
+        for (const auto& [id, k] : updated)
+        {
+            Statement q(db, "UPDATE measures SET order_key=? WHERE id=?");
+            q.integer(1, k); q.text(2, id); q.step();
+        }
+        return result;
+    }
+
+    sqlite3* db = nullptr;
+    std::mutex mutex;
+    NotationCapabilities capabilities;
+    StorageOptions options;
+};
+
+ScoreStream::ScoreStream(const std::string& path, NotationCapabilities c, StorageOptions options)
+    : impl(std::make_unique<Impl>(path, std::move(c), std::move(options))) {}
+ScoreStream::~ScoreStream() = default;
+
+std::int64_t ScoreStream::revision()
+{
+    std::lock_guard lock(impl->mutex);
+    return impl->revision();
+}
+
+Measure ScoreStream::getMeasure(const std::string& id)
+{
+    std::lock_guard lock(impl->mutex);
+    return impl->get(id);
+}
+
+MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit)
+{
+    if (limit == 0 || limit > 1000) throw ScoreError("InvalidArgument", "limit must be 1..1000");
+    std::lock_guard lock(impl->mutex);
+    Statement q(impl->db, "SELECT id,order_key,data,archive FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
+    q.integer(1, after ? parseKey(*after) : 0);
+    q.integer(2, static_cast<Key>(limit + 1));
+    MeasurePage page;
+    while (q.step())
+    {
+        if (page.measures.size() == limit) { page.nextCursor = page.measures.back().orderKey; break; }
+        page.measures.push_back({q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2))});
+    }
+    return page;
+}
+
+TempoMap ScoreStream::getTempoMap()
+{
+    std::lock_guard lock(impl->mutex);
+    exec(impl->db, "BEGIN");
+    try
+    {
+        Statement q(impl->db, "SELECT bpm FROM tempo_default WHERE id=1");
+        if (!q.step()) throw ScoreError("StorageError", "missing tempo default");
+        TempoMap result{q.real(0), {}, impl->revision()};
+        Statement points(impl->db, "SELECT p.measure_id,p.offset,p.bpm,m.order_key FROM tempo_points p JOIN measures m ON m.id=p.measure_id ORDER BY m.order_key");
+        std::vector<std::pair<Key, TempoPoint>> ordered;
+        while (points.step())
+            ordered.push_back({points.integer(3), {{points.text(0), points.text(1)}, points.real(2)}});
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+            return a.first == b.first ? compareOffsets(a.second.position.beatOffset, b.second.position.beatOffset) < 0 : a.first < b.first;
+        });
+        for (auto& item : ordered) result.points.push_back(std::move(item.second));
+        exec(impl->db, "COMMIT");
+        return result;
+    }
+    catch (...) { sqlite3_exec(impl->db, "ROLLBACK", nullptr, nullptr, nullptr); throw; }
+}
+
+std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
+                                         const std::vector<ScorePosition>& deletePoints, std::int64_t expectedRevision)
+{
+    if (!std::isfinite(defaultBpm) || defaultBpm <= 0) throw ScoreError("InvalidTempo", "default BPM must be positive and finite");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db);
+    if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
+    if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    impl->requireDatabaseSpace();
+    struct OffsetLess
+    {
+        bool operator()(const std::string& a, const std::string& b) const { return compareOffsets(a, b) < 0; }
+    };
+    struct Candidate
+    {
+        std::string timeSignature;
+        std::map<std::string, double, OffsetLess> points;
+    };
+    std::map<std::string, Candidate> candidates;
+    const auto candidate = [&](const ScorePosition& position) -> Candidate& {
+        auto [it, inserted] = candidates.try_emplace(position.measureId);
+        if (inserted)
+        {
+            it->second.timeSignature = impl->get(position.measureId).data.timeSignature;
+            Statement q(impl->db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
+            q.text(1, position.measureId);
+            while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
+        }
+        if (!validPositionOffset(position.beatOffset, it->second.timeSignature))
+            throw ScoreError("InvalidPosition", "invalid tempo point position");
+        return it->second;
+    };
+    for (const auto& position : deletePoints) candidate(position).points.erase(position.beatOffset);
+    for (const auto& point : upsertPoints)
+    {
+        if (!std::isfinite(point.bpm) || point.bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
+        auto& points = candidate(point.position).points;
+        points.erase(point.position.beatOffset);
+        points.emplace(point.position.beatOffset, point.bpm);
+    }
+    for (const auto& [measureId, state] : candidates)
+    {
+        Statement remove(impl->db, "DELETE FROM tempo_points WHERE measure_id=?");
+        remove.text(1, measureId); remove.step();
+        for (const auto& [offset, bpm] : state.points)
+        {
+            Statement q(impl->db, "INSERT INTO tempo_points VALUES(?,?,?)");
+            q.text(1, measureId); q.text(2, offset); q.real(3, bpm); q.step();
+        }
+    }
+    Statement update(impl->db, "UPDATE tempo_default SET bpm=? WHERE id=1");
+    update.real(1, defaultBpm); update.step();
+    exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
+    transaction.commit();
+    return expectedRevision + 1;
+}
+
+void ScoreStream::archiveBefore(const std::string& beforeMeasureId)
+{
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db);
+    PendingFiles pending;
+    impl->requireDatabaseSpace();
+    const auto before = impl->key(beforeMeasureId);
+    Key cursor = 0;
+    for (;;)
+    {
+        std::string id, data;
+        Key order = 0;
+        {
+            Statement q(impl->db, "SELECT id,order_key,data FROM measures WHERE order_key>? AND order_key<? AND archive IS NULL ORDER BY order_key LIMIT 1");
+            q.integer(1, cursor); q.integer(2, before);
+            if (!q.step()) break;
+            id = q.text(0); order = q.integer(1); data = q.blob(2);
+        }
+        const auto filename = impl->writeArchive(data, pending);
+        Statement q(impl->db, "UPDATE measures SET data=NULL,archive=? WHERE id=?");
+        q.text(1, filename); q.text(2, id); q.step();
+        cursor = order;
+    }
+    transaction.commit();
+    pending.committed = true;
+}
+
+StorageMetrics ScoreStream::storageMetrics()
+{
+    std::lock_guard lock(impl->mutex);
+    return {impl->hotBytes(), impl->archiveBytes(), impl->options.maxHotBytes, impl->options.maxArchiveBytes,
+            impl->options.maxReadAheadBytes, impl->options.maxReadAheadMeasures, impl->databaseAvailable(),
+            impl->availableSpace(std::filesystem::u8path(impl->options.archiveDirectory)), impl->options.minFreeBytes};
+}
+
+std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& firstMeasureId, std::size_t count)
+{
+    if (count == 0 || count > impl->options.maxReadAheadMeasures || count > static_cast<std::size_t>(maxKey))
+        throw ScoreError("ReadAheadLimitReached", "read-ahead measure limit reached");
+    if (count > (impl->options.maxReadAheadBytes - std::min<std::uint64_t>(impl->options.maxReadAheadBytes, sizeof(ReadAhead))) / sizeof(Measure))
+        throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
+    std::lock_guard lock(impl->mutex);
+    exec(impl->db, "BEGIN");
+    try
+    {
+        const auto start = impl->key(firstMeasureId);
+        auto result = std::make_shared<ReadAhead>();
+        result->revision = impl->revision();
+        result->bytes = sizeof(ReadAhead) + count * sizeof(Measure);
+        result->measures.reserve(count);
+        Statement q(impl->db, "SELECT id FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
+        q.integer(1, start); q.integer(2, static_cast<Key>(count));
+        while (q.step())
+        {
+            auto measure = impl->get(q.text(0), impl->options.maxReadAheadBytes - result->bytes);
+            std::uint64_t bytes = measure.id.capacity() + measure.orderKey.capacity() +
+                                  measure.data.timeSignature.capacity() + 3 + measure.data.notes.capacity() * sizeof(ScoreNote);
+            for (const auto& note : measure.data.notes)
+                bytes += note.beatOffset.capacity() + note.duration.capacity() + note.kind.capacity() +
+                         note.notation.capacity() + note.articulation.capacity() + 5;
+            if (bytes > impl->options.maxReadAheadBytes || result->bytes > impl->options.maxReadAheadBytes - bytes)
+                throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
+            result->bytes += bytes;
+            result->measures.push_back(std::move(measure));
+        }
+        {
+            Statement qDefault(impl->db, "SELECT bpm FROM tempo_default WHERE id=1");
+            if (!qDefault.step()) throw ScoreError("StorageError", "missing tempo default");
+            result->initialBpm = qDefault.real(0);
+            Statement prior(impl->db,
+                "SELECT p.offset,p.bpm FROM tempo_points p JOIN measures m ON m.id=p.measure_id "
+                "WHERE m.order_key=(SELECT MAX(m2.order_key) FROM measures m2 "
+                "WHERE m2.order_key<? AND EXISTS(SELECT 1 FROM tempo_points p2 WHERE p2.measure_id=m2.id))");
+            prior.integer(1, start);
+            std::string latest;
+            while (prior.step())
+            {
+                const auto offset = prior.text(0);
+                if (latest.empty() || compareOffsets(latest, offset) < 0)
+                {
+                    latest = offset;
+                    result->initialBpm = prior.real(1);
+                }
+            }
+        }
+        const auto end = parseKey(result->measures.back().orderKey);
+        Statement countPoints(impl->db,
+            "SELECT COUNT(*) FROM tempo_points p JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=?");
+        countPoints.integer(1, start); countPoints.integer(2, end); countPoints.step();
+        const auto pointCount = static_cast<std::uint64_t>(countPoints.integer(0));
+        if (pointCount > (impl->options.maxReadAheadBytes - result->bytes) / sizeof(TempoPoint))
+            throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+        result->tempoPoints.reserve(static_cast<std::size_t>(pointCount));
+        const auto capacityBytes = result->tempoPoints.capacity() * sizeof(TempoPoint);
+        if (capacityBytes > impl->options.maxReadAheadBytes - result->bytes)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+        result->bytes += capacityBytes;
+        Statement points(impl->db,
+            "SELECT p.measure_id,p.offset,p.bpm,m.order_key FROM tempo_points p "
+            "JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=? ORDER BY m.order_key");
+        points.integer(1, start); points.integer(2, end);
+        Key previousKey = 0;
+        std::size_t groupStart = 0;
+        const auto sortGroup = [&] {
+            std::sort(result->tempoPoints.begin() + groupStart, result->tempoPoints.end(),
+                      [](const TempoPoint& a, const TempoPoint& b) {
+                          return compareOffsets(a.position.beatOffset, b.position.beatOffset) < 0;
+                      });
+        };
+        while (points.step())
+        {
+            const auto key = points.integer(3);
+            if (previousKey && key != previousKey) { sortGroup(); groupStart = result->tempoPoints.size(); }
+            previousKey = key;
+            TempoPoint point{{points.text(0), points.text(1)}, points.real(2)};
+            const auto bytes = point.position.measureId.capacity() + point.position.beatOffset.capacity() + 2;
+            if (bytes > impl->options.maxReadAheadBytes - result->bytes)
+                throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+            result->bytes += bytes;
+            result->tempoPoints.push_back(std::move(point));
+        }
+        sortGroup();
+        exec(impl->db, "COMMIT");
+        return result;
+    }
+    catch (...) { sqlite3_exec(impl->db, "ROLLBACK", nullptr, nullptr, nullptr); throw; }
+}
+
+BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
+                                         std::int64_t expectedRevision, const EditGuard& guard)
+{
+    if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db);
+    PendingFiles pending;
+    if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
+    if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    impl->requireDatabaseSpace();
+    std::set<std::string> changed;
+    std::vector<std::string> inserted;
+    const auto current = [&]() -> std::optional<Key> {
+        if (!guard.playbackActive) return std::nullopt;
+        if (!guard.currentMeasureId) throw ScoreError("InvalidArgument", "active playback requires a position");
+        return impl->key(*guard.currentMeasureId);
+    };
+    const auto add = [&](Key before, const std::vector<MeasureData>& measures) {
+        if (!pending.archiveBytes) pending.archiveBytes = impl->archiveBytes();
+        if (*pending.archiveBytes >= impl->options.maxArchiveBytes)
+            throw ScoreError("StorageLimitReached", "archive capacity reached");
+        const auto keys = impl->allocate(before, measures.size());
+        for (std::size_t i = 0; i < measures.size(); ++i)
+        {
+            const auto id = uuid7();
+            Statement q(impl->db, "INSERT INTO measures(id,order_key,data) VALUES(?,?,?)");
+            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i])); q.step();
+            changed.insert(id); inserted.push_back(id);
+        }
+    };
+    for (const auto& op : operations)
+    {
+        std::visit([&](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<T, AppendMeasures>) add(maxKey, value.measures);
+            else if constexpr (std::is_same_v<T, InsertMeasuresBefore>)
+            {
+                const auto before = impl->key(value.beforeMeasureId);
+                const auto position = current();
+                if (position && before <= *position)
+                    throw ScoreError("PlaybackConflict", "cannot insert at or before started measure",
+                                     {{value.beforeMeasureId, std::nullopt, "insertion before playback position"}});
+                add(before, value.measures);
+            }
+            else
+            {
+                if (value.measureCount == 0 || value.measureCount != value.replacementMeasures.size())
+                    throw ScoreError("InvalidArgument", "replacement count mismatch");
+                const auto first = impl->key(value.firstMeasureId);
+                const auto position = current();
+                Statement q(impl->db, "SELECT id,order_key FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
+                q.integer(1, first); q.integer(2, static_cast<Key>(value.measureCount));
+                std::vector<std::pair<std::string, Key>> targets;
+                while (q.step()) targets.emplace_back(q.text(0), q.integer(1));
+                if (targets.size() != value.measureCount) throw ScoreError("InvalidArgument", "replacement range exceeds score");
+                for (std::size_t i = 0; i < targets.size(); ++i)
+                {
+                    if (position && targets[i].second <= *position)
+                        throw ScoreError("PlaybackConflict", "cannot replace started measure",
+                                         {{targets[i].first, std::nullopt, "measure already started"}});
+                    Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
+                    update.blob(1, encode(value.replacementMeasures[i])); update.text(2, targets[i].first); update.step();
+                    changed.insert(targets[i].first);
+                }
+            }
+        }, op);
+    }
+    std::vector<ValidationError> errors;
+    for (const auto& id : changed)
+    {
+        const auto measure = impl->get(id);
+        auto result = validateMeasure(measure, impl->capabilities);
+        errors.insert(errors.end(), result.begin(), result.end());
+        Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
+        points.text(1, id);
+        while (points.step())
+            if (!validPositionOffset(points.text(0), measure.data.timeSignature))
+                errors.push_back({id, std::nullopt, "tempo point outside measure"});
+    }
+    if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));
+    for (const auto& id : changed)
+    {
+        Statement q(impl->db, "SELECT data FROM measures WHERE id=? AND archive IS NOT NULL AND data IS NOT NULL");
+        q.text(1, id);
+        if (q.step())
+        {
+            const auto filename = impl->writeArchive(q.blob(0), pending);
+            Statement update(impl->db, "UPDATE measures SET data=NULL,archive=? WHERE id=?");
+            update.text(1, filename); update.text(2, id); update.step();
+        }
+    }
+    if (impl->hotBytes() > impl->options.maxHotBytes)
+        throw ScoreError("StorageLimitReached", "hot storage capacity reached");
+    exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
+    BatchResult result{expectedRevision + 1, {}};
+    for (const auto& id : inserted) result.inserted.push_back(impl->get(id));
+    transaction.commit();
+    pending.committed = true;
+    return result;
+}
+}

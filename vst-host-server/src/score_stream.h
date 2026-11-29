@@ -1,0 +1,121 @@
+#pragma once
+
+#include "score_types.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace humming
+{
+struct AppendMeasures { std::vector<MeasureData> measures; };
+struct InsertMeasuresBefore { std::string beforeMeasureId; std::vector<MeasureData> measures; };
+struct ReplaceMeasureRange
+{
+    std::string firstMeasureId;
+    std::size_t measureCount;
+    std::vector<MeasureData> replacementMeasures;
+};
+using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange>;
+
+struct ScoreError : std::runtime_error
+{
+    ScoreError(std::string code, std::string message, std::vector<ValidationError> details = {});
+    std::string code;
+    std::vector<ValidationError> details;
+};
+
+struct BatchResult
+{
+    std::int64_t revision;
+    std::vector<Measure> inserted;
+};
+
+struct MeasurePage
+{
+    std::vector<Measure> measures;
+    std::optional<std::string> nextCursor;
+};
+
+struct TempoPoint
+{
+    ScorePosition position;
+    double bpm;
+};
+struct TempoMap
+{
+    double defaultBpm;
+    std::vector<TempoPoint> points;
+    std::int64_t revision;
+};
+
+struct StorageOptions
+{
+    std::string archiveDirectory;
+    std::uint64_t maxHotBytes = 64ULL * 1024 * 1024;
+    std::uint64_t maxArchiveBytes = 1024ULL * 1024 * 1024;
+    std::uint64_t maxReadAheadBytes = 8ULL * 1024 * 1024;
+    std::size_t maxReadAheadMeasures = 128;
+    std::uint64_t minFreeBytes = 64ULL * 1024 * 1024;
+};
+struct StorageMetrics
+{
+    std::uint64_t hotBytes;
+    std::uint64_t archiveBytes;
+    std::uint64_t maxHotBytes;
+    std::uint64_t maxArchiveBytes;
+    std::uint64_t maxReadAheadBytes;
+    std::size_t maxReadAheadMeasures;
+    std::uint64_t databaseDiskAvailable;
+    std::uint64_t archiveDiskAvailable;
+    std::uint64_t minFreeBytes;
+};
+struct ReadAhead
+{
+    std::int64_t revision;
+    std::vector<Measure> measures;
+    double initialBpm;
+    std::vector<TempoPoint> tempoPoints;
+    std::uint64_t bytes;
+};
+
+// The playback owner supplies a coherent guard while calling a write. Keys are
+// compared inside the same transaction, rather than treating IDs as ordering.
+struct EditGuard
+{
+    std::optional<std::string> currentMeasureId;
+    bool playbackActive = false;
+};
+
+class ScoreStream
+{
+public:
+    ScoreStream(const std::string& databasePath, NotationCapabilities capabilities,
+                StorageOptions options = {});
+    ~ScoreStream();
+    ScoreStream(const ScoreStream&) = delete;
+    ScoreStream& operator=(const ScoreStream&) = delete;
+
+    std::int64_t revision();
+    Measure getMeasure(const std::string& id);
+    MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);
+    TempoMap getTempoMap();
+    std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
+                                const std::vector<ScorePosition>& deletePoints,
+                                std::int64_t expectedRevision);
+    void archiveBefore(const std::string& beforeMeasureId);
+    StorageMetrics storageMetrics();
+    std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
+    BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
+                                std::int64_t expectedRevision,
+                                const EditGuard& guard = {});
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl;
+};
+}

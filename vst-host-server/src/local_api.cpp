@@ -1,0 +1,140 @@
+#include "local_api.h"
+#include <ixwebsocket/IXHttp.h>
+#include <ixwebsocket/IXSocket.h>
+#include <string_view>
+
+namespace humming
+{
+namespace
+{
+char lowerAscii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+bool trustedOrigin(const std::string& value)
+{
+    std::string origin;
+    origin.reserve(value.size());
+    for (char c : value) origin += lowerAscii(c);
+    const auto start = origin.starts_with("http://") ? 7u :
+                       origin.starts_with("https://") ? 8u : 0u;
+    if (!start) return false;
+    const auto colon = origin.find(':', start);
+    const auto host = origin.substr(start, colon == std::string::npos ? colon : colon - start);
+    if (host != "localhost" && host != "127.0.0.1") return false;
+    if (colon == std::string::npos) return true;
+    if (colon + 1 == origin.size()) return false;
+    unsigned port = 0;
+    for (auto i = colon + 1; i < origin.size(); ++i)
+    {
+        const char c = origin[i];
+        if (c < '0' || c > '9') return false;
+        const auto digit = static_cast<unsigned>(c - '0');
+        if (port > (65535u - digit) / 10u) return false;
+        port = port * 10 + digit;
+    }
+    return true;
+}
+
+bool readLine(ix::Socket& socket, const ix::CancellationRequest& cancel,
+              std::string& line, size_t& total)
+{
+    line.clear();
+    char c;
+    while (line.size() < 8192 && total < 65536 && socket.readByte(&c, cancel))
+    {
+        ++total;
+        if (c == '\n')
+        {
+            if (line.empty() || line.back() != '\r') return false;
+            line.pop_back();
+            return true;
+        }
+        line += c;
+    }
+    return false;
+}
+
+bool headerNameCharacter(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+}
+}
+
+class LocalApi::Server final : public ix::WebSocketServer
+{
+public:
+    explicit Server(int port) : ix::WebSocketServer(port, "127.0.0.1") {}
+private:
+    void handleConnection(std::unique_ptr<ix::Socket> socket,
+                          std::shared_ptr<ix::ConnectionState> state) override
+    {
+        std::atomic<bool> cancelled{false};
+        const auto cancel = ix::makeCancellationRequestWithTimeout(getHandshakeTimeoutSecs(), cancelled);
+        size_t total = 0;
+        std::string line;
+        ix::HttpRequestPtr request;
+        bool invalidOrigin = false;
+        // IXWebSocket's header parser overwrites duplicates, so inspect the
+        // bounded request headers before handing the upgrade to the library.
+        if (readLine(*socket, cancel, line, total))
+        {
+            auto [method, uri, version] = ix::Http::parseRequestLine(line);
+            ix::WebSocketHttpHeaders headers;
+            bool valid = true, seenOrigin = false, complete = false;
+            for (size_t count = 0; count < 128 && readLine(*socket, cancel, line, total); ++count)
+            {
+                if (line.empty()) { complete = true; break; }
+                const auto colon = line.find(':');
+                if (colon == std::string::npos || colon == 0) { valid = false; break; }
+                for (size_t i = 0; i < colon; ++i)
+                    if (!headerNameCharacter(static_cast<unsigned char>(line[i]))) valid = false;
+                for (size_t i = colon + 1; i < line.size(); ++i)
+                {
+                    const auto c = static_cast<unsigned char>(line[i]);
+                    if ((c < 32 && c != '\t') || c == 127) valid = false;
+                }
+                if (!valid) break;
+                const auto name = line.substr(0, colon);
+                auto value = line.substr(colon + 1);
+                const auto first = value.find_first_not_of(" \t");
+                value = first == std::string::npos ? "" :
+                        value.substr(first, value.find_last_not_of(" \t") - first + 1);
+                if (ix::WebSocketHttpHeaders::key_compare{}(name, "Origin") == false &&
+                    ix::WebSocketHttpHeaders::key_compare{}("Origin", name) == false)
+                {
+                    if (seenOrigin || !trustedOrigin(value)) invalidOrigin = true;
+                    seenOrigin = true;
+                }
+                headers[name] = value;
+            }
+            if (valid && complete && !invalidOrigin)
+                request = std::make_shared<ix::HttpRequest>(uri, method, version, "", headers);
+        }
+        if (request)
+            handleUpgrade(std::move(socket), state, request);
+        else
+            socket->writeBytes(invalidOrigin ? "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" :
+                                              "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", cancel);
+        state->setTerminated();
+    }
+};
+
+LocalApi::LocalApi(ScoreCommands& c, int port) : commands(c), server(std::make_unique<Server>(port))
+{
+    server->disablePerMessageDeflate();
+    server->setOnClientMessageCallback([this](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& socket,
+                                              const ix::WebSocketMessagePtr& message) {
+        if (message->type == ix::WebSocketMessageType::Message && !message->binary)
+        {
+            const auto response = commands.executeJson(message->str);
+            socket.sendText(juce::JSON::toString(response, true).toStdString());
+        }
+    });
+}
+LocalApi::~LocalApi() = default;
+bool LocalApi::start() { return server->listenAndStart(); }
+void LocalApi::stop() { server->stop(); }
+}
