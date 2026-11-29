@@ -1,0 +1,132 @@
+#include "hummingbird_midi.h"
+
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace humming
+{
+namespace
+{
+bool midiByte(int value) { return value >= 0 && value <= 127; }
+
+void check(bool condition, const char* message)
+{
+    if (!condition) throw std::invalid_argument(message);
+}
+}
+
+HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::move(profile))
+{
+    check(profile_.channel >= 1 && profile_.channel <= 16, "invalid MIDI channel");
+    check(profile_.velocity >= 1 && profile_.velocity <= 127, "invalid velocity");
+    check(midiByte(profile_.singleInstrumentKey) && midiByte(profile_.singleMinPitch) &&
+          midiByte(profile_.singleMaxPitch) && profile_.singleMinPitch <= profile_.singleMaxPitch,
+          "invalid single-note configuration");
+    check(midiByte(profile_.autoSustainOff), "missing or invalid Auto Sustain off value");
+    check(profile_.stageGap.count() > 0 &&
+          profile_.stageGap.count() <= std::numeric_limits<std::chrono::microseconds::rep>::max() / 2,
+          "invalid stage gap");
+    for (const auto& [name, action] : profile_.chordActions)
+    {
+        check(!name.empty() && name != "singleNote", "invalid chord action id");
+        check(action.method == SelectionMethod::instrumentSelectKey ||
+              action.method == SelectionMethod::chordRecognition, "invalid selection method");
+        check(!action.selectionNotes.empty() &&
+              (action.method != SelectionMethod::instrumentSelectKey || action.selectionNotes.size() == 1),
+              "invalid chord selection");
+        std::set<int> unique;
+        for (const auto key : action.selectionNotes)
+            check(midiByte(key) && unique.insert(key).second, "invalid or duplicate selection note");
+        check(midiByte(action.shapeKey) && (!action.normalKey || midiByte(*action.normalKey)),
+              "invalid chord key");
+    }
+    for (const auto& [symbol, id] : profile_.chordMappings)
+        check(!symbol.empty() && profile_.chordActions.contains(id), "undefined chord action");
+    for (const auto& [name, key] : profile_.strumKeys)
+        check(name != "normal" && knownArticulation(name) && midiByte(key), "invalid strum key");
+    capabilities_ = buildCapabilities();
+}
+
+NotationCapabilities HummingbirdMidi::capabilities() const { return capabilities_; }
+
+NotationCapabilities HummingbirdMidi::buildCapabilities() const
+{
+    NotationCapabilities result;
+    result.singleNoteArticulations.insert("normal");
+    for (const char letter : std::string("ABCDEFG"))
+        for (const auto* accidental : {"", "#", "b"})
+            for (int octave = -3; octave <= 8; ++octave)
+            {
+                const auto name = std::string(1, letter) + accidental + std::to_string(octave);
+                const auto pitch = singleNotePitch(name);
+                if (pitch && *pitch >= profile_.singleMinPitch && *pitch <= profile_.singleMaxPitch)
+                {
+                    result.singleNotes.insert(name);
+                    if (octave == 0)
+                        result.singleNotes.insert(std::string(1, letter) + accidental + "-0");
+                }
+            }
+    for (const auto& [symbol, id] : profile_.chordMappings)
+    {
+        auto& articulations = result.chords[symbol];
+        if (profile_.chordActions.at(id).normalKey) articulations.insert("normal");
+        for (const auto& [name, key] : profile_.strumKeys)
+            articulations.insert(name);
+    }
+    return result;
+}
+
+std::vector<MidiAction> HummingbirdMidi::initialization() const
+{
+    return {
+        {MidiMessage::controlChange, MidiRole::initialization, profile_.channel, 24, 0,
+         MidiAnchor::onset, {}},
+        {MidiMessage::controlChange, MidiRole::initialization, profile_.channel, 54,
+         profile_.autoSustainOff, MidiAnchor::onset, {}}
+    };
+}
+
+std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
+{
+    // Measure bounds and beat placement belong to the caller.
+    compareOffsets(note.beatOffset, "0/1");
+    auto candidate = note;
+    candidate.beatOffset = "0/1";
+    const Measure measure{"", "", {"1/4", {candidate}}};
+    const auto errors = validateMeasure(measure, capabilities_);
+    if (!errors.empty()) throw std::invalid_argument(errors.front().reason);
+
+    std::vector<MidiAction> out;
+    const auto emit = [&](MidiMessage message, MidiRole role, int key, MidiAnchor anchor,
+                          std::chrono::microseconds offset)
+    {
+        out.push_back({message, role, profile_.channel, key,
+                       message == MidiMessage::noteOn ? profile_.velocity : 0, anchor, offset});
+    };
+    const auto gap = profile_.stageGap;
+    int trigger;
+    if (note.kind == "singleNote")
+    {
+        const auto key = profile_.singleInstrumentKey;
+        emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -gap);
+        emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, {});
+        trigger = *singleNotePitch(note.notation);
+    }
+    else
+    {
+        const auto& action = profile_.chordActions.at(profile_.chordMappings.at(note.notation));
+        for (const auto key : action.selectionNotes)
+            emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -2 * gap);
+        for (const auto key : action.selectionNotes)
+            emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, -gap);
+        emit(MidiMessage::noteOn, MidiRole::shape, action.shapeKey, MidiAnchor::onset, -gap);
+        emit(MidiMessage::noteOff, MidiRole::shape, action.shapeKey, MidiAnchor::onset, {});
+        trigger = note.articulation == "normal" ? *action.normalKey : profile_.strumKeys.at(note.articulation);
+    }
+    emit(MidiMessage::noteOn, MidiRole::trigger, trigger, MidiAnchor::onset, {});
+    emit(MidiMessage::noteOff, MidiRole::trigger, trigger, MidiAnchor::end, {});
+    return out;
+}
+}

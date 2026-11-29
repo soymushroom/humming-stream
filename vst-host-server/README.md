@@ -43,6 +43,27 @@ Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.
 
+## MIDI conversion boundary
+
+`HummingbirdMidi` is a standalone conversion library, not connected to the score
+server or a plugin. It accepts an explicit in-memory fixed profile and rejects
+incomplete or invalid assignments. Test profiles are synthetic. No production
+YAML, target chord/key assignments, or Auto Sustain off value are supplied:
+issues #3 and #4 must establish them before a target profile can be completed.
+The existing server capabilities and score APIs are unchanged.
+
+The converter returns initialization CCs and per-note actions on a 1-based MIDI
+channel. Selection and shape NoteOns precede the score onset by one or two
+configured time gaps; their NoteOffs precede the next stage in vector order.
+The trigger starts at onset and its NoteOff is anchored to the score note's end,
+not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
+map, supply pre-roll for negative offsets, preserve equal-time order, and manage
+overlaps and active notes. Selection/shape state is channel-wide; conflicting
+pre-roll or simultaneous triggers cannot simply be interleaved as independent
+notes. The scheduler must resolve or reject such conflicts without silently
+altering score timing. The converter does not schedule notes, enforce playback
+state, verify Kontakt settings, or establish chord/single pitch alignment.
+
 ## Locked dependencies
 
 - C++20 and CMake 3.24 or newer.
