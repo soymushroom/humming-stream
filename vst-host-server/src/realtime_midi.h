@@ -36,6 +36,9 @@ class RealtimeMidi
 public:
     bool attach(const MidiRenderPlan& plan) noexcept;
     bool detach() noexcept;
+    // At a fenced block boundary, discard future starts and release any
+    // in-flight selection keys without ending active trigger voices.
+    bool cancelPending(std::span<RenderMidiEvent> output, std::size_t& written) noexcept;
     bool drained() const noexcept;
     bool retime(std::span<const VoiceRetime> changes) noexcept { return voices_.retime(changes); }
     bool render(PlaybackState state, std::uint32_t frames, std::span<RenderMidiEvent> output,

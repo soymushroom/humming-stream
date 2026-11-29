@@ -41,6 +41,7 @@ public:
     static constexpr std::size_t capacity = 128;
     // Retime active notes at a block boundary after tempo changes. All-or-none.
     bool retime(std::span<const VoiceRetime> changes) noexcept;
+    bool active(int channel, int note) const noexcept;
     // Events are sorted by sample offset. Failure leaves the ledger unchanged;
     // callers must ignore output on failure. Waiting advances note ends without
     // accepting starts. Paused freezes ends. Stopped terminates all notes.

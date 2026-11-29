@@ -93,7 +93,7 @@ after an append, reads bounded snapshots and stores tempo at a supplied
 next-unrendered position. Every score writer and control operation must be
 serialized by the same owner. The supplied position is only reliable if the
 future render owner acknowledges it at a safe block boundary. This prototype is
-not wired into the command dispatcher or server.
+not wired into the production server.
 
 `findHeldNotes` scans from the score head one bounded snapshot at a time,
 detects revision changes and computes remaining beat durations exactly across
@@ -115,9 +115,10 @@ freezes them during pause, and accepts block-boundary retiming. Its caller
 must supply tempo-resolved durations, publish retiming at a safe block boundary
 and manage transitions. `MidiRenderPlan` and `RealtimeMidi` combine ordered
 selection/shape messages with this ledger; `RenderPlanHandoff` offers a bounded
-SPSC handoff. A plan must be detached or replaced before its view is released,
-and cannot be replaced until its setup/trigger events have drained. A mock
-plugin test checks the actual sample-offset MIDI output.
+SPSC handoff. A plan must be detached or replaced before its view is released.
+Ordinary replacement requires its setup/trigger events to have drained; fenced
+tempo replanning can cancel pending events and release an in-flight selection
+without ending trigger voices. A mock plugin test checks sample-offset output.
 
 `ScorePlaybackBoundary` connects the typed command dispatcher to the control
 prototype and a bounded nonblocking SPSC notice queue. Its position
@@ -128,9 +129,21 @@ tempo command. The score-change notification requires a control worker to
 refresh plans and report appended data. The production server is not wired to
 this boundary and still reports playback unavailable.
 
+`prepareScorePlan` performs bounded `readAhead`, tempo integration and held-note
+lookup on a worker using an explicitly supplied profile. A revision-tagged plan
+and bounded retimes can be published through `ScorePlanHandoff`; the render
+owner installs it without I/O or allocation. The worker must check that the
+revision remains current and the host must establish a block fence. The
+synthetic integration test manually coordinates these steps: it drives real
+score commands, publishes plans, changes tempo at a fenced boundary and appends
+data after waiting while a note remains held. A separately linked render-only
+test has no SQLite or network dependency and checks render-thread allocations.
+No automatic worker or production profile is installed by these tests.
+
 These are not yet a playback engine: the real block fence, automatic
-score-change/append handling, plan compilation/replacement at arbitrary block
-boundaries, automatic restoration and retiming, and server/VST render-thread
+score-change/append classification, plan compilation/replacement at arbitrary block
+boundaries, safe retiming after time spent waiting, automatic restoration and
+retiming, and server/VST render-thread
 connection remain unimplemented. Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
 validation remain outstanding. Building the VST host is issue #8.

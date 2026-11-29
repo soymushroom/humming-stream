@@ -1,5 +1,6 @@
 #include "local_api.h"
 #include "mcp_adapter.h"
+#include "unavailable_playback.h"
 #include <ixwebsocket/IXNetSystem.h>
 
 #include <atomic>
@@ -27,24 +28,6 @@ bool readLine(std::istream& input, std::string& line)
     return read;
 }
 
-class UnavailablePlayback : public humming::PlaybackBoundary
-{
-public:
-    std::unique_ptr<humming::PlaybackLease> acquireEditLease() override
-    {
-        return std::make_unique<humming::PlaybackLease>();
-    }
-    humming::PlaybackStatus status() override { return {"WaitingForData", std::nullopt}; }
-    void start(const humming::ScorePosition&) override
-    {
-        throw humming::ScoreError("PlaybackUnavailable", "playback engine is not implemented");
-    }
-    humming::ScorePosition nextUnrenderedPosition() override
-    {
-        throw humming::ScoreError("PlaybackUnavailable", "playback engine is not implemented");
-    }
-    void scoreChanged() noexcept override {}
-};
 }
 
 int main(int argc, char** argv)
@@ -56,7 +39,7 @@ int main(int argc, char** argv)
     {
         auto capabilities = humming::documentedHummingbirdCapabilities();
         humming::ScoreStream stream("score_stream.db", capabilities);
-        UnavailablePlayback playback;
+        humming::UnavailablePlayback playback;
         humming::ScoreCommands commands(stream, capabilities, playback);
         humming::LocalApi api(commands);
         if (!api.start()) { std::cerr << "cannot bind 127.0.0.1:8765\n"; ix::uninitNetSystem(); return 1; }

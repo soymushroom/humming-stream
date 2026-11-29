@@ -4,6 +4,13 @@
 
 namespace humming
 {
+bool RealtimeVoices::active(int channel, int note) const noexcept
+{
+    return std::any_of(voices_.begin(), voices_.end(), [&](const Voice& voice) {
+        return voice.used && voice.channel == channel && voice.note == note;
+    });
+}
+
 bool RealtimeVoices::retime(std::span<const VoiceRetime> changes) noexcept
 {
     if (changes.size() > capacity) return false;

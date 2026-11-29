@@ -56,6 +56,28 @@ bool RealtimeMidi::detach() noexcept
     sample_ = 0;
     return true;
 }
+bool RealtimeMidi::cancelPending(std::span<RenderMidiEvent> output, std::size_t& written) noexcept
+{
+    written = 0;
+    std::size_t count = 0;
+    for (std::size_t channel = 0; channel < keys_.size(); ++channel)
+        for (std::size_t key = 0; key < keys_[channel].size(); ++key)
+            if (keys_[channel][key] && !voices_.active(static_cast<int>(channel + 1), static_cast<int>(key)))
+                ++count;
+    if (count > output.size()) return false;
+    for (std::size_t channel = 0; channel < keys_.size(); ++channel)
+        for (std::size_t key = 0; key < keys_[channel].size(); ++key)
+            if (keys_[channel][key] && !voices_.active(static_cast<int>(channel + 1), static_cast<int>(key)))
+            {
+                output[written++] = {0, MidiMessage::noteOff, MidiRole::selection,
+                                     static_cast<int>(channel + 1), static_cast<int>(key), 0};
+                keys_[channel][key] = false;
+            }
+    plan_ = nullptr;
+    next_ = 0;
+    sample_ = 0;
+    return true;
+}
 
 bool RealtimeMidi::render(PlaybackState state, std::uint32_t frames,
                           std::span<RenderMidiEvent> output, std::size_t& written) noexcept

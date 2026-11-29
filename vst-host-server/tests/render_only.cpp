@@ -1,0 +1,82 @@
+#include "score_plan_handoff.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <new>
+#include <thread>
+
+thread_local bool insideRender = false;
+std::atomic<int> forbiddenAllocations{0};
+void* operator new(std::size_t size)
+{
+    if (insideRender) ++forbiddenAllocations;
+    if (auto* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+using namespace humming;
+using namespace std::chrono_literals;
+int main()
+{
+    HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+    const ScoreNote note{"0/1", "1/1", "singleNote", "E1", "normal"};
+    const std::array notes{TimedScoreNote{note, 96, 1024}};
+    MidiSchedule schedule(converter, notes, 48000, 4);
+    auto prepared = std::make_unique<PreparedScorePlan>();
+    prepared->revision = 1;
+    prepared->mode = PlanMode::startOrSeek;
+    prepared->plan = std::make_unique<MidiRenderPlan>(schedule);
+    ScorePlanHandoff handoff(4);
+    if (!handoff.publish(prepared)) return 1;
+    RealtimeMidi renderer;
+    bool ok = false;
+    std::thread renderThread([&] {
+        insideRender = true;
+        const auto view = handoff.take();
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        ok = view.plan && installScorePlan(renderer, *view.plan, 1, output, written) &&
+             renderer.render(PlaybackState::Playing, 128, output, written) && written == 3 &&
+             output[2].number == 40;
+        ok = ok && renderer.render(PlaybackState::Stopped, 128, output, written);
+        handoff.release(view);
+        insideRender = false;
+    });
+    renderThread.join();
+    if (!ok || forbiddenAllocations != 0)
+    {
+        std::cerr << "render-only path failed or allocated\n";
+        return 1;
+    }
+
+    // Failed replacement must not consume the pending trigger or its selection.
+    RealtimeMidi unchanged;
+    MidiRenderPlan oldPlan(schedule);
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    if (!unchanged.attach(oldPlan) ||
+        !unchanged.render(PlaybackState::Playing, 64, output, written) || written != 1)
+        return 1;
+    auto replacement = std::make_unique<PreparedScorePlan>();
+    replacement->revision = 2;
+    replacement->mode = PlanMode::startOrSeek;
+    replacement->plan = std::make_unique<MidiRenderPlan>(schedule);
+    if (installScorePlan(unchanged, *replacement, 2, {}, written) ||
+        !unchanged.render(PlaybackState::Playing, 64, output, written) || written != 2 ||
+        output[1].number != 40 || output[1].sampleOffset != 32)
+        return 1;
+
+    // A tempo replacement cancels an in-flight selection, without a trigger.
+    RealtimeMidi cancelling;
+    if (!cancelling.attach(oldPlan) ||
+        !cancelling.render(PlaybackState::Playing, 64, output, written)) return 1;
+    replacement->mode = PlanMode::tempoChange;
+    if (!installScorePlan(cancelling, *replacement, 2, output, written) ||
+        written != 1 || output[0].message != MidiMessage::noteOff ||
+        output[0].number != 17 || output[0].sampleOffset != 0) return 1;
+}
