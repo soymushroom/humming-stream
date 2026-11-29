@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
     "check": "tsc --noEmit",
-    "test": "node tests/browser.mjs"
+    "test": "node tests/api-timeout.mjs && node tests/browser.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.0",

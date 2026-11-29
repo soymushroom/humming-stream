@@ -47,6 +47,7 @@ function App() {
   const rowsRef = useRef<HTMLDivElement>(null);
   const programmaticScroll = useRef(false);
   const [connected, setConnected] = useState(false);
+  const [ready, setReady] = useState(false);
   const [measures, setMeasures] = useState<Measure[]>([]);
   const [status, setStatus] = useState<PlaybackStatus | null>(null);
   const [playbackNotice, setPlaybackNotice] = useState("");
@@ -142,41 +143,67 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!connected) return;
+    if (!connected) {
+      setReady(false);
+      setStatus(null);
+      setMeasures([]);
+      setBpm(null);
+      setTempoPoints([]);
+      return;
+    }
     let active = true;
     const api = apiRef.current!;
-    setError("");
-    void api.listMeasures().then((result) => {
-      if (active) setMeasures(result);
-    }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : "楽譜を取得できません");
-    });
-    void refreshStatus().catch((cause: unknown) => {
-      if (active) setStatus(null);
-      if (active && cause instanceof ScoreApiError && cause.code === "PlaybackUnavailable") {
-        setPlaybackNotice("再生エンジン未提供");
-      } else if (active) {
-        setError(cause instanceof Error ? cause.message : "再生状態を取得できません");
+    setReady(false);
+    void (async () => {
+      // Score reads are not atomic; do not enable controls on a mixed revision.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const before = await api.send("getTempoMap");
+        let score: Measure[];
+        try {
+          score = await api.listMeasures();
+        } catch (cause) {
+          if (cause instanceof ScoreApiError && cause.code === "RevisionConflict") continue;
+          throw cause;
+        }
+        const tempo = await api.send("getTempoMap");
+        let playback: PlaybackStatus | null = null;
+        try {
+          const response = await api.send("getPlaybackStatus");
+          if (!isPlaybackStatus(response)) throw new ScoreApiError("Invalid getPlaybackStatus response");
+          playback = response;
+        } catch (cause) {
+          if (!(cause instanceof ScoreApiError) || cause.code !== "PlaybackUnavailable") throw cause;
+        }
+        if (
+          !Number.isInteger(before.revision) ||
+          !Number.isInteger(tempo.revision) ||
+          typeof tempo.defaultBpm !== "number" ||
+          !Array.isArray(tempo.points)
+        ) throw new ScoreApiError("Invalid getTempoMap response");
+        if (before.revision !== tempo.revision || (playback && playback.revision !== tempo.revision)) {
+          continue;
+        }
+        if (!active) return;
+        setMeasures(score);
+        setBpm(tempo.defaultBpm);
+        setBpmInput((value) => value || String(tempo.defaultBpm));
+        setTempoPoints(tempo.points as Array<{ position: PlaybackPosition; bpm: number }>);
+        setStatus(playback);
+        setPlaybackNotice(playback ? "" : "再生エンジン未提供");
+        setReady(true);
+        return;
       }
-    });
-    void api.send("getTempoMap").then((response) => {
-      if (active && typeof response.defaultBpm === "number") {
-        setBpm(response.defaultBpm);
-        setBpmInput(String(response.defaultBpm));
-      }
-      if (active && Array.isArray(response.points)) {
-        setTempoPoints(response.points as Array<{ position: PlaybackPosition; bpm: number }>);
-      }
-    }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : "テンポを取得できません");
+      throw new ScoreApiError("楽譜が更新中のため再取得できません。ページを再読み込みしてください", "RevisionConflict");
+    })().catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : "状態を取得できません");
     });
     return () => {
       active = false;
     };
-  }, [connected, refreshStatus]);
+  }, [connected]);
 
   useEffect(() => {
-    if (!connected || !status) return;
+    if (!connected || !ready || !status) return;
     let active = true;
     void apiRef.current!.send("getTempoMap").then((response) => {
       if (!active) return;
@@ -190,22 +217,22 @@ function App() {
     return () => {
       active = false;
     };
-  }, [connected, status?.position?.beatOffset, status?.position?.measureId, status?.revision]);
+  }, [connected, ready, status?.position?.beatOffset, status?.position?.measureId, status?.revision]);
 
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !ready) return;
     const timer = window.setInterval(() => {
       void refreshStatus().catch((cause: unknown) => {
         if (cause instanceof ScoreApiError && cause.code === "PlaybackUnavailable") {
           setStatus(null);
           setPlaybackNotice("再生エンジン未提供");
-        } else {
+        } else if (!(cause instanceof ScoreApiError && ["Timeout", "ConnectionClosed"].includes(cause.code))) {
           setError(cause instanceof Error ? cause.message : "再生状態を取得できません");
         }
       });
     }, 750);
     return () => window.clearInterval(timer);
-  }, [connected, refreshStatus]);
+  }, [connected, ready, refreshStatus]);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -345,10 +372,12 @@ function App() {
       if (editing || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === "Space") {
         event.preventDefault();
+        if (!connected || !ready || busy || !status) return;
         if (status?.state === "Playing") void pause();
         else void startOrResume();
       } else if (event.key === "Escape" && status?.state !== "Stopped") {
         event.preventDefault();
+        if (!connected || !ready || busy || !status) return;
         void stop();
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
@@ -360,14 +389,14 @@ function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pause, setZoomBy, startOrResume, status?.state, stop]);
+  }, [busy, connected, pause, ready, setZoomBy, startOrResume, status, stop]);
 
   const handleManualScroll = () => {
     if (!programmaticScroll.current) setFollowing(false);
   };
 
-  const playEnabled = connected && !busy && status !== null && measures.length > 0;
-  const controlsEnabled = connected && !busy && status !== null;
+  const playEnabled = connected && ready && !busy && status !== null && measures.length > 0;
+  const controlsEnabled = connected && ready && !busy && status !== null;
 
   return (
     <main className="app-shell">

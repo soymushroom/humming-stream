@@ -46,6 +46,7 @@ export class ScoreApi {
   close(): void {
     this.stopped = true;
     if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.socket?.close();
     this.socket = null;
     this.setConnected(false);
@@ -63,6 +64,10 @@ export class ScoreApi {
     args: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
+      if (!this.connected || !this.socket) {
+        reject(new ScoreApiError("未接続のため操作は送信されませんでした", "ConnectionClosed"));
+        return;
+      }
       this.queue.push({ command: { type, ...args }, resolve, reject });
       this.flush();
     });
@@ -139,7 +144,19 @@ export class ScoreApi {
     if (this.socket !== socket) return;
     this.socket = null;
     this.setConnected(false);
-    this.failPending(new ScoreApiError("WebSocket disconnected", "ConnectionClosed"));
+    this.failPending(
+      new ScoreApiError("接続が切断されました。送信済み操作の結果は不明です。再接続後に状態を確認してください", "ConnectionClosed"),
+      new ScoreApiError("接続が切断され、未送信の操作は取り消されました", "ConnectionClosed"),
+    );
+    this.scheduleReconnect();
+  }
+
+  private abandon(socket: WebSocket, error: ScoreApiError): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.setConnected(false);
+    this.failPending(error, new ScoreApiError("接続が切断され、未送信の操作は取り消されました", "ConnectionClosed"));
+    socket.close();
     this.scheduleReconnect();
   }
 
@@ -154,30 +171,32 @@ export class ScoreApi {
   private flush(): void {
     if (!this.connected || !this.socket || this.pending || this.queue.length === 0) return;
     const next = this.queue.shift()!;
+    const socket = this.socket;
     const timer = window.setTimeout(() => {
       if (this.pending?.reject !== next.reject) return;
-      this.pending = null;
-      next.reject(new ScoreApiError("API request timed out", "Timeout"));
-      this.flush();
+      this.abandon(socket, new ScoreApiError(
+        "応答がタイムアウトしました。送信済み操作の結果は不明です。再接続後に状態を確認してください",
+        "Timeout",
+      ));
     }, 10000);
     this.pending = { ...next, timer };
     try {
-      this.socket.send(JSON.stringify(next.command));
+      socket.send(JSON.stringify(next.command));
     } catch {
-      window.clearTimeout(timer);
-      this.pending = null;
-      next.reject(new ScoreApiError("Could not send API command", "ConnectionClosed"));
-      this.flush();
+      this.abandon(socket, new ScoreApiError(
+        "送信に失敗しました。操作結果を確認してから再操作してください",
+        "ConnectionClosed",
+      ));
     }
   }
 
-  private failPending(error: ScoreApiError): void {
+  private failPending(error: ScoreApiError, queuedError = error): void {
     if (this.pending) {
       window.clearTimeout(this.pending.timer);
       this.pending.reject(error);
       this.pending = null;
     }
-    for (const item of this.queue.splice(0)) item.reject(error);
+    for (const item of this.queue.splice(0)) item.reject(queuedError);
   }
 
   private setConnected(value: boolean): void {

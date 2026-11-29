@@ -10,12 +10,21 @@ The score-only server currently reports `PlaybackUnavailable` for playback
 status and control. In that case the UI shows that playback is unavailable and
 disables the transport rather than implying that hardware playback works.
 
+The API has no response IDs, so requests are serialized on one WebSocket. A
+timeout discards that connection, fails unsent queued requests, and reports
+that the sent operation's result is unknown; it is never automatically
+replayed. Reconnection reloads the score, tempo and playback status before
+enabling controls. Check the refreshed state before deliberately trying an
+operation again. If a continuously changing score cannot be reloaded after
+three attempts, reload the page.
+
 The score wraps at 75% zoom or below. This threshold was checked in a local
 1280 × 800 browser viewport: at 75% (171 px per measure), five complete
 measures fit in the 78% of the row after the playhead gutter. At that width,
 note names, beat lanes, and measure boundaries remain legible; the transition
 keeps every bar intact while moving navigation into vertical rows.
 
-`npm run test` launches headless Chrome with a dedicated profile under
-`.browser-profile` and an in-process WebSocket mock. It never connects to a
-Kontakt instance or produces audio.
+`npm run test` runs the real-WebSocket timeout correlation regression and
+launches headless Chrome with a dedicated profile under `.browser-profile`
+and an in-process WebSocket mock. It never connects to a Kontakt instance or
+produces audio.
