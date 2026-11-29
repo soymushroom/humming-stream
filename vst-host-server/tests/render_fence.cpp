@@ -16,8 +16,190 @@ void require(bool condition, const char* message)
     if (!condition) { std::cerr << message << '\n'; std::exit(1); }
 }
 
+void waitingTempoIntegration()
+{
+    HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto tail = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "6/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    RenderFence fence;
+    ScorePlaybackBoundary boundary(stream, fence);
+    ScoreCommands api(stream, converter.capabilities(), boundary);
+    require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
+                            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start waiting tempo test");
+    auto initial = prepareScorePlan(stream, converter, {tail, "0/1"}, 1, 48000, 96, 8, PlanMode::startOrSeek);
+    RealtimeMidi renderer;
+    std::array<RenderMidiEvent, 16> output{};
+    std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+    std::size_t written = 0, count = 0;
+    bool ok = false;
+    boundary.configureClock(*stream.readAhead(tail, 1), {tail, "0/1"}, 48000, 96);
+    std::thread start([&] {
+        ok = fence.tryBeginMaintenance() && installScorePlan(renderer, initial, 1, output, written);
+        if (ok) fence.finishMaintenance();
+        ok = ok && fence.tryBeginBlock(96096) && renderer.render(PlaybackState::Playing, 96096, output, written);
+        if (ok) fence.finishBlock();
+    });
+    start.join();
+    require(ok && written == 3 && output[2].number == 40, "held note starts in rendered score");
+    boundary.reachedEnd();
+    std::thread wait([&] {
+        ok = fence.tryBeginWaitingBlock(12000) && renderer.render(PlaybackState::WaitingForData, 12000, output, written);
+        if (ok) fence.finishBlock(false);
+    });
+    wait.join();
+    require(ok && written == 0, "held note continues during waiting");
+    auto response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
+                                    tail + R"(","beatOffset":"3/1"},"bpm":90}],"deletePoints":[],"expectedRevision":1})");
+    require(response["error"]["code"] == "PlaybackConflict" && stream.revision() == 1,
+            "waiting tempo guard rejects already rendered positions");
+    response = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":0})");
+    require(response["error"]["code"] == "RevisionConflict" && stream.revision() == 1,
+            "stale waiting tempo rejected");
+    response = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
+    require(static_cast<int>(response["revision"]) == 2 && response["position"]["beatOffset"] == "4/1" &&
+            boundary.takeScoreChange() && !boundary.completeWaitingTempo(1) && !fence.tryBeginWaitingBlock(1),
+            "waiting tempo command fences rendering at score end");
+    std::thread snapshot([&] {
+        ok = fence.tryBeginMaintenance() && renderer.snapshotVoices(voices, count);
+        if (ok) fence.finishMaintenance();
+    });
+    snapshot.join();
+    require(ok && count == 1 && voices[0].remainingSamples == 36000, "snapshot reflects elapsed waiting time");
+    const auto retimes = prepareWaitingRetimes(std::span(voices).first(count), 120, 60);
+    std::thread apply([&] {
+        ok = fence.tryBeginMaintenance() && renderer.retime(retimes);
+        if (ok) fence.finishMaintenance();
+    });
+    apply.join();
+    require(ok && boundary.completeWaitingTempo(2), "install waiting tempo and resume wait");
+    std::thread moreWait([&] {
+        ok = fence.tryBeginWaitingBlock(12000) && renderer.render(PlaybackState::WaitingForData, 12000, output, written);
+        if (ok) fence.finishBlock(false);
+    });
+    moreWait.join();
+    require(ok && written == 0, "retimed voice survives continued wait");
+
+    response = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(response["revision"]) == 3 && boundary.takeScoreChange(), "append during waiting");
+    const auto candidate = boundary.findAppended();
+    require(candidate && candidate->position, "find appended measure");
+    const auto first = *candidate->position;
+    const auto staleSnapshot = stream.readAhead(first.measureId, 1);
+    auto stale = std::make_unique<PreparedScorePlan>(prepareScorePlan(stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation));
+    ScorePlanHandoff handoff(16);
+    require(handoff.publish(stale), "queue original lookahead");
+    response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
+                               first.measureId + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":3})");
+    require(static_cast<int>(response["revision"]) == 4 && boundary.takeScoreChange() &&
+            !boundary.completeWaitingTempo(4), "new successor prevents waiting refresh from resuming");
+    ScorePlanHandoff::View view{};
+    std::thread reject([&] {
+        ok = fence.tryBeginMaintenance();
+        if (!ok) return;
+        view = handoff.take();
+        ok = view.plan && !installScorePlan(renderer, *view.plan, 4, output, written) &&
+             renderer.snapshotVoices(voices, count);
+        fence.finishMaintenance();
+    });
+    reject.join();
+    require(ok && count == 1 && voices[0].remainingSamples == 60000 && handoff.release(view) &&
+            !boundary.completeAppended(*staleSnapshot, first, 48000) && !fence.tryBeginBlock(1),
+            "stale queued plan rejected without modifying voice or resuming");
+    const auto freshSnapshot = stream.readAhead(first.measureId, 1);
+    TempoTimeline timeline(*freshSnapshot, 48000);
+    auto fresh = std::make_unique<PreparedScorePlan>(prepareScorePlan(stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation));
+    fresh->retimes = prepareWaitingContinuationRetimes(std::span(voices).first(count), 60, timeline, first, true);
+    require(fresh->retimes[0].remainingSamples == 42000 && handoff.publish(fresh),
+            "new lookahead retimes held voice through future tempo point");
+    std::thread install([&] {
+        ok = fence.tryBeginMaintenance();
+        if (!ok) return;
+        view = handoff.take();
+        ok = view.plan && installScorePlan(renderer, *view.plan, 4, output, written);
+        fence.finishMaintenance();
+    });
+    install.join();
+    require(ok && boundary.completeAppended(*freshSnapshot, first, 48000), "install current continuation and resume");
+    std::thread resumed([&] {
+        ok = fence.tryBeginBlock(60500) && renderer.render(PlaybackState::Playing, 60500, output, written);
+        if (ok) fence.finishBlock();
+    });
+    resumed.join();
+    require(ok && written == 5 && output[2].message == MidiMessage::noteOn &&
+            output[2].number == 41 && output[2].sampleOffset == 36000 &&
+            output[3].message == MidiMessage::noteOff && output[3].number == 40 &&
+            output[3].sampleOffset == 42000 && output[4].message == MidiMessage::noteOff &&
+            output[4].number == 41 && output[4].sampleOffset == 60000,
+            "mock receives re-timed continuation and held note");
+    require(fence.tryBeginMaintenance() && renderer.render(PlaybackState::Stopped, 1, output, written),
+            "detach continuation");
+    fence.finishMaintenance();
+    require(handoff.release(view), "release continuation");
+}
+
+void waitingTempoExpiry()
+{
+    HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto tail = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "9/2", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    RenderFence fence;
+    ScorePlaybackBoundary boundary(stream, fence);
+    ScoreCommands api(stream, converter.capabilities(), boundary);
+    require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
+                            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start waiting expiry");
+    auto plan = prepareScorePlan(stream, converter, {tail, "0/1"}, 1, 48000, 96, 8, PlanMode::startOrSeek);
+    boundary.configureClock(*stream.readAhead(tail, 1), {tail, "0/1"}, 48000, 96);
+    RealtimeMidi renderer;
+    std::array<RenderMidiEvent, 16> output{};
+    std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+    std::size_t written = 0, count = 0;
+    bool ok = false;
+    std::thread start([&] {
+        ok = fence.tryBeginMaintenance() && installScorePlan(renderer, plan, 1, output, written);
+        if (ok) fence.finishMaintenance();
+        ok = ok && fence.tryBeginBlock(96096) && renderer.render(PlaybackState::Playing, 96096, output, written);
+        if (ok) fence.finishBlock();
+    });
+    start.join();
+    require(ok, "render to waiting expiry");
+    boundary.reachedEnd();
+    std::thread before([&] {
+        ok = fence.tryBeginWaitingBlock(6000) && renderer.render(PlaybackState::WaitingForData, 6000, output, written);
+        if (ok) fence.finishBlock(false);
+    });
+    before.join();
+    require(ok && written == 0 &&
+            static_cast<int>(api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})")["revision"]) == 2 &&
+            boundary.takeScoreChange(), "waiting expiry tempo command");
+    std::thread snapshot([&] {
+        ok = fence.tryBeginMaintenance() && renderer.snapshotVoices(voices, count);
+        if (ok) fence.finishMaintenance();
+    });
+    snapshot.join();
+    require(ok && count == 1 && voices[0].remainingSamples == 6000, "waiting expiry snapshot");
+    const auto retimes = prepareWaitingRetimes(std::span(voices).first(count), 120, 60);
+    std::thread apply([&] {
+        ok = fence.tryBeginMaintenance() && renderer.retime(retimes);
+        if (ok) fence.finishMaintenance();
+    });
+    apply.join();
+    require(ok && boundary.completeWaitingTempo(2), "waiting expiry refreshed");
+    std::thread after([&] {
+        ok = fence.tryBeginWaitingBlock(12001) && renderer.render(PlaybackState::WaitingForData, 12001, output, written);
+        if (ok) fence.finishBlock(false);
+    });
+    after.join();
+    require(ok && written == 1 && output[0].message == MidiMessage::noteOff &&
+            output[0].number == 40 && output[0].sampleOffset == 12000,
+            "mock receives retimed note-off while still waiting");
+}
+
 int main()
 {
+    waitingTempoIntegration();
+    waitingTempoExpiry();
     HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
     ScoreStream stream(":memory:", converter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}}}}, 0);
@@ -119,8 +301,10 @@ int main()
     require(boundary.takeNotice(notice) && notice.state == PlaybackState::WaitingForData,
             "score end enters waiting");
     result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
-    require(result["error"]["code"] == "PlaybackUnavailable" && stream.revision() == 2,
-            "unrepresentable waiting tempo does not rewrite rendered score");
+    require(static_cast<int>(result["revision"]) == 3 && result["position"]["measureId"].toString().toStdString() == second &&
+            result["position"]["beatOffset"] == "4/1" && boundary.takeScoreChange(),
+            "waiting tempo is anchored at the exact end of the score");
+    require(boundary.completeWaitingTempo(3), "worker completes waiting tempo refresh");
     require(fence.tryBeginWaitingBlock(512) &&
             renderer.render(PlaybackState::WaitingForData, 512, output, written), "waiting block does not advance score");
     fence.finishBlock(false);
@@ -144,8 +328,8 @@ int main()
         if (stage.load() != 2) return;
         workerOk = boundary.completeAppended(*appendedSnapshot, appendedPosition, 48000);
     });
-    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(result["revision"]) == 3, "append accepted");
+    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(result["revision"]) == 4, "append accepted");
     while (stage.load(std::memory_order_acquire) == 0) std::this_thread::yield();
     require(stage.load() == 1 && !fence.tryBeginBlock(512), "append worker suspends stale plan");
     ScorePlanHandoff::View view{};
@@ -153,7 +337,7 @@ int main()
         rendered = fence.tryBeginMaintenance();
         if (!rendered) return;
         view = handoff.take();
-        rendered = view.plan && installScorePlan(renderer, *view.plan, 3, output, written);
+        rendered = view.plan && installScorePlan(renderer, *view.plan, 4, output, written);
         fence.finishMaintenance();
     });
     maintenance.join();
@@ -169,7 +353,7 @@ int main()
     });
     resumed.join();
     require(rendered && written == 3 && output[2].message == MidiMessage::noteOn &&
-            output[2].number == 40 && output[2].sampleOffset == 48000,
+            output[2].number == 40 && output[2].sampleOffset == 32000,
             "appended note reaches mock renderer");
     require(fence.tryBeginMaintenance() && renderer.render(PlaybackState::Stopped, 1, output, written),
             "detach rendered continuation");

@@ -34,7 +34,7 @@ class TempoTimeline::Impl
 {
 public:
     struct Bar { std::string id, signature; BeatFraction start; };
-    struct Point { BeatFraction beat; double bpm; };
+    struct Point { BeatFraction beat; double bpm; std::string measureId; std::size_t barIndex; };
 
     Impl(const ReadAhead& snapshot, std::int64_t rate) : revision(snapshot.revision), sampleRate(rate), end(zero())
     {
@@ -50,16 +50,34 @@ public:
             bars.push_back({measure.id, measure.data.timeSignature, end});
             end = end + BeatFraction::parse(measure.data.timeSignature) * BeatFraction(Integer(4), Integer(1));
         }
-        points.push_back({zero(), snapshot.initialBpm});
+        points.push_back({zero(), snapshot.initialBpm, {}, 0});
         for (const auto& point : snapshot.tempoPoints)
         {
             checkBpm(point.bpm);
-            points.push_back({absolute(point.position), point.bpm});
+            const auto beat = absoluteTempo(point.position);
+            const auto bar = std::find_if(bars.begin(), bars.end(), [&](const Bar& b) {
+                return b.id == point.position.measureId;
+            });
+            points.push_back({beat, point.bpm, point.position.measureId,
+                              static_cast<std::size_t>(bar - bars.begin()) + 1});
         }
-        std::stable_sort(points.begin(), points.end(), [](const Point& a, const Point& b) { return a.beat < b.beat; });
-        for (std::size_t i = 2; i < points.size(); ++i)
-            if (!(points[i - 1].beat < points[i].beat))
-                throw ScoreError("InvalidTempo", "duplicate tempo point");
+        std::stable_sort(points.begin(), points.end(), [](const Point& a, const Point& b) {
+            if (a.beat < b.beat) return true;
+            if (b.beat < a.beat) return false;
+            return a.barIndex < b.barIndex;
+        });
+        std::vector<Point> unique;
+        for (auto& point : points)
+        {
+            if (!unique.empty() && !(unique.back().beat < point.beat))
+            {
+                if (!point.measureId.empty() && unique.back().measureId == point.measureId)
+                    throw ScoreError("InvalidTempo", "duplicate tempo point");
+                unique.back() = std::move(point);
+            }
+            else unique.push_back(std::move(point));
+        }
+        points = std::move(unique);
     }
 
     BeatFraction absolute(const ScorePosition& position) const
@@ -67,6 +85,13 @@ public:
         const auto bar = std::find_if(bars.begin(), bars.end(), [&](const Bar& b) { return b.id == position.measureId; });
         if (bar == bars.end() || !validPositionOffset(position.beatOffset, bar->signature))
             throw ScoreError("InvalidPosition", "position outside tempo snapshot");
+        return bar->start + BeatFraction::parse(position.beatOffset);
+    }
+    BeatFraction absoluteTempo(const ScorePosition& position) const
+    {
+        const auto bar = std::find_if(bars.begin(), bars.end(), [&](const Bar& b) { return b.id == position.measureId; });
+        if (bar == bars.end() || !validTempoPositionOffset(position.beatOffset, bar->signature))
+            throw ScoreError("InvalidPosition", "tempo position outside snapshot");
         return bar->start + BeatFraction::parse(position.beatOffset);
     }
 
@@ -186,6 +211,21 @@ std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voic
         if (rounded > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
             throw ScoreError("PlaybackLimitReached", "waiting duration exceeds sample range");
         result.push_back({voice.channel, voice.note, static_cast<std::uint64_t>(rounded.toInt64())});
+    }
+    return result;
+}
+std::vector<VoiceRetime> prepareWaitingContinuationRetimes(
+    std::span<const VoiceRetime> voices, double waitingBpm, const TempoTimeline& timeline,
+    const ScorePosition& first, bool atScoreEnd)
+{
+    auto result = prepareWaitingRetimes(voices, waitingBpm, waitingBpm);
+    const auto samplesPerQuarter = samplesPerBeat(timeline.sampleRate(), waitingBpm);
+    for (auto& voice : result)
+    {
+        if (!voice.remainingSamples) continue;
+        const auto beats = BeatFraction(Integer(static_cast<juce::int64>(voice.remainingSamples)), Integer(1)) /
+                           samplesPerQuarter;
+        voice.remainingSamples = static_cast<std::uint64_t>(timeline.samplesForDuration(first, beats.text(), atScoreEnd));
     }
     return result;
 }

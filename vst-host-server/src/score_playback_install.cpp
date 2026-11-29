@@ -23,7 +23,7 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     }
     else if (prepared.mode == PlanMode::continuation)
     {
-        if (!candidate.detach()) return false;
+        if (!candidate.detach() || !candidate.retime(prepared.retimes)) return false;
     }
     else return false;
     if (count > cleanup.size() || !candidate.attach(*prepared.plan)) return false;

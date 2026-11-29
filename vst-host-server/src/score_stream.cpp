@@ -582,7 +582,7 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
             q.text(1, position.measureId);
             while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
         }
-        if (!validPositionOffset(position.beatOffset, it->second.timeSignature))
+        if (!validTempoPositionOffset(position.beatOffset, it->second.timeSignature))
             throw ScoreError("InvalidPosition", "invalid tempo point position");
         return it->second;
     };
@@ -815,7 +815,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
         points.text(1, id);
         while (points.step())
-            if (!validPositionOffset(points.text(0), measure.data.timeSignature))
+            if (!validTempoPositionOffset(points.text(0), measure.data.timeSignature))
                 errors.push_back({id, std::nullopt, "tempo point outside measure"});
     }
     if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));

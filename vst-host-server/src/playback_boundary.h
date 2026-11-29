@@ -46,6 +46,8 @@ public:
     // Stale candidates leave the transport suspended and waiting.
     bool completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
                           std::int64_t sampleRate);
+    // Worker only after retiming waiting voices and invalidating stale plans.
+    bool completeWaitingTempo(std::int64_t revision);
     bool takeNotice(PlaybackNotice& notice) noexcept;
     bool takeScoreChange() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
 

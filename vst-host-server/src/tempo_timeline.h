@@ -37,4 +37,8 @@ private:
 // The snapshot must remain fenced until the returned retimes are installed.
 std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voices,
                                               double previousBpm, double nextBpm);
+// Map remaining waiting-time voices through a newly available tempo window.
+std::vector<VoiceRetime> prepareWaitingContinuationRetimes(
+    std::span<const VoiceRetime> voices, double waitingBpm, const TempoTimeline& timeline,
+    const ScorePosition& first, bool atScoreEnd);
 }

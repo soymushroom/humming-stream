@@ -27,7 +27,8 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
 // at a host-established block fence and an explicitly configured converter.
 // The producer must publish only while the result revision remains current.
 // Pre-roll is supported only for start/seek; continuation and tempo plans start
-// at the fence. Tempo retiming is not valid after time spent waiting for data.
+// at the fence. The tempoChange mode cannot derive retimes after waiting:
+// continuation must instead use a fenced snapshot of the actual voice ledger.
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
                                    const ScorePosition& position, std::size_t maxMeasures,
                                    std::int64_t sampleRate, std::int64_t preRollSamples,

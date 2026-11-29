@@ -1,5 +1,6 @@
 #include "tempo_timeline.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -56,4 +57,32 @@ int main()
     require(timeline.samplesBetween({a, "0/1"}, {a, "2/1"}) == 48000 &&
             updated.samplesBetween({a, "0/1"}, {a, "2/1"}) == 36000,
             "immutable snapshots isolate tempo revisions");
+
+    ScoreStream ends(":memory:", {});
+    const auto tail = ends.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
+    ends.updateTempoMap(120, {{{tail, "4/1"}, 60}}, {}, 1);
+    const auto next = ends.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 2).inserted[0].id;
+    auto inherited = ends.readAhead(next, 1);
+    require(inherited->initialBpm == 60 &&
+            TempoTimeline(*inherited, 48000).samplesForDuration({next, "0/1"}, "1/1") == 48000,
+            "end tempo persists and is inherited by appended measures");
+    ends.updateTempoMap(120, {{{next, "0/1"}, 180}}, {}, 3);
+    auto reversed = *ends.readAhead(tail, 2);
+    std::reverse(reversed.tempoPoints.begin(), reversed.tempoPoints.end());
+    TempoTimeline boundary(reversed, 48000);
+    require(boundary.samplesForDuration({next, "0/1"}, "1/1") == 16000,
+            "next bar's zero point wins at shared boundary regardless of input order");
+    expect("InvalidScore", [&] {
+        ends.applyScoreBatch({ReplaceMeasureRange{tail, 1, {{"3/4", {}}}}}, 4);
+    });
+    require(ends.revision() == 4 && ends.getMeasure(tail).data.timeSignature == "4/4",
+            "shortening a measure with an end tempo rolls back");
+
+    const std::array voices{VoiceRetime{5, 40, 60000}, VoiceRetime{5, 41, 0}};
+    expect("ReadAheadLimitReached", [&] {
+        prepareWaitingContinuationRetimes(voices, 60, boundary, {next, "3/1"}, false);
+    });
+    const auto future = prepareWaitingContinuationRetimes(voices, 60, boundary, {next, "0/1"}, true);
+    require(future[0].remainingSamples == 20000 && future[1].remainingSamples == 0,
+            "continuation retiming maps waiting beats and preserves due notes");
 }

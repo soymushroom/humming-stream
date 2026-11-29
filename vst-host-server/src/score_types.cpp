@@ -148,6 +148,15 @@ bool validPositionOffset(const std::string& value, const std::string& timeSignat
            lessUnsigned(multiply(offset.numerator, signature.denominator),
                         multiply(multiply(signature.numerator, "4"), offset.denominator));
 }
+bool validTempoPositionOffset(const std::string& value, const std::string& timeSignature)
+{
+    Fraction offset, signature;
+    if (!fraction(value, offset) || offset.negative || !fraction(timeSignature, signature) ||
+        signature.negative || signature.numerator == "0") return false;
+    const auto left = multiply(offset.numerator, signature.denominator);
+    const auto right = multiply(multiply(signature.numerator, "4"), offset.denominator);
+    return left == right || lessUnsigned(left, right);
+}
 
 int compareOffsets(const std::string& a, const std::string& b)
 {

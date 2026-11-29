@@ -1,4 +1,5 @@
 #include "playback_boundary.h"
+#include "beat_fraction.h"
 
 #include <limits>
 
@@ -101,7 +102,15 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
 ScorePosition ScorePlaybackBoundary::nextUnrenderedPosition()
 {
     if (fence_ && waitingTail_)
-        throw ScoreError("PlaybackUnavailable", "tempo at the score end has no representable score position");
+    {
+        const auto measure = stream_.getMeasure(*waitingTail_);
+        const auto length = detail::BeatFraction::parse(measure.data.timeSignature) *
+                            detail::BeatFraction(detail::Integer(4), detail::Integer(1));
+        const auto offset = length.text();
+        if (!validTempoPositionOffset(offset, measure.data.timeSignature))
+            throw ScoreError("PlaybackLimitReached", "measure end exceeds position precision");
+        return {*waitingTail_, offset};
+    }
     if (!control_.position()) throw ScoreError("InvalidPosition", "no next-unrendered position");
     return *control_.position();
 }
@@ -207,6 +216,15 @@ bool ScorePlaybackBoundary::completeAppended(const ReadAhead& snapshot, const Sc
     clock_ = std::move(clock);
     fence_->reset(static_cast<std::uint64_t>(length));
     publish({});
+    fence_->resume();
+    return true;
+}
+bool ScorePlaybackBoundary::completeWaitingTempo(std::int64_t revision)
+{
+    LockedLease lock(mutex_, fence_);
+    if (!fence_ || !waitingTail_) return false;
+    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (next.revision != revision || !next.position || next.position->measureId != *waitingTail_) return false;
     fence_->resume();
     return true;
 }

@@ -55,7 +55,8 @@ int main()
         std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
         std::size_t count = 0;
         const bool snapshot = ok && fence.tryBeginMaintenance();
-        ok = snapshot && renderer.snapshotVoices(voices, count) && count == 1;
+        ok = snapshot && renderer.snapshotVoices(voices, count) && count == 1 &&
+             renderer.retime(std::span(voices).first(count));
         if (snapshot) fence.finishMaintenance();
         ok = ok && renderer.render(PlaybackState::Stopped, 128, output, written);
         handoff.release(view);
@@ -84,12 +85,18 @@ int main()
         !unchanged.render(PlaybackState::Playing, 64, output, written) || written != 2 ||
         output[1].number != 40 || output[1].sampleOffset != 32)
         return 1;
+    replacement->mode = PlanMode::continuation;
+    replacement->retimes = {{5, 41, 20}};
+    if (installScorePlan(unchanged, *replacement, 2, output, written) ||
+        !unchanged.render(PlaybackState::Playing, 900, output, written) || written != 1 ||
+        output[0].number != 40 || output[0].sampleOffset != 896) return 1;
 
     // A tempo replacement cancels an in-flight selection, without a trigger.
     RealtimeMidi cancelling;
     if (!cancelling.attach(oldPlan) ||
         !cancelling.render(PlaybackState::Playing, 64, output, written)) return 1;
     replacement->mode = PlanMode::tempoChange;
+    replacement->retimes.clear();
     if (!installScorePlan(cancelling, *replacement, 2, output, written) ||
         written != 1 || output[0].message != MidiMessage::noteOff ||
         output[0].number != 17 || output[0].sampleOffset != 0) return 1;

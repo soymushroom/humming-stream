@@ -42,6 +42,10 @@ being present in the supplied capabilities. The representable MIDI range is
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.
+Tempo points may additionally use the exact end offset of a measure, so a
+waiting tempo change can be stored at the next unrendered boundary. This does
+not make the end offset valid for note starts or playback seeks. If an end point
+and the next measure's zero point coincide, the latter takes precedence.
 
 ## MIDI conversion boundary
 
@@ -153,15 +157,22 @@ resuming. A concurrent test runs those steps with a synthetic profile; there
 is no long-lived worker in the server. `prepareWaitingRetimes` scales the
 fenced, actual remaining voice samples when a waiting tempo changes, including
 notes already due. It rounds each conversion to a sample, so repeated changes
-can accumulate rounding. It is not connected to `setPlaybackTempo`: at an
-exhausted score tail the existing `ScorePosition` rules have no representable
-next measure position. The fenced boundary rejects that command instead of
-silently rewriting a rendered position.
+can accumulate rounding. The fenced `setPlaybackTempo` command now stores a
+point at the exhausted measure's end and suspends the renderer. The synthetic
+worker snapshots voices and applies retiming in maintenance callbacks, rejects
+stale queued plans, then calls `completeWaitingTempo` only for the current
+revision without an appended successor. When a successor exists,
+`prepareWaitingContinuationRetimes` maps the actual remaining waiting-time
+samples through its tempo timeline, and a continuation install applies those
+retimes atomically. The worker must keep rendering fenced from snapshot through
+installation, track which tempo has actually been applied to the voices, and
+retry if a later revision invalidates its work. The test exercises this manual
+coordination; it is not an automatic production worker.
 
 These are not yet a playback engine: continuous worker scheduling,
 arbitrary-block replanning (including MIDI pre-roll and sample-rounding
-collisions), end-of-score tempo persistence and command wiring, automatic
-restoration and retiming, non-silent behavior during fences, and server/VST render-thread
+collisions), automatic restoration and retiming, non-silent behavior during
+fences, and server/VST render-thread
 connection remain unimplemented. Tests use synthetic profiles only; #6 is
 incomplete, real-device values are unavailable, and issues #3, #4 and hardware
 validation remain outstanding. Building the VST host is issue #8.

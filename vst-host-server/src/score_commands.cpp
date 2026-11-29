@@ -226,7 +226,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 const auto current = stream.getMeasure(next.measureId);
                 const auto guard = [&](const ScorePosition& target) {
                     const auto measure = stream.getMeasure(target.measureId);
-                    if (!validPositionOffset(target.beatOffset, measure.data.timeSignature))
+                    if (!validTempoPositionOffset(target.beatOffset, measure.data.timeSignature))
                         throw ScoreError("InvalidPosition", "invalid tempo position");
                     if (measure.orderKey < current.orderKey ||
                         (measure.orderKey == current.orderKey && compareOffsets(target.beatOffset, next.beatOffset) < 0))
