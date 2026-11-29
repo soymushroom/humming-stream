@@ -15,6 +15,10 @@ V object() { return V(new juce::DynamicObject()); }
 void put(V& v, const char* key, const V& value) { v.getDynamicObject()->setProperty(key, value); }
 V text(const std::string& s) { return V(juce::String::fromUTF8(s.c_str(), static_cast<int>(s.size()))); }
 V integer(std::int64_t n) { return V(static_cast<juce::int64>(n)); }
+V unsignedInteger(std::uint64_t n)
+{
+    return n > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? V() : integer(static_cast<std::int64_t>(n));
+}
 void fields(const V& v, std::initializer_list<const char*> names)
 {
     auto* obj = v.getDynamicObject();
@@ -277,6 +281,20 @@ juce::var ScoreCommands::execute(const juce::var& command)
             else put(result, "singleNoteRange", V());
             for (const auto& a : all) articulations.add(text(a));
             put(result, "chords", V(chords)); put(result, "singleNotes", V(pitches)); put(result, "articulations", V(articulations));
+        }
+        else if (type == "getStorageMetrics")
+        {
+            fields(command, {"type"});
+            const auto metrics = stream.storageMetrics();
+            put(result, "hotBytes", unsignedInteger(metrics.hotBytes));
+            put(result, "archiveBytes", unsignedInteger(metrics.archiveBytes));
+            put(result, "maxHotBytes", unsignedInteger(metrics.maxHotBytes));
+            put(result, "maxArchiveBytes", unsignedInteger(metrics.maxArchiveBytes));
+            put(result, "maxReadAheadBytes", unsignedInteger(metrics.maxReadAheadBytes));
+            put(result, "maxReadAheadMeasures", unsignedInteger(metrics.maxReadAheadMeasures));
+            put(result, "databaseDiskAvailable", unsignedInteger(metrics.databaseDiskAvailable));
+            put(result, "archiveDiskAvailable", unsignedInteger(metrics.archiveDiskAvailable));
+            put(result, "minFreeBytes", unsignedInteger(metrics.minFreeBytes));
         }
         else throw ScoreError("InvalidArgument", "unknown command");
         return result;

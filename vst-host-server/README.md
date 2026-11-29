@@ -95,5 +95,6 @@ For example:
 In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
 `listMeasures`, `getMeasure`, `getTempoMap`, `updateTempoMap`,
 `getNotationCapabilities`, `getPlaybackStatus`, `startPlayback`, and
-`setPlaybackTempo` share the same argument names. Archival and snapshot
+`setPlaybackTempo` share the same argument names. `getStorageMetrics` exposes
+storage usage, limits, and available disk space. Archival and snapshot
 replenishment are internal integration boundaries, not remote commands.

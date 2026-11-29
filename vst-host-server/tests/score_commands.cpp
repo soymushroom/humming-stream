@@ -66,6 +66,10 @@ int main()
     require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 3, "playback status revision");
     result = call(R"({"type":"getNotationCapabilities"})");
     require(result["chords"].isArray() && result["singleNotes"].isArray(), "capabilities");
+    result = call(R"({"type":"getStorageMetrics"})");
+    require(static_cast<juce::int64>(result["hotBytes"]) > 0 &&
+            static_cast<juce::int64>(result["maxReadAheadBytes"]) == 8 * 1024 * 1024,
+            "storage usage and read-ahead limits exposed");
     result = call(std::string(1024 * 1024 + 1, ' '));
     require(result["error"]["code"] == "InvalidArgument", "oversized command rejected");
     result = call(std::string(65, '[') + std::string(65, ']'));
