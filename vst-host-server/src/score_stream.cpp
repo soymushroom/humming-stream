@@ -1,0 +1,406 @@
+#include "score_stream.h"
+
+#include <sqlite3.h>
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <iomanip>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+namespace humming
+{
+ScoreError::ScoreError(std::string c, std::string message, std::vector<ValidationError> d)
+    : std::runtime_error(std::move(message)), code(std::move(c)), details(std::move(d)) {}
+
+namespace
+{
+using Key = std::int64_t;
+constexpr Key maxKey = std::numeric_limits<Key>::max();
+
+void check(int result, sqlite3* db)
+{
+    if (result != SQLITE_OK && result != SQLITE_DONE && result != SQLITE_ROW)
+        throw ScoreError("StorageError", sqlite3_errmsg(db));
+}
+
+class Statement
+{
+public:
+    Statement(sqlite3* db, const char* sql) : db(db)
+    {
+        check(sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr), db);
+    }
+    ~Statement() { sqlite3_finalize(stmt); }
+    void text(int i, const std::string& s) { check(sqlite3_bind_text64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT, SQLITE_UTF8), db); }
+    void blob(int i, const std::string& s) { check(sqlite3_bind_blob64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT), db); }
+    void integer(int i, Key v) { check(sqlite3_bind_int64(stmt, i, v), db); }
+    bool step() { int r = sqlite3_step(stmt); check(r, db); return r == SQLITE_ROW; }
+    Key integer(int i) const { return sqlite3_column_int64(stmt, i); }
+    std::string text(int i) const
+    {
+        auto p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, i));
+        return p ? std::string(p, sqlite3_column_bytes(stmt, i)) : std::string();
+    }
+    std::string blob(int i) const
+    {
+        auto p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, i));
+        return p ? std::string(p, sqlite3_column_bytes(stmt, i)) : std::string();
+    }
+private:
+    sqlite3* db;
+    sqlite3_stmt* stmt = nullptr;
+};
+
+void exec(sqlite3* db, const char* sql)
+{
+    char* message = nullptr;
+    const int result = sqlite3_exec(db, sql, nullptr, nullptr, &message);
+    if (result != SQLITE_OK)
+    {
+        std::string text = message ? message : sqlite3_errmsg(db);
+        sqlite3_free(message);
+        throw ScoreError("StorageError", text);
+    }
+}
+
+class Transaction
+{
+public:
+    explicit Transaction(sqlite3* d) : db(d) { exec(db, "BEGIN IMMEDIATE"); }
+    ~Transaction() { if (!done) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
+    void commit() { exec(db, "COMMIT"); done = true; }
+private:
+    sqlite3* db;
+    bool done = false;
+};
+
+std::string keyString(Key key)
+{
+    std::ostringstream s;
+    s << std::hex << std::setfill('0') << std::setw(16) << key;
+    return s.str();
+}
+
+Key parseKey(const std::string& value)
+{
+    if (value.size() != 16 || value[0] > '7')
+        throw ScoreError("InvalidCursor", "invalid order key");
+    Key out = 0;
+    for (char c : value)
+    {
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else throw ScoreError("InvalidCursor", "invalid order key");
+        out = out * 16 + digit;
+    }
+    return out;
+}
+
+std::string uuid7()
+{
+    std::array<unsigned char, 16> b{};
+    if (BCryptGenRandom(nullptr, b.data(), static_cast<ULONG>(b.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        throw ScoreError("RandomError", "UUID generation failed");
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for (int i = 5; i >= 0; --i) b[5 - i] = static_cast<unsigned char>(static_cast<std::uint64_t>(now) >> (i * 8));
+    b[6] = (b[6] & 15) | 0x70;
+    b[8] = (b[8] & 63) | 0x80;
+    const char* hex = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < b.size(); ++i)
+    {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
+        result += hex[b[i] >> 4];
+        result += hex[b[i] & 15];
+    }
+    return result;
+}
+
+void putString(std::string& out, const std::string& value)
+{
+    const auto n = static_cast<std::uint64_t>(value.size());
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>(n >> (i * 8)));
+    out += value;
+}
+
+std::string getString(const std::string& data, std::size_t& offset)
+{
+    if (data.size() - offset < 8) throw ScoreError("StorageError", "corrupt measure");
+    std::uint64_t n = 0;
+    for (int i = 0; i < 8; ++i) n |= std::uint64_t(static_cast<unsigned char>(data[offset++])) << (i * 8);
+    if (n > data.size() - offset) throw ScoreError("StorageError", "corrupt measure");
+    std::string result = data.substr(offset, static_cast<std::size_t>(n));
+    offset += static_cast<std::size_t>(n);
+    return result;
+}
+
+std::string encode(const MeasureData& measure)
+{
+    std::string data;
+    putString(data, measure.timeSignature);
+    for (const auto& note : measure.notes)
+    {
+        putString(data, note.beatOffset);
+        putString(data, note.duration);
+        putString(data, note.kind);
+        putString(data, note.notation);
+        putString(data, note.articulation);
+    }
+    return data;
+}
+
+MeasureData decode(const std::string& data)
+{
+    std::size_t pos = 0;
+    MeasureData result;
+    result.timeSignature = getString(data, pos);
+    while (pos < data.size())
+    {
+        ScoreNote note;
+        note.beatOffset = getString(data, pos);
+        note.duration = getString(data, pos);
+        note.kind = getString(data, pos);
+        note.notation = getString(data, pos);
+        note.articulation = getString(data, pos);
+        result.notes.push_back(std::move(note));
+    }
+    return result;
+}
+}
+
+class ScoreStream::Impl
+{
+public:
+    Impl(const std::string& path, NotationCapabilities c) : capabilities(std::move(c))
+    {
+        const auto result = sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+        if (result != SQLITE_OK)
+        {
+            std::string message = db ? sqlite3_errmsg(db) : "cannot open database";
+            if (db) sqlite3_close(db);
+            db = nullptr;
+            throw ScoreError("StorageError", message);
+        }
+        try
+        {
+            sqlite3_busy_timeout(db, 5000);
+            exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
+                     "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+                     "INSERT OR IGNORE INTO metadata VALUES(1,0);"
+                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB NOT NULL);");
+        }
+        catch (...) { sqlite3_close(db); db = nullptr; throw; }
+    }
+    ~Impl() { if (db) sqlite3_close(db); }
+
+    Key revision()
+    {
+        Statement q(db, "SELECT revision FROM metadata WHERE id=1");
+        if (!q.step()) throw ScoreError("StorageError", "missing revision");
+        return q.integer(0);
+    }
+    Key key(const std::string& id)
+    {
+        Statement q(db, "SELECT order_key FROM measures WHERE id=?");
+        q.text(1, id);
+        if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
+        return q.integer(0);
+    }
+    Measure get(const std::string& id)
+    {
+        Statement q(db, "SELECT id,order_key,data FROM measures WHERE id=?");
+        q.text(1, id);
+        if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
+        return {q.text(0), keyString(q.integer(1)), decode(q.blob(2))};
+    }
+    std::vector<std::pair<std::string, Key>> neighbors(Key lo, Key hi)
+    {
+        Statement q(db, "SELECT id,order_key FROM measures WHERE order_key>? AND order_key<? ORDER BY order_key");
+        q.integer(1, lo); q.integer(2, hi);
+        std::vector<std::pair<std::string, Key>> result;
+        while (q.step()) result.emplace_back(q.text(0), q.integer(1));
+        return result;
+    }
+
+    // Expand only around an exhausted gap, redistributing that contiguous window.
+    std::vector<Key> allocate(Key before, std::size_t count)
+    {
+        if (count == 0 || count > 1000000) throw ScoreError("InvalidArgument", "invalid insert count");
+        Key left = 0;
+        {
+            Statement q(db, "SELECT COALESCE(MAX(order_key),0) FROM measures WHERE order_key<?");
+            q.integer(1, before); q.step(); left = q.integer(0);
+        }
+        Key outerLeft = left;
+        Key outerRight = before;
+        auto room = [&] {
+            const auto existing = neighbors(outerLeft, outerRight).size();
+            return (outerRight - outerLeft) / static_cast<Key>(existing + count + 1) > 0;
+        };
+        while (!room())
+        {
+            const Key oldLeft = outerLeft, oldRight = outerRight;
+            if (outerLeft > 0)
+            {
+                Statement q(db, "SELECT COALESCE(MAX(order_key),0) FROM measures WHERE order_key<?");
+                q.integer(1, outerLeft); q.step(); outerLeft = q.integer(0);
+            }
+            if (outerRight < maxKey)
+            {
+                Statement q(db, "SELECT COALESCE(MIN(order_key),?) FROM measures WHERE order_key>?");
+                q.integer(1, maxKey); q.integer(2, outerRight); q.step(); outerRight = q.integer(0);
+            }
+            if (oldLeft == outerLeft && oldRight == outerRight)
+                throw ScoreError("StorageLimitReached", "order key space exhausted");
+        }
+        auto existing = neighbors(outerLeft, outerRight);
+        const auto step = (outerRight - outerLeft) / static_cast<Key>(existing.size() + count + 1);
+        std::vector<std::pair<std::string, Key>> updated;
+        std::vector<Key> result;
+        std::size_t slot = 0;
+        bool inserted = false;
+        const auto assignInsert = [&] {
+            for (std::size_t i = 0; i < count; ++i)
+                result.push_back(outerLeft + static_cast<Key>(++slot) * step);
+        };
+        for (const auto& [id, old] : existing)
+        {
+            if (!inserted && old >= before) { assignInsert(); inserted = true; }
+            updated.emplace_back(id, outerLeft + static_cast<Key>(++slot) * step);
+        }
+        if (!inserted) assignInsert();
+        for (const auto& [id, k] : updated)
+        {
+            Statement q(db, "UPDATE measures SET order_key=-order_key WHERE id=?");
+            q.text(1, id); q.step();
+        }
+        for (const auto& [id, k] : updated)
+        {
+            Statement q(db, "UPDATE measures SET order_key=? WHERE id=?");
+            q.integer(1, k); q.text(2, id); q.step();
+        }
+        return result;
+    }
+
+    sqlite3* db = nullptr;
+    std::mutex mutex;
+    NotationCapabilities capabilities;
+};
+
+ScoreStream::ScoreStream(const std::string& path, NotationCapabilities c)
+    : impl(std::make_unique<Impl>(path, std::move(c))) {}
+ScoreStream::~ScoreStream() = default;
+
+std::int64_t ScoreStream::revision()
+{
+    std::lock_guard lock(impl->mutex);
+    return impl->revision();
+}
+
+Measure ScoreStream::getMeasure(const std::string& id)
+{
+    std::lock_guard lock(impl->mutex);
+    return impl->get(id);
+}
+
+MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit)
+{
+    if (limit == 0 || limit > 1000) throw ScoreError("InvalidArgument", "limit must be 1..1000");
+    std::lock_guard lock(impl->mutex);
+    Statement q(impl->db, "SELECT id,order_key,data FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
+    q.integer(1, after ? parseKey(*after) : 0);
+    q.integer(2, static_cast<Key>(limit + 1));
+    MeasurePage page;
+    while (q.step())
+    {
+        if (page.measures.size() == limit) { page.nextCursor = page.measures.back().orderKey; break; }
+        page.measures.push_back({q.text(0), keyString(q.integer(1)), decode(q.blob(2))});
+    }
+    return page;
+}
+
+BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
+                                         std::int64_t expectedRevision, const EditGuard& guard)
+{
+    if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db);
+    if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
+    if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    std::set<std::string> changed;
+    std::vector<std::string> inserted;
+    const auto current = [&]() -> std::optional<Key> {
+        if (!guard.playbackActive) return std::nullopt;
+        if (!guard.currentMeasureId) throw ScoreError("InvalidArgument", "active playback requires a position");
+        return impl->key(*guard.currentMeasureId);
+    };
+    const auto add = [&](Key before, const std::vector<MeasureData>& measures) {
+        const auto keys = impl->allocate(before, measures.size());
+        for (std::size_t i = 0; i < measures.size(); ++i)
+        {
+            const auto id = uuid7();
+            Statement q(impl->db, "INSERT INTO measures(id,order_key,data) VALUES(?,?,?)");
+            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i])); q.step();
+            changed.insert(id); inserted.push_back(id);
+        }
+    };
+    for (const auto& op : operations)
+    {
+        std::visit([&](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<T, AppendMeasures>) add(maxKey, value.measures);
+            else if constexpr (std::is_same_v<T, InsertMeasuresBefore>)
+            {
+                const auto before = impl->key(value.beforeMeasureId);
+                const auto position = current();
+                if (position && before <= *position)
+                    throw ScoreError("PlaybackConflict", "cannot insert at or before started measure",
+                                     {{value.beforeMeasureId, std::nullopt, "insertion before playback position"}});
+                add(before, value.measures);
+            }
+            else
+            {
+                if (value.measureCount == 0 || value.measureCount != value.replacementMeasures.size())
+                    throw ScoreError("InvalidArgument", "replacement count mismatch");
+                const auto first = impl->key(value.firstMeasureId);
+                const auto position = current();
+                Statement q(impl->db, "SELECT id,order_key FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
+                q.integer(1, first); q.integer(2, static_cast<Key>(value.measureCount));
+                std::vector<std::pair<std::string, Key>> targets;
+                while (q.step()) targets.emplace_back(q.text(0), q.integer(1));
+                if (targets.size() != value.measureCount) throw ScoreError("InvalidArgument", "replacement range exceeds score");
+                for (std::size_t i = 0; i < targets.size(); ++i)
+                {
+                    if (position && targets[i].second <= *position)
+                        throw ScoreError("PlaybackConflict", "cannot replace started measure",
+                                         {{targets[i].first, std::nullopt, "measure already started"}});
+                    Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
+                    update.blob(1, encode(value.replacementMeasures[i])); update.text(2, targets[i].first); update.step();
+                    changed.insert(targets[i].first);
+                }
+            }
+        }, op);
+    }
+    std::vector<ValidationError> errors;
+    for (const auto& id : changed)
+    {
+        auto result = validateMeasure(impl->get(id), impl->capabilities);
+        errors.insert(errors.end(), result.begin(), result.end());
+    }
+    if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));
+    exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
+    BatchResult result{expectedRevision + 1, {}};
+    for (const auto& id : inserted) result.inserted.push_back(impl->get(id));
+    transaction.commit();
+    return result;
+}
+}

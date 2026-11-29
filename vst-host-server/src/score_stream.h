@@ -1,0 +1,71 @@
+#pragma once
+
+#include "score_types.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace humming
+{
+struct AppendMeasures { std::vector<MeasureData> measures; };
+struct InsertMeasuresBefore { std::string beforeMeasureId; std::vector<MeasureData> measures; };
+struct ReplaceMeasureRange
+{
+    std::string firstMeasureId;
+    std::size_t measureCount;
+    std::vector<MeasureData> replacementMeasures;
+};
+using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange>;
+
+struct ScoreError : std::runtime_error
+{
+    ScoreError(std::string code, std::string message, std::vector<ValidationError> details = {});
+    std::string code;
+    std::vector<ValidationError> details;
+};
+
+struct BatchResult
+{
+    std::int64_t revision;
+    std::vector<Measure> inserted;
+};
+
+struct MeasurePage
+{
+    std::vector<Measure> measures;
+    std::optional<std::string> nextCursor;
+};
+
+// The playback owner supplies a coherent guard while calling a write. Keys are
+// compared inside the same transaction, rather than treating IDs as ordering.
+struct EditGuard
+{
+    std::optional<std::string> currentMeasureId;
+    bool playbackActive = false;
+};
+
+class ScoreStream
+{
+public:
+    ScoreStream(const std::string& databasePath, NotationCapabilities capabilities);
+    ~ScoreStream();
+    ScoreStream(const ScoreStream&) = delete;
+    ScoreStream& operator=(const ScoreStream&) = delete;
+
+    std::int64_t revision();
+    Measure getMeasure(const std::string& id);
+    MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);
+    BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
+                                std::int64_t expectedRevision,
+                                const EditGuard& guard = {});
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl;
+};
+}

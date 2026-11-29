@@ -1,0 +1,85 @@
+#include "score_stream.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+
+using namespace humming;
+
+void require(bool condition, const char* message)
+{
+    if (!condition) { std::cerr << message << '\n'; std::exit(1); }
+}
+
+template<typename F>
+void expect(const char* code, F action)
+{
+    try { action(); }
+    catch (const ScoreError& e)
+    {
+        require(e.code == code, "unexpected error code");
+        return;
+    }
+    require(false, "expected error");
+}
+
+int main()
+{
+    const std::string path = "score_stream_test.sqlite";
+    std::remove(path.c_str());
+    const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    const MeasureData good{"4/4", {{"0/1", "5/1", "singleNote", "C4", "normal"}}};
+    MeasureData invalid = good;
+    invalid.notes[0].beatOffset = "4/1";
+    std::string first, second, last;
+    {
+        ScoreStream stream(path, capabilities);
+        auto initial = stream.applyScoreBatch({AppendMeasures{{good, good, good}}}, 0);
+        require(initial.revision == 1 && initial.inserted.size() == 3, "append");
+        first = initial.inserted[0].id; second = initial.inserted[1].id; last = initial.inserted[2].id;
+        require(first.size() == 36 && first[14] == '7' && (first[19] == '8' || first[19] == '9' || first[19] == 'a' || first[19] == 'b'), "UUIDv7");
+        auto head = stream.applyScoreBatch({InsertMeasuresBefore{first, {good}}}, 1);
+        require(stream.listMeasures({}, 2).measures[0].id == head.inserted[0].id, "head insert");
+        auto mid = stream.applyScoreBatch({InsertMeasuresBefore{second, {good, good}}}, 2);
+        auto page = stream.listMeasures({}, 100);
+        require(page.measures[2].id == mid.inserted[0].id && page.measures[3].id == mid.inserted[1].id, "ordered middle insert");
+        const auto lastKey = stream.getMeasure(last).orderKey;
+        for (int i = 0; i < 80; ++i)
+            stream.applyScoreBatch({InsertMeasuresBefore{second, {good}}}, stream.revision());
+        require(stream.getMeasure(last).orderKey == lastKey, "rebalance must remain local");
+        require(stream.getMeasure(first).id == first && stream.getMeasure(second).id == second, "stable IDs");
+        page = stream.listMeasures({}, 1);
+        require(page.nextCursor.has_value(), "next cursor");
+        auto page2 = stream.listMeasures(page.nextCursor, 1);
+        require(page.measures[0].id != page2.measures[0].id, "cursor advances");
+        const auto rev = stream.revision();
+        expect("MeasureNotFound", [&] { stream.applyScoreBatch({InsertMeasuresBefore{"missing", {good}}}, rev); });
+        expect("RevisionConflict", [&] { stream.applyScoreBatch({AppendMeasures{{good}}}, rev - 1); });
+        expect("InvalidArgument", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 2, {good}}}, rev); });
+        expect("InvalidScore", [&] { stream.applyScoreBatch({AppendMeasures{{good}}, ReplaceMeasureRange{first, 1, {invalid}}}, rev); });
+        require(stream.revision() == rev && stream.getMeasure(first).data.notes[0].beatOffset == "0/1", "invalid batch rolls back");
+        stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {invalid}}, ReplaceMeasureRange{first, 1, {good}}}, rev);
+        require(stream.revision() == rev + 1, "validate only final state");
+        expect("PlaybackConflict", [&] { stream.applyScoreBatch({InsertMeasuresBefore{first, {good}}}, rev + 1, {first, true}); });
+        expect("PlaybackConflict", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {good}}}, rev + 1, {first, true}); });
+        require(stream.revision() == rev + 1, "playback conflicts roll back");
+    }
+    {
+        ScoreStream a(path, capabilities), b(path, capabilities);
+        require(a.getMeasure(first).id == first, "reopen persisted score");
+        const auto rev = a.revision();
+        std::atomic<int> success{0}, conflict{0};
+        auto write = [&](ScoreStream& s) {
+            try { s.applyScoreBatch({AppendMeasures{{good}}}, rev); ++success; }
+            catch (const ScoreError& e) { if (e.code == "RevisionConflict") ++conflict; else throw; }
+        };
+        std::thread t1(write, std::ref(a)), t2(write, std::ref(b));
+        t1.join(); t2.join();
+        require(success == 1 && conflict == 1, "concurrent stale write rejected");
+    }
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}

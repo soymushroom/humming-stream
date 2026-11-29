@@ -1,8 +1,9 @@
 # C++ backend bootstrap
 
-This directory contains the backend bootstrap and score data/validation foundation.
-The ScoreStream, durable storage, tempo map, API/MCP adapters, playback, and plugin
-host are not implemented yet; the bootstrap executable does not expose score commands.
+This directory contains the backend bootstrap, score validation, and an initial
+SQLite-backed score editor. Archive storage, bounded read-ahead, tempo map,
+API/MCP adapters, playback, and plugin host are not implemented yet; the
+bootstrap executable does not expose score commands.
 
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.

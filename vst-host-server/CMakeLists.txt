@@ -50,6 +50,9 @@ target_compile_definitions(humming_stream_server PRIVATE JUCE_WEB_BROWSER=0 JUCE
 add_library(humming_score_types STATIC src/score_types.cpp)
 target_include_directories(humming_score_types PUBLIC src)
 
+add_library(humming_score_stream STATIC src/score_stream.cpp)
+target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(humming_stream_smoke tests/smoke.cpp)
@@ -59,4 +62,7 @@ if(BUILD_TESTING)
   add_executable(humming_score_types_test tests/score_types.cpp)
   target_link_libraries(humming_score_types_test PRIVATE humming_score_types)
   add_test(NAME humming_score_types COMMAND humming_score_types_test)
+  add_executable(humming_score_stream_test tests/score_stream.cpp)
+  target_link_libraries(humming_score_stream_test PRIVATE humming_score_stream)
+  add_test(NAME humming_score_stream COMMAND humming_score_stream_test)
 endif()
