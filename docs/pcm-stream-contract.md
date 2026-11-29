@@ -17,13 +17,36 @@ advance this index. The receiver should use gaps to insert silence.
 
 The render-to-sender queue holds 16 blocks. When full, the oldest unsent block is
 discarded and counted; `{"type":"pcmStats"}` returns the process-lifetime
-`droppedBlocks` count. The sender is isolated from rendering. IXWebSocket pending
-output is checked against 64 KiB before each PCM send; exceeding the limit
-disconnects it with close code 1013. Concurrent control messages and
+`droppedBlocks` count. It also exposes `backpressureDisconnects`,
+`pendingHighWaterBytes`, `pendingAtLastDisconnectBytes`, `stalledSendTimeouts`,
+and `lastStalledSendMs` for transport
+diagnosis; the pending values are observed IXWebSocket buffer bytes, not
+kernel socket bytes. The sender is isolated from rendering. IXWebSocket pending
+output is checked against 64 KiB before each PCM send. IXWebSocket server sends
+can block while flushing even a single frame, so a separate watchdog also
+disconnects a subscriber if a PCM send still has pending bytes after 250 ms
+(at the next 5 ms watchdog poll, subject to OS scheduling).
+With no concurrent control output, the blocking sender can have at most one
+4108-byte framed PCM message pending; the 64 KiB guard is normally not reached.
+This provisional latency bound is about 23 block periods at 48 kHz/512; it
+favours reconnecting over delivering stale audio and can disconnect slow peers.
+Either limit initiates closure with code 1013; a peer that stops reading may
+observe an abnormal TCP/WebSocket close instead because the close frame itself
+can be stuck behind queued bytes. Concurrent control messages and
 kernel/network buffering are outside this PCM-specific limit. With no
 subscriber, new render blocks are not intentionally queued.
 A subscription generation filters blocks racing with disconnect or reconnect,
 so no in-flight block from an old subscriber is delivered to the next.
+
+`humming_pcm_backpressure` tests a real loopback socket with a small receive
+buffer and suspended reads. It checks the pending-byte and send-age bounds,
+render progress, transport closure, and a fresh subscription's position. Run:
+
+```
+ctest --test-dir build -C Debug -R "^humming_pcm_backpressure$" --output-on-failure
+```
+
+Use `-C Release` for the Release build. The test has a 90-second deadline.
 
 #7 and #8 are unmerged dependencies. Real Kontakt and real device validation
 remain outstanding. #8 state saving suspends `processBlock`; this interruption

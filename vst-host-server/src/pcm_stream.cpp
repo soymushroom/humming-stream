@@ -63,6 +63,13 @@ bool PcmQueue::pop(Block& block) noexcept
         if (!candidate->state.compare_exchange_strong(expected, reading)) continue;
         if (candidate->position.load() != oldest)
         { candidate->state.store(ready); continue; }
+        // The producer may publish an older slot after the initial scan passed
+        // it, then publish this candidate before the scan reached it.
+        bool earlierReady = false;
+        for (auto& slot : slots_)
+            if (&slot != candidate && slot.state.load() == ready && slot.position.load() < oldest)
+            { earlierReady = true; break; }
+        if (earlierReady) { candidate->state.store(ready); continue; }
         block = candidate->block;
         candidate->state.store(free);
         return true;
