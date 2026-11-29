@@ -97,6 +97,7 @@ public:
             for (const auto& file : files) { std::error_code ec; std::filesystem::remove(file, ec); }
     }
     std::vector<std::filesystem::path> files;
+    std::optional<std::uint64_t> archiveBytes;
     bool committed = false;
 };
 
@@ -313,7 +314,8 @@ public:
     }
     std::string writeArchive(const std::string& data, PendingFiles& pending)
     {
-        const auto used = archiveBytes();
+        if (!pending.archiveBytes) pending.archiveBytes = archiveBytes();
+        const auto used = *pending.archiveBytes;
         if (used > options.maxArchiveBytes || data.size() > options.maxArchiveBytes - used)
             throw ScoreError("StorageLimitReached", "archive capacity reached");
         std::error_code ec;
@@ -343,6 +345,7 @@ public:
         if (ok && !FlushFileBuffers(file)) { full = GetLastError() == ERROR_DISK_FULL; ok = false; }
         if (!CloseHandle(file)) ok = false;
         if (!ok) throw ScoreError(full ? "StorageLimitReached" : "StorageError", "cannot persist archive segment");
+        *pending.archiveBytes += data.size();
         return name;
     }
     Measure get(const std::string& id, std::uint64_t maxBytes = UINT64_MAX)
@@ -579,10 +582,10 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         {
             auto measure = impl->get(q.text(0), impl->options.maxReadAheadBytes - result->bytes);
             std::uint64_t bytes = measure.id.capacity() + measure.orderKey.capacity() +
-                                  measure.data.timeSignature.capacity() + measure.data.notes.capacity() * sizeof(ScoreNote);
+                                  measure.data.timeSignature.capacity() + 3 + measure.data.notes.capacity() * sizeof(ScoreNote);
             for (const auto& note : measure.data.notes)
                 bytes += note.beatOffset.capacity() + note.duration.capacity() + note.kind.capacity() +
-                         note.notation.capacity() + note.articulation.capacity();
+                         note.notation.capacity() + note.articulation.capacity() + 5;
             if (bytes > impl->options.maxReadAheadBytes || result->bytes > impl->options.maxReadAheadBytes - bytes)
                 throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
             result->bytes += bytes;
@@ -611,7 +614,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         return impl->key(*guard.currentMeasureId);
     };
     const auto add = [&](Key before, const std::vector<MeasureData>& measures) {
-        if (impl->archiveBytes() >= impl->options.maxArchiveBytes)
+        if (!pending.archiveBytes) pending.archiveBytes = impl->archiveBytes();
+        if (*pending.archiveBytes >= impl->options.maxArchiveBytes)
             throw ScoreError("StorageLimitReached", "archive capacity reached");
         const auto keys = impl->allocate(before, measures.size());
         for (std::size_t i = 0; i < measures.size(); ++i)

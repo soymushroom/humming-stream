@@ -40,6 +40,7 @@ int main()
     MeasureData changed = good;
     changed.notes[0].duration = "2/1";
     std::string first, second;
+    std::uint64_t archivedBytes = 0;
     {
         ScoreStream stream(db, capabilities, options);
         const auto batch = stream.applyScoreBatch({AppendMeasures{{good, good}}}, 0);
@@ -60,6 +61,7 @@ int main()
         require(std::string((std::istreambuf_iterator<char>(after)), {}) == oldContents, "old segment immutable");
         after.close();
         const auto bytes = stream.storageMetrics().archiveBytes;
+        archivedBytes = bytes;
         expect("StorageLimitReached", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {good}}}, 2); });
         require(stream.revision() == 2 && stream.storageMetrics().archiveBytes == bytes &&
                 stream.getMeasure(first).data.notes[0].duration == "2/1", "archive limit rolls back");
@@ -75,9 +77,23 @@ int main()
     {
         options.maxReadAheadBytes = 16;
         options.maxHotBytes = 1;
+        options.maxArchiveBytes = archivedBytes;
         ScoreStream reopened(db, capabilities, options);
         require(reopened.getMeasure(first).data.notes[0].duration == "2/1", "archive survives reopen and lower hot limit");
         expect("ReadAheadLimitReached", [&] { reopened.readAhead(first, 1); });
+        expect("StorageLimitReached", [&] { reopened.applyScoreBatch({AppendMeasures{{good}}}, 3); });
+    }
+    {
+        StorageOptions batchOptions;
+        batchOptions.archiveDirectory = (dir / "batch-archive").string();
+        batchOptions.maxArchiveBytes = 100;
+        ScoreStream batchStream((dir / "batch.sqlite").string(), capabilities, batchOptions);
+        const auto batch = batchStream.applyScoreBatch({AppendMeasures{{good, good, good}}}, 0);
+        const auto before = batchStream.storageMetrics().hotBytes;
+        expect("StorageLimitReached", [&] { batchStream.archiveBefore(batch.inserted[2].id); });
+        require(batchStream.storageMetrics().hotBytes == before && batchStream.storageMetrics().archiveBytes == 0 &&
+                batchStream.getMeasure(batch.inserted[0].id).data.notes[0].duration == "1/1",
+                "multi-segment archive failure rolls back manifest and files");
     }
     fs::remove_all(dir);
     {
