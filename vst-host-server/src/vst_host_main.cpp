@@ -1,6 +1,7 @@
 #include "plugin_state_coordinator.h"
 #include "server_composition.h"
 #include "local_api.h"
+#include "pcm_stream.h"
 #include "mcp_adapter.h"
 #include <ixwebsocket/IXNetSystem.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -12,6 +13,7 @@
 
 namespace
 {
+static_assert(humming::PcmQueue::frames == humming::PluginRender::blockSize);
 class HostApplication;
 class EditorWindow final : public juce::DocumentWindow
 {
@@ -93,13 +95,14 @@ public:
                     if (serve_ && !ix::initNetSystem()) { fail("network initialization failed"); return; }
                     netReady_ = serve_;
                     if (serve_) server_ = std::make_unique<humming::ServerComposition>("score_stream.db");
-                    render_ = std::make_unique<humming::PluginRender>(*plugin_, server_ ? server_->playback() : nullptr);
+                    if (serve_) pcm_ = std::make_unique<humming::PcmQueue>();
+                    render_ = std::make_unique<humming::PluginRender>(*plugin_, server_ ? server_->playback() : nullptr, pcm_.get());
                     render_->start();
                     state_ = std::make_unique<humming::PluginStateCoordinator>(*plugin_, *render_, stateFile_);
                     if (serve_)
                     {
                         server_->commands().setPluginStateService(state_.get());
-                        api_ = std::make_unique<humming::LocalApi>(server_->commands(), port_);
+                        api_ = std::make_unique<humming::LocalApi>(server_->commands(), port_, pcm_.get());
                         if (!api_->start()) { fail("cannot bind loopback API port"); return; }
                         if (mcp_) startMcp();
                     }
@@ -200,6 +203,7 @@ private:
     std::unique_ptr<humming::PluginStateCoordinator> state_;
     std::unique_ptr<humming::ServerComposition> server_;
     std::unique_ptr<humming::LocalApi> api_;
+    std::unique_ptr<humming::PcmQueue> pcm_;
 };
 }
 
