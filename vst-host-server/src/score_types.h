@@ -54,4 +54,7 @@ struct ValidationError
 
 std::vector<ValidationError> validateMeasure(
     const Measure& measure, const NotationCapabilities& capabilities);
+bool validPositionOffset(const std::string& offset, const std::string& timeSignature);
+// Both inputs must be valid nonnegative fractions.
+int compareOffsets(const std::string& a, const std::string& b);
 }

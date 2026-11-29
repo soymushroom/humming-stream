@@ -1,7 +1,7 @@
 # C++ backend bootstrap
 
 This directory contains the backend bootstrap, score validation, and an initial
-SQLite-backed score editor. Archive storage, bounded read-ahead, tempo map,
+SQLite-backed score editor and tempo map. Archive storage, bounded read-ahead,
 API/MCP adapters, playback, and plugin host are not implemented yet; the
 bootstrap executable does not expose score commands.
 

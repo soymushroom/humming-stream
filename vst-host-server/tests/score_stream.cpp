@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 using namespace humming;
@@ -65,6 +66,22 @@ int main()
         expect("PlaybackConflict", [&] { stream.applyScoreBatch({InsertMeasuresBefore{first, {good}}}, rev + 1, {first, true}); });
         expect("PlaybackConflict", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {good}}}, rev + 1, {first, true}); });
         require(stream.revision() == rev + 1, "playback conflicts roll back");
+        auto tempoRevision = stream.updateTempoMap(96.5,
+            {{{first, "2/1"}, 120}, {{first, "1/2"}, 80}}, {}, rev + 1);
+        auto tempo = stream.getTempoMap();
+        require(tempo.revision == tempoRevision && tempo.defaultBpm == 96.5 &&
+                tempo.points.size() == 2 && tempo.points[0].bpm == 80, "ordered persisted tempo");
+        tempoRevision = stream.updateTempoMap(96.5, {{{first, "2/4"}, 90}},
+                                             {{first, "4/2"}}, tempoRevision);
+        tempo = stream.getTempoMap();
+        require(tempo.points.size() == 1 && tempo.points[0].bpm == 90, "equivalent rational tempo positions");
+        expect("RevisionConflict", [&] { stream.updateTempoMap(100, {}, {}, tempoRevision - 1); });
+        expect("InvalidTempo", [&] { stream.updateTempoMap(0, {}, {}, tempoRevision); });
+        expect("InvalidTempo", [&] { stream.updateTempoMap(100, {{{first, "0/1"}, std::numeric_limits<double>::infinity()}}, {}, tempoRevision); });
+        expect("InvalidPosition", [&] { stream.updateTempoMap(100, {{{first, "4/1"}, 100}}, {}, tempoRevision); });
+        MeasureData shorter{"1/16", {}};
+        expect("InvalidScore", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {shorter}}}, tempoRevision); });
+        require(stream.revision() == tempoRevision && stream.getTempoMap().defaultBpm == 96.5, "invalid tempo and score roll back");
     }
     {
         ScoreStream a(path, capabilities), b(path, capabilities);

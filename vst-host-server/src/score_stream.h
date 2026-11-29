@@ -41,6 +41,18 @@ struct MeasurePage
     std::optional<std::string> nextCursor;
 };
 
+struct TempoPoint
+{
+    ScorePosition position;
+    double bpm;
+};
+struct TempoMap
+{
+    double defaultBpm;
+    std::vector<TempoPoint> points;
+    std::int64_t revision;
+};
+
 // The playback owner supplies a coherent guard while calling a write. Keys are
 // compared inside the same transaction, rather than treating IDs as ordering.
 struct EditGuard
@@ -60,6 +72,10 @@ public:
     std::int64_t revision();
     Measure getMeasure(const std::string& id);
     MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);
+    TempoMap getTempoMap();
+    std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
+                                const std::vector<ScorePosition>& deletePoints,
+                                std::int64_t expectedRevision);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                 std::int64_t expectedRevision,
                                 const EditGuard& guard = {});

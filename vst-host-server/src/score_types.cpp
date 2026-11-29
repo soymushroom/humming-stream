@@ -1,6 +1,7 @@
 #include "score_types.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <string_view>
 
 namespace humming
@@ -111,6 +112,25 @@ bool validPitch(const std::string& input)
 }
 }
 
+bool validPositionOffset(const std::string& value, const std::string& timeSignature)
+{
+    Fraction offset, signature;
+    return fraction(value, offset) && !offset.negative &&
+           fraction(timeSignature, signature) && !signature.negative && signature.numerator != "0" &&
+           lessUnsigned(multiply(offset.numerator, signature.denominator),
+                        multiply(multiply(signature.numerator, "4"), offset.denominator));
+}
+
+int compareOffsets(const std::string& a, const std::string& b)
+{
+    Fraction left, right;
+    if (!fraction(a, left) || left.negative || !fraction(b, right) || right.negative)
+        throw std::invalid_argument("invalid beat offset");
+    const auto x = multiply(left.numerator, right.denominator);
+    const auto y = multiply(right.numerator, left.denominator);
+    return x == y ? 0 : (lessUnsigned(x, y) ? -1 : 1);
+}
+
 std::vector<ValidationError> validateMeasure(
     const Measure& measure, const NotationCapabilities& capabilities)
 {
@@ -130,8 +150,7 @@ std::vector<ValidationError> validateMeasure(
         Fraction offset;
         if (!fraction(note.beatOffset, offset) || offset.negative)
             fail("invalid beat offset");
-        else if (!lessUnsigned(multiply(offset.numerator, signature.denominator),
-                               multiply(multiply(signature.numerator, "4"), offset.denominator)))
+        else if (!validPositionOffset(note.beatOffset, measure.data.timeSignature))
             fail("beat offset outside measure");
 
         Fraction duration;

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <limits>
 #include <mutex>
@@ -41,8 +42,10 @@ public:
     void text(int i, const std::string& s) { check(sqlite3_bind_text64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT, SQLITE_UTF8), db); }
     void blob(int i, const std::string& s) { check(sqlite3_bind_blob64(stmt, i, s.data(), s.size(), SQLITE_TRANSIENT), db); }
     void integer(int i, Key v) { check(sqlite3_bind_int64(stmt, i, v), db); }
+    void real(int i, double v) { check(sqlite3_bind_double(stmt, i, v), db); }
     bool step() { int r = sqlite3_step(stmt); check(r, db); return r == SQLITE_ROW; }
     Key integer(int i) const { return sqlite3_column_int64(stmt, i); }
+    double real(int i) const { return sqlite3_column_double(stmt, i); }
     std::string text(int i) const
     {
         auto p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, i));
@@ -196,7 +199,10 @@ public:
             exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
                      "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
                      "INSERT OR IGNORE INTO metadata VALUES(1,0);"
-                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB NOT NULL);");
+                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB NOT NULL);"
+                     "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
+                     "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
+                     "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
         }
         catch (...) { sqlite3_close(db); db = nullptr; throw; }
     }
@@ -328,6 +334,70 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
     return page;
 }
 
+TempoMap ScoreStream::getTempoMap()
+{
+    std::lock_guard lock(impl->mutex);
+    exec(impl->db, "BEGIN");
+    try
+    {
+        Statement q(impl->db, "SELECT bpm FROM tempo_default WHERE id=1");
+        if (!q.step()) throw ScoreError("StorageError", "missing tempo default");
+        TempoMap result{q.real(0), {}, impl->revision()};
+        Statement points(impl->db, "SELECT p.measure_id,p.offset,p.bpm,m.order_key FROM tempo_points p JOIN measures m ON m.id=p.measure_id ORDER BY m.order_key");
+        std::vector<std::pair<Key, TempoPoint>> ordered;
+        while (points.step())
+            ordered.push_back({points.integer(3), {{points.text(0), points.text(1)}, points.real(2)}});
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+            return a.first == b.first ? compareOffsets(a.second.position.beatOffset, b.second.position.beatOffset) < 0 : a.first < b.first;
+        });
+        for (auto& item : ordered) result.points.push_back(std::move(item.second));
+        exec(impl->db, "COMMIT");
+        return result;
+    }
+    catch (...) { sqlite3_exec(impl->db, "ROLLBACK", nullptr, nullptr, nullptr); throw; }
+}
+
+std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
+                                         const std::vector<ScorePosition>& deletePoints, std::int64_t expectedRevision)
+{
+    if (!std::isfinite(defaultBpm) || defaultBpm <= 0) throw ScoreError("InvalidTempo", "default BPM must be positive and finite");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db);
+    if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
+    if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
+    const auto validate = [&](const ScorePosition& position) {
+        auto measure = impl->get(position.measureId);
+        if (!validPositionOffset(position.beatOffset, measure.data.timeSignature))
+            throw ScoreError("InvalidPosition", "invalid tempo point position");
+    };
+    const auto erase = [&](const ScorePosition& position) {
+        validate(position);
+        Statement q(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
+        q.text(1, position.measureId);
+        std::vector<std::string> matches;
+        while (q.step())
+            if (compareOffsets(q.text(0), position.beatOffset) == 0) matches.push_back(q.text(0));
+        for (const auto& offset : matches)
+        {
+            Statement d(impl->db, "DELETE FROM tempo_points WHERE measure_id=? AND offset=?");
+            d.text(1, position.measureId); d.text(2, offset); d.step();
+        }
+    };
+    for (const auto& position : deletePoints) erase(position);
+    for (const auto& point : upsertPoints)
+    {
+        if (!std::isfinite(point.bpm) || point.bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
+        erase(point.position);
+        Statement q(impl->db, "INSERT INTO tempo_points VALUES(?,?,?)");
+        q.text(1, point.position.measureId); q.text(2, point.position.beatOffset); q.real(3, point.bpm); q.step();
+    }
+    Statement update(impl->db, "UPDATE tempo_default SET bpm=? WHERE id=1");
+    update.real(1, defaultBpm); update.step();
+    exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
+    transaction.commit();
+    return expectedRevision + 1;
+}
+
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard)
 {
@@ -393,8 +463,14 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::vector<ValidationError> errors;
     for (const auto& id : changed)
     {
-        auto result = validateMeasure(impl->get(id), impl->capabilities);
+        const auto measure = impl->get(id);
+        auto result = validateMeasure(measure, impl->capabilities);
         errors.insert(errors.end(), result.begin(), result.end());
+        Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
+        points.text(1, id);
+        while (points.step())
+            if (!validPositionOffset(points.text(0), measure.data.timeSignature))
+                errors.push_back({id, std::nullopt, "tempo point outside measure"});
     }
     if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
