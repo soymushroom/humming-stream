@@ -124,6 +124,10 @@ if(BUILD_TESTING)
   target_link_libraries(humming_pcm_websocket_test PRIVATE humming_score_commands)
   add_test(NAME humming_pcm_websocket COMMAND humming_pcm_websocket_test)
   set_tests_properties(humming_pcm_websocket PROPERTIES TIMEOUT 60)
+  add_executable(humming_pcm_backpressure_test tests/pcm_backpressure.cpp)
+  target_link_libraries(humming_pcm_backpressure_test PRIVATE humming_score_commands ws2_32)
+  add_test(NAME humming_pcm_backpressure COMMAND humming_pcm_backpressure_test)
+  set_tests_properties(humming_pcm_backpressure PROPERTIES TIMEOUT 90)
   juce_add_plugin(humming_synthetic_vst
     COMPANY_NAME HummingSynthetic
     PLUGIN_MANUFACTURER_CODE Hsyn

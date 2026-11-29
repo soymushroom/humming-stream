@@ -76,6 +76,8 @@ int main()
             if (!done) { std::this_thread::yield(); continue; }
             if (!concurrent.pop(block)) break;
         }
+        if (seen && block.position <= last)
+            std::cerr << "previous=" << last << " next=" << block.position << '\n';
         require(!seen || block.position > last, "concurrent blocks out of order");
         require(block.samples[0] == static_cast<float>(block.position / 512) &&
                 block.samples[1] == -block.samples[0], "concurrent PCM corruption");
