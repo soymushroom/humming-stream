@@ -1,9 +1,18 @@
 # C++ backend bootstrap
 
 This directory contains the backend bootstrap, score validation, and an initial
-SQLite-backed score editor and tempo map. Archive storage, bounded read-ahead,
+SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
 API/MCP adapters, playback, and plugin host are not implemented yet; the
 bootstrap executable does not expose score commands.
+
+The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
+and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
+values, not production load-tested sizing. `StorageOptions` can override them;
+`storageMetrics()` reports payload use and limits. Archive accounting includes
+old and orphaned segment files, which are never silently deleted. Archived edits
+write and flush a new segment before committing the SQLite manifest. The caller
+is responsible for scheduling archival and replacing old snapshots off the
+playback thread; no database or filesystem access is needed to read a snapshot.
 
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.

@@ -53,6 +53,28 @@ struct TempoMap
     std::int64_t revision;
 };
 
+struct StorageOptions
+{
+    std::string archiveDirectory;
+    std::uint64_t maxHotBytes = 64ULL * 1024 * 1024;
+    std::uint64_t maxArchiveBytes = 1024ULL * 1024 * 1024;
+    std::uint64_t maxReadAheadBytes = 8ULL * 1024 * 1024;
+    std::size_t maxReadAheadMeasures = 128;
+};
+struct StorageMetrics
+{
+    std::uint64_t hotBytes;
+    std::uint64_t archiveBytes;
+    std::uint64_t maxHotBytes;
+    std::uint64_t maxArchiveBytes;
+};
+struct ReadAhead
+{
+    std::int64_t revision;
+    std::vector<Measure> measures;
+    std::uint64_t bytes;
+};
+
 // The playback owner supplies a coherent guard while calling a write. Keys are
 // compared inside the same transaction, rather than treating IDs as ordering.
 struct EditGuard
@@ -64,7 +86,8 @@ struct EditGuard
 class ScoreStream
 {
 public:
-    ScoreStream(const std::string& databasePath, NotationCapabilities capabilities);
+    ScoreStream(const std::string& databasePath, NotationCapabilities capabilities,
+                StorageOptions options = {});
     ~ScoreStream();
     ScoreStream(const ScoreStream&) = delete;
     ScoreStream& operator=(const ScoreStream&) = delete;
@@ -76,6 +99,9 @@ public:
     std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
                                 const std::vector<ScorePosition>& deletePoints,
                                 std::int64_t expectedRevision);
+    void archiveBefore(const std::string& beforeMeasureId);
+    StorageMetrics storageMetrics();
+    std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                 std::int64_t expectedRevision,
                                 const EditGuard& guard = {});
