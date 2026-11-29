@@ -19,6 +19,7 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
     {
         if (throwNext.exchange(false)) throw std::runtime_error("synthetic process failure");
+        if (stateRunning) stateOverlap = true;
         onRenderThread = std::this_thread::get_id() != owner;
         if (buffer.getNumSamples() != 512) validSetup = false;
         active = true;
@@ -38,8 +39,13 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock& state) override
     {
+        stateRunning = true;
+        stateEntered = true;
         raced = active.load();
+        if (raced) stateOverlap = true;
+        while (holdState) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!emptyState) state.append(&value, sizeof(value));
+        stateRunning = false;
     }
     void setStateInformation(const void* data, int size) override
     {
@@ -49,6 +55,7 @@ public:
     std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> hold{false}, active{false}, onRenderThread{false}, validSetup{false}, raced{false};
     std::atomic<bool> throwNext{false};
+    std::atomic<bool> holdState{false}, stateRunning{false}, stateEntered{false}, stateOverlap{false};
     int value = 17;
     bool emptyState = false, restoredEmpty = false;
 };
@@ -62,12 +69,81 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
     humming::PluginRender render(plugin);
+    if (argc == 2 && std::string(argv[1]) == "--require-continuous")
+    {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-gap-state-test.bin");
+        if (file.exists()) return 2;
+        render.start();
+        if (!waitFor([&] { return render.blocks() >= 3; })) return 2;
+        const auto baselineStart = render.blocks();
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        const auto baselineBlocks = render.blocks() - baselineStart;
+        plugin.hold = true;
+        if (!waitFor([&] { return plugin.active.load(); })) { plugin.hold = false; return 2; }
+        humming::PluginStateCoordinator state(plugin, render, file);
+        std::atomic<bool> done{false};
+        std::string error;
+        std::thread save([&] {
+            try { state.save(); }
+            catch (const std::exception& e) { error = e.what(); }
+            done = true;
+        });
+        const bool requested = waitFor([&] { return state.busy(); });
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+        plugin.hold = false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        const bool suspended = render.suspended();
+        const auto before = render.blocks();
+        const auto start = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const auto processed = render.blocks() - before;
+        const bool completed = waitFor([&] { return done.load(); });
+        save.join();
+        plugin.stateEntered = false;
+        plugin.holdState = true;
+        done = false;
+        std::atomic<std::uint64_t> captureBlocks{0};
+        std::atomic<bool> captureObserved{false};
+        std::thread monitor([&] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!plugin.stateEntered && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (plugin.stateEntered)
+            {
+                captureObserved = true;
+                const auto beforeCapture = render.blocks();
+                std::this_thread::sleep_for(std::chrono::milliseconds(160));
+                captureBlocks = render.blocks() - beforeCapture;
+            }
+            plugin.holdState = false;
+        });
+        std::thread slowSave([&] {
+            try { state.save(); }
+            catch (const std::exception& e) { error = e.what(); }
+            done = true;
+        });
+        const bool slowCompleted = waitFor([&] { return done.load(); });
+        monitor.join();
+        slowSave.join();
+        state.shutdown();
+        render.stop();
+        const bool cleaned = file.deleteFile();
+        plugin.releaseResources();
+        std::cerr << "baseline 160 ms; processBlock calls " << baselineBlocks
+                  << "; message delay " << elapsed << " ms; processBlock calls " << processed
+                  << "; state capture 160 ms; processBlock calls " << captureBlocks.load()
+                  << "; suspended " << suspended << "; state/render overlap " << plugin.stateOverlap.load() << '\n';
+        return baselineBlocks >= 15 && requested && completed && slowCompleted && captureObserved &&
+               error.empty() && cleaned && !plugin.stateOverlap && processed >= 15 && captureBlocks >= 15 ? 0 : 1;
+    }
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-plugin-state-test.bin");
     if (file.exists() || !humming::restorePluginState(plugin, file)) return 1;
     render.start();

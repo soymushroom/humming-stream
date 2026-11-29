@@ -225,8 +225,7 @@ plugin editor for manual patch selection; closing that window saves
 `hummingbird_state.bin` in the working directory. Without `--gui`, startup is
 headless and restores that file if present. No audio or MIDI device is opened.
 The host processes 48 kHz / 512-sample blocks on a separate thread and
-discards the output. State capture suspends processing at a block boundary,
-without waiting on the message thread for the current render block.
+discards the output. State capture suspends processing at a block boundary.
 
 For example, after building, explicitly supply the target path (do not run this
 until the operator is ready to load the real plugin):
@@ -249,8 +248,7 @@ outcome: a plugin may still complete an in-flight save, so inspect state before
 retrying. GUI-close saves use the same coordinator.
 
 `PluginRender` accepts the composition's optional injected `PlaybackRuntime`:
-it sends profile initialization and sample-offset MIDI to the plugin, without
-database, network or message-loop waits on the render thread. A refused or
+it sends profile initialization and sample-offset MIDI to the plugin. A refused or
 partially consumed block still processes 512 plugin samples, while the
 unconsumed score does not advance. This can cause an audible gap or timing
 discontinuity; gap-free playback is not yet implemented. PCM is discarded,
@@ -265,6 +263,50 @@ headless startup, and shutdown. None is a Kontakt integration result. No Kontakt
 Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
 quality has been verified. A plugin may itself block inside `processBlock` or
 state capture; this host cannot guarantee third-party internals are nonblocking.
+
+### Known state-save render interruption
+
+**The continuous-render requirement is not met.** Once suspension is
+acknowledged, the timer thread continues waking but neither `processBlock` nor
+the playback runtime is called until the message thread completes both plugin
+state capture and file replacement. A delayed message loop after acknowledgement
+therefore stops rendering even before state capture starts; a slow capture or
+disk write also extends the gap. This is not a continuous silent stream.
+
+The synthetic `AudioProcessor` diagnostic below intentionally returns **1**
+when the continuous-render requirement fails; it is not an acceptance test:
+
+```powershell
+Set-Location build
+.\Debug\humming_plugin_host_test.exe --require-continuous
+```
+
+In three Debug runs, a 160 ms delayed message loop produced **0** process calls;
+a separate 160 ms state capture also produced **0** calls, with no overlapping
+state/process calls. The same test measures a 160 ms no-save baseline and
+requires at least 15 calls in each interval; this count is necessary but is
+not sufficient to prove per-block deadlines. No real plugin is loaded.
+
+[JUCE's pinned VST3 wrapper](https://github.com/juce-framework/JUCE/blob/3af3ce009f6a02f6fa651008fffb5b41743a9fab/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp#L3290)
+requires state calls on the message thread and does not take its process mutex
+in `getStateInformation`. The [VST3 threading model](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/API%2BDocumentation/Index.html#vst-3-threading-model)
+places state calls on the UI thread and processing on the audio thread; Steinberg
+also [describes state changes while processing continues](https://forums.steinberg.net/t/clarification-about-icomponent-setstate-and-icomponent-getstate/201878).
+Thus concurrent calls are not categorically prohibited by VST3, but JUCE does
+not provide a generic lock-free state snapshot or a deadline guarantee for
+arbitrary plugins. Removing the host fence would rely on plugin-specific
+thread safety and could block inside the plugin; Kontakt has not been tested.
+`suspendProcessing` or a callback mutex would instead produce silence or
+block, not satisfy continuous processing.
+
+Possible partial designs include a nonblocking, revocable capture gate acquired
+only when the message thread is ready and writing the captured bytes off the
+render fence; this can reduce pre-capture and disk-related gaps, but cannot
+bound a slow `getStateInformation`. Alternatively, a vendor-verified
+thread-safe, realtime-safe state snapshot could permit concurrent processing;
+that guarantee is not established for Kontakt. Explicit maintenance-time
+saves or a replicated-instance/crossfade design would require a specification
+decision and separate validation; neither is implemented.
 
 ## Locked dependencies
 
