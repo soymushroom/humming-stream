@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.24)
+project(humming_stream_backend VERSION 0.1.0 LANGUAGES CXX)
+
+include(FetchContent)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(BUILD_TESTING ON)
+
+set(JUCE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(JUCE_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+set(JUCE_BUILD_NETWORKING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  juce
+  GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+  GIT_TAG 3af3ce009f6a02f6fa651008fffb5b41743a9fab
+)
+FetchContent_MakeAvailable(juce)
+
+set(USE_TLS OFF CACHE BOOL "" FORCE)
+set(USE_OPEN_SSL OFF CACHE BOOL "" FORCE)
+set(USE_MBED_TLS OFF CACHE BOOL "" FORCE)
+set(USE_ZLIB OFF CACHE BOOL "" FORCE)
+set(IXWEBSOCKET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(IXWEBSOCKET_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  ixwebsocket
+  GIT_REPOSITORY https://github.com/machinezone/IXWebSocket.git
+  GIT_TAG c5a02f1066fb0fde48f80f51178429a27f689a39
+)
+FetchContent_MakeAvailable(ixwebsocket)
+
+FetchContent_Declare(
+  sqlite
+  URL https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
+  URL_HASH SHA256=77823CB110929C2BCB0F5D48E4833B5C59A8A6E40CDEA3936B99E199DBBE5784
+)
+FetchContent_GetProperties(sqlite)
+if(NOT sqlite_POPULATED)
+  FetchContent_Populate(sqlite)
+endif()
+add_library(sqlite3 STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
+target_include_directories(sqlite3 PUBLIC "${sqlite_SOURCE_DIR}")
+target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1)
+
+add_executable(humming_stream_server src/main.cpp)
+target_link_libraries(humming_stream_server PRIVATE juce::juce_core sqlite3 ixwebsocket)
+target_compile_definitions(humming_stream_server PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(humming_stream_smoke tests/smoke.cpp)
+  target_link_libraries(humming_stream_smoke PRIVATE juce::juce_core sqlite3 ixwebsocket)
+  target_compile_definitions(humming_stream_smoke PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  add_test(NAME humming_stream_smoke COMMAND humming_stream_smoke)
+endif()
+
+
+
+
+
