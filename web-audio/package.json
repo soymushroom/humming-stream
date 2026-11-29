@@ -1,0 +1,8 @@
+{
+  "name": "humming-stream-web-audio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

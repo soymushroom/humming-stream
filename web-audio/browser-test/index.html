@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="module">
+import { decodePcm } from "../src/pcm-client.js";
+
+async function run() {
+  const context = new OfflineAudioContext(2, 2048, 48000);
+  await context.audioWorklet.addModule("../src/pcm-worklet.js");
+  const node = new AudioWorkletNode(context, "humming-pcm", {
+    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+    processorOptions: { capacityFrames: 2048 }
+  });
+  node.connect(context.destination);
+  const frames = await new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://${location.host}/pcm`);
+    const received = [];
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => socket.send('{"type":"subscribePcm"}');
+    socket.onerror = () => reject(new Error("WebSocket failed"));
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        if (!JSON.parse(data).ok) reject(new Error("Subscription refused"));
+        return;
+      }
+      received.push(decodePcm(data));
+      if (received.length === 2) { socket.close(); resolve(received); }
+    };
+  });
+  const accepted = new Promise((resolve, reject) => {
+    let count = 0;
+    node.port.onmessage = ({ data }) => {
+      if (data.type === "error") reject(new Error(data.message));
+      else if (++count === frames.length) resolve();
+    };
+  });
+  for (const { start, samples } of frames) node.port.postMessage({ start, samples: samples.buffer }, [samples.buffer]);
+  await accepted;
+  const output = await context.startRendering();
+  const left = output.getChannelData(0), right = output.getChannelData(1);
+  for (let i = 0; i < 2048; i++) {
+    const expected = i < 512 ? 0.25 : i < 1024 ? 0 : i < 1536 ? -0.5 : 0;
+    if (left[i] !== expected || right[i] !== -expected) throw new Error(`Unexpected frame ${i}: ${left[i]}, ${right[i]}`);
+  }
+}
+try {
+  await run();
+  await fetch("/result", { method: "POST", body: "ok" });
+} catch (error) {
+  await fetch("/result", { method: "POST", body: error.stack || String(error) });
+}
+</script>
