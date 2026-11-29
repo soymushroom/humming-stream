@@ -16,8 +16,12 @@ void require(bool condition, const char* message)
 
 int main()
 {
+    const auto documented = documentedHummingbirdCapabilities();
+    require(documented.singleNotes.contains("E3") && documented.singleNotes.contains("C7") &&
+            !documented.singleNotes.contains("D#3") && !documented.singleNotes.contains("C#7") &&
+            documented.chords.empty(), "documented Normal Key range without guessed chords");
     const NotationCapabilities capabilities{
-        {{"C", {"strumDown"}}}, {"C4", "not-a-note", "C9", "Cb-2"}, {"normal"}
+        {{"C", {"strumDown", "invented"}}}, {"C4", "not-a-note", "C9", "Cb-2"}, {"normal"}
     };
     Measure measure{"id", "order", {"4/4", {{"3/1", "5/1", "singleNote", "C4", "normal"}}}};
     require(validateMeasure(measure, capabilities).empty(), "cross-bar duration must be valid");
@@ -56,6 +60,9 @@ int main()
     require(!validateMeasure(measure, capabilities).empty(), "unknown chord must fail");
     measure.data.notes[0].notation = "C";
     require(validateMeasure(measure, capabilities).empty(), "explicit capability must pass");
+    measure.data.notes[0].articulation = "invented";
+    require(!validateMeasure(measure, capabilities).empty(), "unknown articulation cannot be authorized");
+    measure.data.notes[0].articulation = "strumDown";
     measure.data.timeSignature = "0/4";
     errors = validateMeasure(measure, capabilities);
     require(errors.size() == 1 && !errors[0].noteIndex, "invalid signature has measure location");

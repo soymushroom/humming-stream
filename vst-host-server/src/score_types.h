@@ -57,4 +57,7 @@ std::vector<ValidationError> validateMeasure(
 bool validPositionOffset(const std::string& offset, const std::string& timeSignature);
 // Both inputs must be valid nonnegative fractions.
 int compareOffsets(const std::string& a, const std::string& b);
+std::optional<int> singleNotePitch(const std::string& notation);
+bool knownArticulation(const std::string& articulation);
+NotationCapabilities documentedHummingbirdCapabilities();
 }

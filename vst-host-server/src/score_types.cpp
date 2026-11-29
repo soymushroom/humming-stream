@@ -76,10 +76,10 @@ bool lessUnsigned(const std::string& a, const std::string& b)
     return a.size() != b.size() ? a.size() < b.size() : a < b;
 }
 
-bool validPitch(const std::string& input)
+std::optional<int> pitch(const std::string& input)
 {
     if (input.size() < 2 || input.size() > 4)
-        return false;
+        return std::nullopt;
     int semitone;
     switch (input[0])
     {
@@ -90,7 +90,7 @@ bool validPitch(const std::string& input)
         case 'G': semitone = 7; break;
         case 'A': semitone = 9; break;
         case 'B': semitone = 11; break;
-        default: return false;
+        default: return std::nullopt;
     }
     std::size_t pos = 1;
     if (input[pos] == '#' || input[pos] == 'b')
@@ -105,11 +105,39 @@ bool validPitch(const std::string& input)
         ++pos;
     }
     if (pos + 1 != input.size() || input[pos] < '0' || input[pos] > '9')
-        return false;
+        return std::nullopt;
     const int octave = (input[pos] - '0') * (negative ? -1 : 1);
-    const int pitch = (octave + 2) * 12 + semitone;
-    return pitch >= 0 && pitch <= 127;
+    const int value = (octave + 2) * 12 + semitone;
+    if (value < 0 || value > 127) return std::nullopt;
+    return value;
 }
+}
+
+std::optional<int> singleNotePitch(const std::string& notation) { return pitch(notation); }
+
+bool knownArticulation(const std::string& articulation)
+{
+    static const std::set<std::string> supported{
+        "normal", "strumDown", "strumUp", "mutedStrumDown", "mutedStrumUp",
+        "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp"
+    };
+    return supported.contains(articulation);
+}
+
+NotationCapabilities documentedHummingbirdCapabilities()
+{
+    NotationCapabilities result;
+    result.singleNoteArticulations.insert("normal");
+    for (char letter : std::string("ABCDEFG"))
+        for (const auto* accidental : {"", "#", "b"})
+            for (int octave = -2; octave <= 8; ++octave)
+            {
+                const auto name = std::string(1, letter) + accidental + std::to_string(octave);
+                const auto p = singleNotePitch(name);
+                // Manual p.16: Normal Key E3–C7; E1 = MIDI 40.
+                if (p && *p >= 64 && *p <= 108) result.singleNotes.insert(name);
+            }
+    return result;
 }
 
 bool validPositionOffset(const std::string& value, const std::string& timeSignature)
@@ -160,12 +188,12 @@ std::vector<ValidationError> validateMeasure(
         if (note.kind == "chord")
         {
             const auto chord = capabilities.chords.find(note.notation);
-            if (chord == capabilities.chords.end() || !chord->second.contains(note.articulation))
+            if (!knownArticulation(note.articulation) || chord == capabilities.chords.end() || !chord->second.contains(note.articulation))
                 fail("unsupported chord or articulation");
         }
         else if (note.kind == "singleNote")
         {
-            if (!validPitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
+            if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
                 note.articulation != "normal")
                 fail("unsupported single note or articulation");
