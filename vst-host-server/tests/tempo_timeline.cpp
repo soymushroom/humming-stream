@@ -1,0 +1,46 @@
+#include "tempo_timeline.h"
+
+#include <cstdlib>
+#include <iostream>
+
+using namespace humming;
+void require(bool condition, const char* message)
+{
+    if (!condition) { std::cerr << message << '\n'; std::exit(1); }
+}
+template<typename F> void expect(const char* code, F action)
+{
+    try { action(); } catch (const ScoreError& e) { require(e.code == code, "unexpected error"); return; }
+    require(false, "expected error");
+}
+
+int main()
+{
+    ScoreStream stream(":memory:", {});
+    auto score = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"3/4", {}}}}}, 0);
+    auto a = score.inserted[0].id, b = score.inserted[1].id;
+    stream.updateTempoMap(120, {{{a, "2/1"}, 60}, {{b, "1/1"}, 120}}, {}, 1);
+    const auto snapshot = stream.readAhead(a, 2);
+    TempoTimeline timeline(*snapshot, 48000);
+    require(timeline.revision() == 2, "timeline revision");
+    require(timeline.samplesBetween({a, "0/1"}, {a, "1/3"}) == 8000, "fractional beat");
+    require(timeline.samplesForDuration({a, "0/1"}, "1/48000") == 1 &&
+            timeline.samplesForDuration({a, "0/1"}, "1/48001") == 0,
+            "round half-sample once after exact integration");
+    require(timeline.samplesForDuration({a, "0/1"}, "1/" + std::string("1") + std::string(128, '0')) == 0,
+            "internal fractions can exceed external component length");
+    require(timeline.samplesBetween({a, "0/1"}, {a, "3/1"}) == 96000, "tempo change");
+    require(timeline.samplesBetween({a, "3/1"}, {b, "2/1"}) == 120000, "cross-bar tempo changes");
+    require(timeline.samplesForDuration({a, "3/1"}, "4/1") == 144000, "duration through window end");
+    expect("ReadAheadLimitReached", [&] { timeline.samplesForDuration({a, "3/1"}, "5/1"); });
+    require(timeline.samplesForDuration({a, "3/1"}, "5/1", true) == 168000,
+            "waiting extrapolates current tempo");
+    expect("InvalidPosition", [&] { timeline.samplesBetween({b, "0/1"}, {a, "0/1"}); });
+    expect("InvalidPosition", [&] { timeline.samplesBetween({a, "4/1"}, {b, "0/1"}); });
+    expect("InvalidArgument", [&] { timeline.samplesForDuration({a, "0/1"}, "0/1"); });
+    stream.updateTempoMap(120, {{{a, "1/1"}, 240}}, {}, 2);
+    TempoTimeline updated(*stream.readAhead(a, 2), 48000);
+    require(timeline.samplesBetween({a, "0/1"}, {a, "2/1"}) == 48000 &&
+            updated.samplesBetween({a, "0/1"}, {a, "2/1"}) == 36000,
+            "immutable snapshots isolate tempo revisions");
+}

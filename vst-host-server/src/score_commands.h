@@ -27,6 +27,13 @@ public:
     virtual std::unique_ptr<PlaybackLease> acquireEditLease() = 0;
     virtual PlaybackStatus status() = 0;
     virtual void start(const ScorePosition&) = 0;
+    virtual void pause() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void resume() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void stop() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void skip(SkipDirection, std::size_t)
+    {
+        throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
+    }
     virtual ScorePosition nextUnrenderedPosition() = 0;
     virtual void scoreChanged() noexcept = 0;
 };

@@ -1,6 +1,6 @@
 #include "held_notes.h"
+#include "beat_fraction.h"
 
-#include <juce_core/juce_core.h>
 #include <algorithm>
 #include <utility>
 
@@ -8,38 +8,8 @@ namespace humming
 {
 namespace
 {
-using Integer = juce::BigInteger;
-
-struct Rational
-{
-    Integer n;
-    Integer d;
-
-    Rational(Integer numerator, Integer denominator) : n(std::move(numerator)), d(std::move(denominator))
-    {
-        const auto gcd = n.findGreatestCommonDivisor(d);
-        n /= gcd;
-        d /= gcd;
-        if (n.getHighestBit() >= 4096 || d.getHighestBit() >= 4096)
-            throw ScoreError("PlaybackLimitReached", "beat arithmetic exceeds precision limit");
-    }
-
-    static Rational parse(const std::string& value)
-    {
-        const auto slash = value.find('/');
-        if (slash == std::string::npos) throw ScoreError("InvalidPosition", "invalid fraction");
-        Integer n, d;
-        n.parseString(juce::String::fromUTF8(value.data(), static_cast<int>(slash)), 10);
-        d.parseString(juce::String::fromUTF8(value.data() + slash + 1,
-                      static_cast<int>(value.size() - slash - 1)), 10);
-        return {std::move(n), std::move(d)};
-    }
-    Rational operator+(const Rational& b) const { return {n * b.d + b.n * d, d * b.d}; }
-    Rational operator-(const Rational& b) const { return {n * b.d - b.n * d, d * b.d}; }
-    Rational operator*(const Rational& b) const { return {n * b.n, d * b.d}; }
-    bool operator<=(const Rational& b) const { return n * b.d <= b.n * d; }
-    std::string text() const { return n.toString(10).toStdString() + "/" + d.toString(10).toStdString(); }
-};
+using detail::Integer;
+using Rational = detail::BeatFraction;
 
 struct Pending
 {

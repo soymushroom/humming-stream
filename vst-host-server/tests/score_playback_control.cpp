@@ -118,7 +118,9 @@ int main()
     expect("InvalidArgument", [&] {
         prepareRestorationSchedule(held, 1, converter, 96, {}, 48000, 4);
     });
-    auto restoredSchedule = prepareRestorationSchedule(held, 1, converter, 96, endSamples, 48000, 4);
+    TempoTimeline timeline(*heldControl.readAhead(2), 48000);
+    auto restoredSchedule = prepareRestorationFromTempo(
+        held, timeline, {score.inserted[1].id, "1/1"}, converter, 96, 4);
     MidiScheduleHandoff exchange(4);
     require(exchange.publish(restoredSchedule), "restored plan published");
     auto view = exchange.take();

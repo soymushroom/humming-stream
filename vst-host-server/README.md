@@ -99,17 +99,29 @@ not wired into the command dispatcher or server.
 detects revision changes and computes remaining beat durations exactly across
 time signatures. It rejects active-note capacity exhaustion or arithmetic
 exceeding 4096 bits; the scan can take time proportional to score length.
-`prepareRestorationSchedule` converts candidates to a handoff-ready plan when
-the control thread supplies the tempo-resolved absolute end samples and a
-matching snapshot revision. It uses the same conservative MIDI conflict checks;
-simultaneous restorations can therefore be rejected. The caller must ensure
-the snapshot remains current and execute the restoration effects.
+`TempoTimeline` integrates tempo points from a bounded snapshot using exact
+fractional beats and the stored binary BPM values, rounding only the final
+sample count. To avoid accumulated rounding drift, compute event positions
+from the same origin. Arithmetic exceeding 4096 bits and durations beyond the
+snapshot are rejected; extrapolation requires the caller to confirm the score
+has ended. `prepareRestorationFromTempo` combines the timeline with held-note
+candidates and the MIDI converter to create a handoff-ready plan. It uses the
+same conservative MIDI conflict checks, so simultaneous restorations can be
+rejected. The caller must ensure the snapshot remains current.
 
-These are not yet a playback engine: automatic restoration orchestration,
-cross-window sustain, tempo-to-sample resolution and connection to the VST
-render thread and commands remain unimplemented. The scheduling tests use synthetic
-profiles only; #6 is incomplete, real-device values are unavailable, and
-issues #3, #4 and hardware validation remain outstanding.
+`RealtimeVoices` is a fixed-capacity trigger-note ledger with no allocation or
+I/O on render calls. It advances pending note ends during `WaitingForData`,
+freezes them during pause, and accepts block-boundary retiming. Its caller
+must separately deliver ordered selection/shape events, supply tempo-resolved
+durations, publish retiming at a safe block boundary and manage transitions.
+Command parsing and MCP tool definitions now include pause/resume/stop/skip,
+but the production server still reports playback unavailable.
+
+These are not yet a playback engine: automatic restoration and retiming,
+selection/trigger event integration, safe snapshot replacement and connection
+to the VST render thread and production command boundary remain unimplemented.
+The tests use synthetic profiles only; #6 is incomplete, real-device values
+are unavailable, and issues #3, #4 and hardware validation remain outstanding.
 
 ## Locked dependencies
 

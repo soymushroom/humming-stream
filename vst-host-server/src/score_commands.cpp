@@ -252,6 +252,28 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (!validPositionOffset(p.beatOffset, m.data.timeSignature)) throw ScoreError("InvalidPosition", "invalid playback position");
             playback.start(p);
         }
+        else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
+        {
+            fields(command, {"type"});
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (type == "pausePlayback") playback.pause();
+            else if (type == "resumePlayback") playback.resume();
+            else playback.stop();
+        }
+        else if (type == "skipPlayback")
+        {
+            fields(command, {"type", "direction", "measureCount"});
+            const auto direction = string(property(command, "direction"));
+            const auto count = numberInteger(property(command, "measureCount"));
+            if ((direction != "previous" && direction != "next") ||
+                (count != 1 && count != 4 && count != 8))
+                throw ScoreError("InvalidArgument", "invalid skip direction or count");
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            playback.skip(direction == "previous" ? SkipDirection::previous : SkipDirection::next,
+                          static_cast<std::size_t>(count));
+        }
         else if (type == "getNotationCapabilities")
         {
             fields(command, {"type"});

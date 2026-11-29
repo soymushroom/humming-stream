@@ -2,6 +2,7 @@
 
 #include "held_notes.h"
 #include "midi_schedule.h"
+#include "tempo_timeline.h"
 
 #include <memory>
 
@@ -15,4 +16,9 @@ std::unique_ptr<MidiSchedule> prepareRestorationSchedule(
     const HeldNotes& held, std::int64_t expectedRevision, const HummingbirdMidi& converter,
     std::int64_t onsetSample, std::span<const std::int64_t> endSamples,
     std::int64_t sampleRate, std::size_t maxEvents);
+
+std::unique_ptr<MidiSchedule> prepareRestorationFromTempo(
+    const HeldNotes& held, const TempoTimeline& timeline, const ScorePosition& destination,
+    const HummingbirdMidi& converter, std::int64_t onsetSample,
+    std::size_t maxEvents, bool waitingAtScoreEnd = false);
 }
