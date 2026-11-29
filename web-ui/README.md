@@ -18,6 +18,11 @@ enabling controls. Check the refreshed state before deliberately trying an
 operation again. If a continuously changing score cannot be reloaded after
 three attempts, reload the page.
 
+An acknowledged operation followed by a failed status read is reported as
+successful with its subsequent state unconfirmed, not as an unknown operation
+result. Controls remain disabled until a fresh snapshot is loaded; the
+acknowledged operation is never replayed.
+
 The score wraps at 75% zoom or below. This threshold was checked in a local
 1280 × 800 browser viewport: at 75% (171 px per measure), five complete
 measures fit in the 78% of the row after the playhead gutter. At that width,

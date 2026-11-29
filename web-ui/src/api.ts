@@ -53,6 +53,15 @@ export class ScoreApi {
     this.failPending(new ScoreApiError("Connection closed", "ConnectionClosed"));
   }
 
+  reconnect(): void {
+    if (this.stopped) return;
+    if (this.socket) {
+      this.abandon(this.socket, new ScoreApiError("状態を再取得するため接続を更新しました", "ConnectionClosed"));
+    } else {
+      this.scheduleReconnect();
+    }
+  }
+
   subscribe(listener: (connected: boolean) => void): () => void {
     this.listeners.add(listener);
     listener(this.connected);

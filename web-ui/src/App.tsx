@@ -287,7 +287,14 @@ function App() {
     setError("");
     try {
       await action();
-      await refreshStatus();
+      try {
+        await refreshStatus();
+      } catch {
+        setReady(false);
+        setStatus(null);
+        setError("操作は成功しましたが、その後の再生状態を確認できません。再接続後の状態を確認し、操作を繰り返さないでください。");
+        apiRef.current?.reconnect();
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "操作に失敗しました");
     } finally {

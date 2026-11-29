@@ -51,6 +51,10 @@ const state = {
   playbackUnavailable: false,
   staleNextTempo: false,
   delayNextSkip: false,
+  delayStatusAfterSkip: false,
+  delayNextStatus: false,
+  failStatusAfterSkip: false,
+  failNextStatus: false,
   delayNextHydration: false,
   releaseHydration: null,
   bumpRevisionOnHydration: false,
@@ -100,9 +104,19 @@ apiServer.on("connection", (socket) => {
         }
         break;
       case "getPlaybackStatus":
-        reply(state.playbackUnavailable
-          ? { error: { code: "PlaybackUnavailable", message: "playback engine is not implemented" } }
-          : state.playback);
+        if (state.failNextStatus) {
+          state.failNextStatus = false;
+          reply({ error: { code: "InternalError", message: "status unavailable" } });
+        } else if (state.delayNextStatus) {
+          state.delayNextStatus = false;
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) reply(state.playback);
+          }, 1500);
+        } else {
+          reply(state.playbackUnavailable
+            ? { error: { code: "PlaybackUnavailable", message: "playback engine is not implemented" } }
+            : state.playback);
+        }
         break;
       case "getTempoMap":
         reply({
@@ -146,6 +160,14 @@ apiServer.on("connection", (socket) => {
           }, 1500);
         } else {
           reply({});
+          if (state.delayStatusAfterSkip) {
+            state.delayStatusAfterSkip = false;
+            state.delayNextStatus = true;
+          }
+          if (state.failStatusAfterSkip) {
+            state.failStatusAfterSkip = false;
+            state.failNextStatus = true;
+          }
         }
         break;
       }
@@ -409,6 +431,35 @@ try {
   ).length >= 2, "a revision change during reloading triggers a fresh score read");
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.getByText("m-08 · 0/1").waitFor();
+  const beforeStatusTimeout = state.commands.length;
+  state.delayStatusAfterSkip = true;
+  await page.getByRole("button", { name: "1小節進む" }).click();
+  await page.getByText("API 未接続").waitFor();
+  const statusFailureMessage = await page.getByRole("alert").innerText();
+  assert.match(statusFailureMessage, /操作は成功.*状態.*確認/,
+    "a successful skip followed by a failed status read must be reported as successful but unconfirmed");
+  assert.doesNotMatch(statusFailureMessage, /操作の結果は不明/,
+    "the UI must not imply that the already acknowledged skip has an unknown result");
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
+  await page.getByText("API 接続中").waitFor();
+  await page.getByText("m-09 · 0/1").waitFor();
+  assert.match(await page.getByRole("alert").innerText(), /操作は成功.*状態.*確認/);
+  assert.equal(state.commands.slice(beforeStatusTimeout).filter((command) =>
+    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
+  ).length, 1, "an acknowledged skip must never be automatically repeated");
+
+  const beforeStatusError = state.commands.length;
+  state.failStatusAfterSkip = true;
+  await page.getByRole("button", { name: "1小節進む" }).click();
+  await page.getByText("API 未接続").waitFor();
+  assert.match(await page.getByRole("alert").innerText(), /操作は成功.*状態.*確認/);
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true,
+    "even a status error without a transport timeout invalidates the displayed state");
+  await page.getByText("API 接続中").waitFor();
+  await page.getByText("m-10 · 0/1").waitFor();
+  assert.equal(state.commands.slice(beforeStatusError).filter((command) =>
+    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
+  ).length, 1, "a status error does not replay a successful skip");
   state.playbackUnavailable = true;
   await page.getByText("再生エンジン未提供").waitFor();
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
