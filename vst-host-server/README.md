@@ -86,11 +86,30 @@ thread. Publication and replacement also occur off the render thread.
 note-ending/restoration intentions. Its caller must resolve and validate
 positions, supply actual append notifications, and apply those effects.
 
-These are not yet a playback engine: score-aware seek and skip, actual
-cross-window held notes and restoration, waiting and append integration, tempo
-resolution, edit guards, and connection to ScoreStream, commands and the VST
-render thread remain unimplemented. The scheduling tests use synthetic
-profiles only; issues #3, #4, #6 and hardware validation remain outstanding.
+`ScorePlaybackControl` is an isolated control-thread prototype using
+`ScoreStream`: it validates seeks, resolves and clamps 1/4/8-measure skips,
+tracks a conservative started-measure high-water mark for edit guards, resumes
+after an append, reads bounded snapshots and stores tempo at a supplied
+next-unrendered position. Every score writer and control operation must be
+serialized by the same owner. The supplied position is only reliable if the
+future render owner acknowledges it at a safe block boundary. This prototype is
+not wired into the command dispatcher or server.
+
+`findHeldNotes` scans from the score head one bounded snapshot at a time,
+detects revision changes and computes remaining beat durations exactly across
+time signatures. It rejects active-note capacity exhaustion or arithmetic
+exceeding 4096 bits; the scan can take time proportional to score length.
+`prepareRestorationSchedule` converts candidates to a handoff-ready plan when
+the control thread supplies the tempo-resolved absolute end samples and a
+matching snapshot revision. It uses the same conservative MIDI conflict checks;
+simultaneous restorations can therefore be rejected. The caller must ensure
+the snapshot remains current and execute the restoration effects.
+
+These are not yet a playback engine: automatic restoration orchestration,
+cross-window sustain, tempo-to-sample resolution and connection to the VST
+render thread and commands remain unimplemented. The scheduling tests use synthetic
+profiles only; #6 is incomplete, real-device values are unavailable, and
+issues #3, #4 and hardware validation remain outstanding.
 
 ## Locked dependencies
 

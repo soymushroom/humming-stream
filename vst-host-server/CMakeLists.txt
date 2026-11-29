@@ -58,6 +58,16 @@ target_link_libraries(humming_playback_state PUBLIC humming_score_types)
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
+add_library(humming_held_notes STATIC src/held_notes.cpp)
+target_link_libraries(humming_held_notes PUBLIC humming_score_stream juce::juce_core)
+target_compile_definitions(humming_held_notes PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
+add_library(humming_restoration_schedule STATIC src/restoration_schedule.cpp)
+target_link_libraries(humming_restoration_schedule PUBLIC humming_midi_schedule)
+
+add_library(humming_score_playback_control STATIC src/score_playback_control.cpp)
+target_link_libraries(humming_score_playback_control PUBLIC humming_held_notes humming_playback_state)
+
 add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter.cpp src/local_api.cpp)
 target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
@@ -67,6 +77,9 @@ target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_score_playback_control_test tests/score_playback_control.cpp)
+  target_link_libraries(humming_score_playback_control_test PRIVATE humming_score_playback_control humming_restoration_schedule)
+  add_test(NAME humming_score_playback_control COMMAND humming_score_playback_control_test)
   add_executable(humming_playback_state_test tests/playback_state.cpp)
   target_link_libraries(humming_playback_state_test PRIVATE humming_playback_state)
   add_test(NAME humming_playback_state COMMAND humming_playback_state_test)

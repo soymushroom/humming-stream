@@ -1,0 +1,40 @@
+#pragma once
+
+#include "playback_state.h"
+#include "held_notes.h"
+#include "score_stream.h"
+
+namespace humming
+{
+// Control-thread prototype. All score writers and all calls to this object
+// must be serialized by one owner. It must never be called by the render thread.
+// The owner must execute returned MIDI effects and publish snapshots itself.
+class ScorePlaybackControl
+{
+public:
+    explicit ScorePlaybackControl(ScoreStream& stream) : stream_(stream) {}
+    PlaybackState state() const noexcept { return state_.state(); }
+    const std::optional<ScorePosition>& position() const noexcept { return state_.position(); }
+    EditGuard editGuard() const;
+
+    PlaybackEffects start(const ScorePosition& position);
+    bool pause() noexcept { return state_.pause(); }
+    bool resume(PlaybackEffects& effects) noexcept { return state_.resume(effects); }
+    PlaybackEffects stop();
+    PlaybackEffects skip(SkipDirection direction, std::size_t count);
+    // Called off-thread after receiving an acknowledged next-unrendered position.
+    void acknowledgeNextUnrendered(const ScorePosition& position);
+    void reachedEnd() noexcept { state_.reachedEnd(); }
+    BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations, std::int64_t expectedRevision);
+    std::int64_t setPlaybackTempo(double bpm, std::int64_t expectedRevision);
+    std::shared_ptr<const ReadAhead> readAhead(std::size_t count);
+    HeldNotes heldNotes(std::size_t maxActiveNotes);
+
+private:
+    void validatePosition(const ScorePosition& position);
+    void rememberStarted(const std::string& measureId);
+    ScoreStream& stream_;
+    PlaybackStateMachine state_;
+    std::optional<std::string> startedThrough_;
+};
+}
