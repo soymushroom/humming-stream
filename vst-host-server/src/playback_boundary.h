@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <mutex>
 
 namespace humming
@@ -34,6 +35,7 @@ public:
     void stop() override;
     void skip(SkipDirection, std::size_t) override;
     ScorePosition nextUnrenderedPosition() override;
+    void beforeScoreChange() override;
     void scoreChanged() noexcept override;
 
     void acknowledgeNextUnrendered(const ScorePosition& position);
@@ -73,6 +75,7 @@ private:
     ScorePosition clockOrigin_;
     std::string clockLastMeasure_;
     std::optional<std::string> waitingTail_;
+    std::function<void()> beforeChange_;
     std::uint64_t preRoll_ = 0;
     std::mutex mutex_;
     static constexpr std::uint32_t capacity = 32;

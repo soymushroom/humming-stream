@@ -42,6 +42,8 @@ public:
 private:
     void run() noexcept;
     bool service();
+    void captureVoiceDurations();
+    struct CapturedVoice { int channel; int note; std::string beats; };
 
     ScoreStream& stream_;
     HummingbirdMidi converter_;
@@ -54,7 +56,9 @@ private:
     std::array<RenderMidiEvent, 16 * 128 + RealtimeVoices::capacity * 4> cleanup_{};
     std::size_t cleanupCount_ = 0;
     double waitingBpm_ = 0;
-    bool activeAtEnd_ = false;
+    bool captured_ = false;
+    std::int64_t capturedRevision_ = 0;
+    std::vector<CapturedVoice> capturedVoices_;
     std::uint64_t serviced_ = 0;
     std::atomic<bool> wake_{false}, closing_{false};
     mutable std::mutex errorMutex_;

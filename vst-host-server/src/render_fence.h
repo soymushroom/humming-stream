@@ -62,6 +62,7 @@ public:
     }
     void release() noexcept { state_.store(idle, std::memory_order_release); }
     void suspend() noexcept { suspended_ = true; }
+    bool suspended() const noexcept { return suspended_; }
     void resume() noexcept { suspended_ = false; }
     void reset(std::uint64_t limit) noexcept { samples_ = 0; limit_ = limit; }
     std::uint64_t samples() const noexcept { return samples_; }

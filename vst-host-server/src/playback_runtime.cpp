@@ -13,6 +13,7 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
     if (options_.sampleRate <= 0 || options_.preRollSamples < 0 ||
         !options_.maxMeasures || !options_.maxEvents)
         throw std::invalid_argument("invalid playback runtime options");
+    boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
     worker_ = std::thread([this] { run(); });
 }
 
@@ -33,6 +34,32 @@ bool PlaybackRuntime::shutdownReady()
     auto lease = boundary_.acquireWorkerLease();
     return boundary_.control_.state() == PlaybackState::Stopped &&
            boundary_.stopSettled_.load(std::memory_order_acquire) && cleanupCount_ == 0;
+}
+
+void PlaybackRuntime::captureVoiceDurations()
+{
+    if (!boundary_.clock_ || boundary_.waitingTail_) return;
+    const auto revision = stream_.revision();
+    if (captured_ && fence_.suspended() && revision != capturedRevision_) return;
+    const auto position = boundary_.nextUnrenderedPosition();
+    const auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
+    if (snapshot->revision != revision)
+        throw ScoreError("RevisionConflict", "score changed while capturing voices");
+    std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+    std::size_t count = 0;
+    if (!renderer_.snapshotVoices(voices, count))
+        throw ScoreError("PlaybackLimitReached", "cannot snapshot active voices");
+    std::vector<CapturedVoice> captured;
+    captured.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+        captured.push_back({voices[i].channel, voices[i].note,
+                            durationForScoreSamples(stream_, *snapshot, options_.maxMeasures,
+                                                    position, voices[i].remainingSamples, options_.sampleRate)});
+    if (stream_.revision() != revision)
+        throw ScoreError("RevisionConflict", "score changed while capturing voices");
+    capturedVoices_ = std::move(captured);
+    capturedRevision_ = revision;
+    captured_ = true;
 }
 
 bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> output,
@@ -112,13 +139,6 @@ void PlaybackRuntime::run() noexcept
 bool PlaybackRuntime::service()
 {
     auto lease = boundary_.acquireWorkerLease();
-    const auto atEnd = [this](const ReadAhead& snapshot) {
-        const auto& last = snapshot.measures.back().id;
-        const auto next = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
-        if (next.revision != snapshot.revision || !next.position)
-            throw ScoreError("RevisionConflict", "score changed while checking playback window");
-        return next.position->measureId == last;
-    };
     if (cleanupCount_) return false;
     PlaybackNotice notice{};
     while (boundary_.takeNotice(notice)) {}
@@ -131,6 +151,7 @@ bool PlaybackRuntime::service()
             throw ScoreError("PlaybackLimitReached", "cannot release active MIDI keys");
         cleanupCount_ = written;
         active_.reset();
+        captured_ = false;
         boundary_.stopSettled_.store(true, std::memory_order_release);
         serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         return true;
@@ -150,7 +171,6 @@ bool PlaybackRuntime::service()
         else
         {
             auto snapshot = stream_.readAhead(next.position->measureId, options_.maxMeasures);
-            const bool snapshotAtEnd = atEnd(*snapshot);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *next.position, options_.maxMeasures, options_.sampleRate, 0,
                 options_.maxEvents, PlanMode::continuation));
@@ -160,7 +180,6 @@ bool PlaybackRuntime::service()
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install continuation");
             active_ = std::move(plan);
-            activeAtEnd_ = snapshotAtEnd;
             cleanupCount_ = written;
             boundary_.control_.acknowledgeRenderBoundary(*next.position, last);
             boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0);
@@ -179,7 +198,7 @@ bool PlaybackRuntime::service()
         std::size_t count = 0;
         if (!renderer_.snapshotVoices(voices, count))
             throw ScoreError("PlaybackLimitReached", "cannot snapshot active voices");
-        auto retimes = prepareWaitingRetimes(std::span(voices).first(count), waitingBpm_, nextBpm);
+        std::vector<VoiceRetime> retimes;
         const auto successor = stream_.skipPosition({tail, "0/1"}, SkipDirection::next, 1);
         if (successor.revision != tailSnapshot->revision || !successor.position)
             throw ScoreError("RevisionConflict", "score changed while waiting");
@@ -190,9 +209,15 @@ bool PlaybackRuntime::service()
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
             if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
-            TempoTimeline timeline(*snapshot, options_.sampleRate);
-            retimes = prepareWaitingContinuationRetimes(retimes, nextBpm, timeline, *successor.position,
-                                                        after.position->measureId == last);
+            retimes.assign(voices.begin(), voices.begin() + count);
+            for (auto& voice : retimes)
+                if (voice.remainingSamples)
+                {
+                    const auto beats = waitingDurationForSamples(voice.remainingSamples, waitingBpm_,
+                                                                 options_.sampleRate);
+                    voice.remainingSamples = static_cast<std::uint64_t>(samplesForScoreDuration(
+                        stream_, *snapshot, options_.maxMeasures, *successor.position, beats, options_.sampleRate));
+                }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, 0,
                 options_.maxEvents, PlanMode::continuation));
@@ -203,7 +228,6 @@ bool PlaybackRuntime::service()
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install waiting continuation");
             active_ = std::move(plan);
-            activeAtEnd_ = after.position->measureId == last;
             cleanupCount_ = written;
             waitingBpm_ = nextBpm;
             if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate))
@@ -211,6 +235,7 @@ bool PlaybackRuntime::service()
         }
         else
         {
+            retimes = prepareWaitingRetimes(std::span(voices).first(count), waitingBpm_, nextBpm);
             if (stream_.revision() != tailSnapshot->revision || !renderer_.retime(retimes))
                 throw ScoreError("RevisionConflict", "cannot apply waiting tempo");
             waitingBpm_ = nextBpm;
@@ -234,7 +259,6 @@ bool PlaybackRuntime::service()
             const auto mode = restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
             const auto preRoll = restart ? options_.preRollSamples : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
-            const bool snapshotAtEnd = atEnd(*snapshot);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, position, options_.maxMeasures, options_.sampleRate, preRoll,
                 options_.maxEvents, mode));
@@ -246,16 +270,21 @@ bool PlaybackRuntime::service()
                 std::size_t count = 0;
                 if (!renderer_.snapshotVoices(voices, count))
                     throw ScoreError("PlaybackLimitReached", "cannot snapshot active voices");
-                TempoTimeline timeline(*snapshot, options_.sampleRate);
+                if (!captured_ || capturedVoices_.size() != count)
+                    throw ScoreError("PlaybackUnavailable", "active voice durations were not captured before the edit");
                 for (std::size_t i = 0; i < count; ++i)
                 {
                     auto voice = voices[i];
+                    const auto captured = std::find_if(capturedVoices_.begin(), capturedVoices_.end(),
+                        [&](const CapturedVoice& item) {
+                            return item.channel == voice.channel && item.note == voice.note;
+                        });
+                    if (captured == capturedVoices_.end())
+                        throw ScoreError("PlaybackUnavailable", "active voice snapshot changed during the edit");
                     if (voice.remainingSamples)
-                    {
-                        const auto beats = boundary_.clock_->durationForSamples(position, voice.remainingSamples, activeAtEnd_);
                         voice.remainingSamples = static_cast<std::uint64_t>(
-                            timeline.samplesForDuration(position, beats, snapshotAtEnd));
-                    }
+                            samplesForScoreDuration(stream_, *snapshot, options_.maxMeasures, position,
+                                                    captured->beats, options_.sampleRate));
                     plan->retimes.push_back(voice);
                 }
             }
@@ -263,9 +292,9 @@ bool PlaybackRuntime::service()
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install playback plan");
             active_ = std::move(plan);
-            activeAtEnd_ = snapshotAtEnd;
             cleanupCount_ = written;
             boundary_.configureClockLocked(*snapshot, position, options_.sampleRate, preRoll);
+            captured_ = false;
         }
     }
     serviced_ = boundary_.generation_.load(std::memory_order_acquire);

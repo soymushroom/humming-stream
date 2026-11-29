@@ -165,6 +165,135 @@ void readAheadWindows(const HummingbirdProfile& profile)
     eventually([&] { return runtime.shutdownReady(); }, "settle stopped window test");
 }
 
+void spanningReadAhead(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {}}}}}, 0);
+    const auto first = batch.inserted[0].id, second = batch.inserted[1].id;
+    stream.updateTempoMap(120, {{{second, "1/1"}, 60}}, {}, 1);
+    try
+    {
+        const auto plan = prepareScorePlan(stream, converter, {first, "0/1"}, 1, 48000, 96, 16, PlanMode::startOrSeek);
+        require(plan.plan != nullptr, "spanning plan exists");
+    }
+    catch (const ScoreError& e)
+    {
+        std::cerr << "spanning plan failed: " << e.code << '\n';
+        std::exit(1);
+    }
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                           R"(","beatOffset":"0/1"}})")["error"].isVoid(), "spanning start");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed); }, "spanning onset");
+    require(written == 3 && output[2].number == 40 && consumed == 128, "spanning onset is rendered");
+    auto changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 3 && changed["position"]["beatOffset"] == "1/750",
+            "first tempo change is at the next unrendered sample");
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
+    require(static_cast<int>(changed["revision"]) == 4 && changed["position"]["beatOffset"] == "1/750",
+            "coalesced tempo changes preserve the same boundary");
+    eventually([&] { return runtime.render(130000, output, written, consumed); }, "spanning first window");
+    require(written == 0 && consumed == 127957, "voice survives the retimed first window");
+    eventually([&] { return runtime.render(16000, output, written, consumed); }, "spanning next window");
+    require(written == 0 && consumed == 16000, "spanning voice crosses the window");
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":4})");
+    require(static_cast<int>(changed["revision"]) == 5 && changed["position"]["measureId"] == second &&
+            changed["position"]["beatOffset"] == "1/2", "spanning tempo uses next unrendered position");
+    eventually([&] { return runtime.render(60001, output, written, consumed); }, "spanning replan");
+    require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40 &&
+            output[0].sampleOffset == 60000, "spanning note ends according to revised tempo");
+}
+
+void spanningAppendedWindows(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "10/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start append spanning voice");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return runtime.render(96096, output, written, consumed); }, "render to waiting");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "enter waiting with long voice");
+    require(runtime.render(12000, output, written, consumed) && written == 0, "advance voice during waiting");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append two windows");
+    const auto third = appended["inserted"][1]["id"].toString().toStdString();
+    const auto changed = commands.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
+                                              third + R"(","beatOffset":"0/1"},"bpm":60}],"deletePoints":[],"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 3, "set tempo beyond appended read-ahead");
+    eventually([&] { return runtime.render(96000, output, written, consumed); }, "resume first appended window");
+    require(consumed == 96000 && written == 0, "held voice survives appended window");
+    eventually([&] { return runtime.render(72001, output, written, consumed); }, "resume second appended window");
+    require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40 &&
+            output[0].sampleOffset == 72000, "future appended tempo controls held note end");
+}
+
+void spanningSeek(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "10/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {}}, {"4/4", {}}}}}, 0);
+    const auto second = batch.inserted[1].id, third = batch.inserted[2].id;
+    stream.updateTempoMap(120, {{{third, "1/1"}, 60}}, {}, 1);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + second +
+                                           R"(","beatOffset":"1/1"}})")["error"].isVoid(), "seek into held note");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return runtime.render(72096, output, written, consumed); }, "restore spanning note");
+    require(written == 3 && output[2].message == MidiMessage::noteOn &&
+            output[2].number == 40 && output[2].sampleOffset == 96, "held note restored at seek");
+    eventually([&] { return runtime.render(72001, output, written, consumed); }, "render restored ending");
+    require(written == 1 && output[0].message == MidiMessage::noteOff &&
+            output[0].number == 40 && output[0].sampleOffset == 72000,
+            "restored note uses tempo beyond the seek window");
+}
+
+void failedEditCapture(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "6/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start failed-edit test");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed); }, "render before rejected edit");
+    const auto rejected = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+                                               first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(rejected["error"]["code"] == "PlaybackConflict", "rendered measure edit rejected");
+    require(runtime.render(24000, output, written, consumed) && written == 0, "render after rejected edit");
+    const auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
+    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "751/750",
+            "tempo uses position after rejected edit");
+    eventually([&] { return runtime.render(150000, output, written, consumed); }, "render retimed tail");
+    require(consumed == 143936 && written == 0, "voice remains active at tail");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait after rejected edit");
+    require(runtime.render(96001, output, written, consumed) && written == 1 &&
+            output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 96000,
+            "failed edit did not leave a stale voice capture");
+}
+
 void stopAfterWindowFailure(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -190,6 +319,10 @@ void stopAfterWindowFailure(const HummingbirdProfile& profile)
 int main()
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    spanningReadAhead(profile);
+    spanningAppendedWindows(profile);
+    spanningSeek(profile);
+    failedEditCapture(profile);
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
     const auto first = stream.applyScoreBatch({AppendMeasures{{{"4/4", {

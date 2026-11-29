@@ -34,7 +34,6 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
     const auto successor = stream.skipPosition({last.id, "0/1"}, SkipDirection::next, 1);
     if (successor.revision != snapshot->revision)
         throw ScoreError("RevisionConflict", "score changed while preparing playback");
-    const bool atEnd = successor.position && successor.position->measureId == last.id;
     std::vector<TimedScoreNote> notes;
     std::vector<VoiceRetime> retimes;
 
@@ -45,7 +44,8 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             throw ScoreError("RevisionConflict", "held notes and snapshot differ");
         for (const auto& note : held.notes)
         {
-            const auto duration = timeline.samplesForDuration(position, note.remainingDuration, atEnd);
+            const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, position,
+                                                          note.remainingDuration, sampleRate);
             if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
             if (mode == PlanMode::startOrSeek)
                 notes.push_back({note.note, preRollSamples, add(preRollSamples, duration)});
@@ -74,7 +74,8 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "note limit reached");
             const ScorePosition start{measure.id, note.beatOffset};
             const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
-            const auto duration = timeline.samplesForDuration(start, note.duration, atEnd);
+            const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
+                                                          note.duration, sampleRate);
             if (duration <= 0) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
             notes.push_back({note, onset, add(onset, duration)});
         }

@@ -179,6 +179,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
             const auto revision = numberInteger(property(command, "expectedRevision"));
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            playback.beforeScoreChange();
             auto batch = stream.applyScoreBatch(ops, revision, lease->guard);
             playback.scoreChanged();
             put(result, "revision", integer(batch.revision));
@@ -235,6 +237,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 for (const auto& point : upserts) guard(point.position);
                 for (const auto& point : deletes) guard(point);
             }
+            playback.beforeScoreChange();
             const auto revision = stream.updateTempoMap(bpm, upserts, deletes, expected);
             playback.scoreChanged();
             put(result, "revision", integer(revision));
@@ -249,6 +252,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             const auto next = playback.nextUnrenderedPosition();
             const auto map = stream.getTempoMap();
+            playback.beforeScoreChange();
             const auto updated = stream.updateTempoMap(map.defaultBpm, {{next, bpm}}, {}, revision);
             playback.scoreChanged();
             put(result, "revision", integer(updated)); put(result, "position", positionJson(next));

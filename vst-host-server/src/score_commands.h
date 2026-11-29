@@ -18,8 +18,8 @@ struct PlaybackLease
 };
 
 // Implementations hold the playback owner's lock for the lifetime of a lease.
-// All other methods are called while that lease is held, and scoreChanged must
-// only signal nonblocking work; it runs after a committed write.
+// All other methods are called while that lease is held. beforeScoreChange runs
+// before a write; scoreChanged only signals work after a committed write.
 class PlaybackBoundary
 {
 public:
@@ -37,6 +37,7 @@ public:
         throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
     }
     virtual ScorePosition nextUnrenderedPosition() = 0;
+    virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;
 };
 

@@ -100,4 +100,22 @@ int main()
     if (!installScorePlan(cancelling, *replacement, 2, output, written) ||
         written != 1 || output[0].message != MidiMessage::noteOff ||
         output[0].number != 17 || output[0].sampleOffset != 0) return 1;
+
+    RealtimeMidi held;
+    if (!held.attach(oldPlan) || !held.render(PlaybackState::Playing, 128, output, written) ||
+        written != 3 || !held.drained() ||
+        !held.render(PlaybackState::WaitingForData, 100, output, written) || written != 0)
+        return 1;
+    MidiSchedule emptySchedule(converter, {}, 48000, 4);
+    PreparedScorePlan continuation{3, PlanMode::continuation,
+                                   std::make_unique<MidiRenderPlan>(emptySchedule), {}};
+    if (!installScorePlan(held, continuation, 3, output, written) || written != 0 ||
+        !held.render(PlaybackState::Playing, 797, output, written) || written != 1 ||
+        output[0].message != MidiMessage::noteOff || output[0].number != 40 ||
+        output[0].sampleOffset != 796) return 1;
+    RealtimeMidi pending;
+    if (!pending.attach(oldPlan) || !pending.render(PlaybackState::Playing, 64, output, written) ||
+        pending.drained() || installScorePlan(pending, continuation, 3, output, written) ||
+        !pending.render(PlaybackState::Playing, 64, output, written) || written != 2 ||
+        output[1].message != MidiMessage::noteOn || output[1].number != 40) return 1;
 }

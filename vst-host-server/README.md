@@ -108,8 +108,11 @@ exceeding 4096 bits; the scan can take time proportional to score length.
 fractional beats and the stored binary BPM values, rounding only the final
 sample count. To avoid accumulated rounding drift, compute event positions
 from the same origin. Arithmetic exceeding 4096 bits and durations beyond the
-snapshot are rejected; extrapolation requires the caller to confirm the score
-has ended. `prepareRestorationFromTempo` combines the timeline with held-note
+snapshot are rejected by the single-snapshot methods. Worker-side score-duration
+and inverse-sample helpers traverse revision-checked bounded snapshots for
+notes spanning multiple windows, summing exactly before sample rounding;
+they extrapolate only at the actual score tail. Long durations may require
+scanning many windows off the render thread. `prepareRestorationFromTempo` combines the timeline with held-note
 candidates and the MIDI converter to create a handoff-ready plan. It uses the
 same conservative MIDI conflict checks, so simultaneous restorations can be
 rejected. The caller must ensure the snapshot remains current.
@@ -190,6 +193,14 @@ the remainder, and retry after the worker advances. This is not a guarantee of
 gap-free audio. On worker failure `lastError()` reports the error and the fence
 remains suspended until a subsequent command; unsupported scheduling is never
 silently shifted.
+Before a score write, the command owner captures remaining active-voice beat
+durations against the old revision while the render fence is held. This allows
+tempo replanning to traverse later windows even after the tempo map changes;
+coalesced writes retain the original capture. A rejected write is recaptured
+after further rendering. This scan may delay commands and refuse audio blocks.
+Trigger NoteOff is represented in the voice ledger, not in the plan's pending
+event list: an active held note alone does not prevent continuation install.
+Genuine unrendered selection or trigger events still prevent detach.
 
 To shut down gracefully, send `stopPlayback`, keep rendering and delivering
 cleanup events until `shutdownReady()` is true, then stop callbacks and destroy

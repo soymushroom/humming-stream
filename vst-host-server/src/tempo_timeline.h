@@ -32,9 +32,22 @@ public:
     std::int64_t samplesForDuration(const ScorePosition& from, const std::string& duration,
                                     bool waitingAtScoreEnd = false) const;
 private:
+    friend std::int64_t samplesForScoreDuration(ScoreStream&, const ReadAhead&, std::size_t,
+                                                 const ScorePosition&, const std::string&, std::int64_t);
+    friend std::string durationForScoreSamples(ScoreStream&, const ReadAhead&, std::size_t,
+                                                const ScorePosition&, std::uint64_t, std::int64_t);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// Worker only: traverse revision-consistent bounded snapshots, rounding once.
+std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first,
+                                     std::size_t maxMeasures, const ScorePosition& from,
+                                     const std::string& duration, std::int64_t sampleRate);
+std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
+                                    std::size_t maxMeasures, const ScorePosition& from,
+                                    std::uint64_t samples, std::int64_t sampleRate);
+std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate);
 
 // Worker-side conversion for held voices after time elapsed in WaitingForData.
 // The snapshot must remain fenced until the returned retimes are installed.

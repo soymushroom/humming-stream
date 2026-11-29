@@ -135,6 +135,10 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
     changed_.store(true, std::memory_order_release);
     generation_.fetch_add(1, std::memory_order_release);
 }
+void ScorePlaybackBoundary::beforeScoreChange()
+{
+    if (beforeChange_) beforeChange_();
+}
 void ScorePlaybackBoundary::configureClock(const ReadAhead& snapshot, const ScorePosition& origin,
                                            std::int64_t sampleRate, std::uint64_t preRollSamples)
 {

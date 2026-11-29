@@ -90,4 +90,20 @@ int main()
     const auto future = prepareWaitingContinuationRetimes(voices, 60, boundary, {next, "0/1"}, true);
     require(future[0].remainingSamples == 20000 && future[1].remainingSamples == 0,
             "continuation retiming maps waiting beats and preserves due notes");
+
+    ScoreStream fractional(":memory:", {});
+    const auto tiny = fractional.applyScoreBatch({AppendMeasures{{
+        {"1/400000", {}}, {"1/400000", {}}, {"1/400000", {}}}}}, 0).inserted[0].id;
+    const auto tinyWindow = fractional.readAhead(tiny, 1);
+    require(samplesForScoreDuration(fractional, *tinyWindow, 1, {tiny, "0/1"}, "3/100000", 48000) == 1,
+            "fractional samples round once across bounded windows");
+    require(durationForScoreSamples(fractional, *tinyWindow, 1, {tiny, "0/1"}, 1, 48000) == "1/24000",
+            "sample inversion traverses windows and the score tail");
+    fractional.updateTempoMap(120, {{{tiny, "0/1"}, 60}}, {}, 1);
+    expect("RevisionConflict", [&] {
+        samplesForScoreDuration(fractional, *tinyWindow, 1, {tiny, "0/1"}, "3/100000", 48000);
+    });
+    expect("RevisionConflict", [&] {
+        durationForScoreSamples(fractional, *tinyWindow, 1, {tiny, "0/1"}, 0, 48000);
+    });
 }

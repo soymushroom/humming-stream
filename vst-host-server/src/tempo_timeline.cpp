@@ -28,6 +28,14 @@ BeatFraction samplesPerBeat(std::int64_t sampleRate, double bpm)
     else denominator <<= -shift;
     return {std::move(numerator), std::move(denominator)};
 }
+std::int64_t roundedSamples(const BeatFraction& total)
+{
+    auto rounded = total.n / total.d;
+    if ((total.n % total.d) * Integer(2) >= total.d) ++rounded;
+    if (rounded > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
+        throw ScoreError("PlaybackLimitReached", "sample duration exceeds range");
+    return rounded.toInt64();
+}
 }
 
 class TempoTimeline::Impl
@@ -95,7 +103,7 @@ public:
         return bar->start + BeatFraction::parse(position.beatOffset);
     }
 
-    std::int64_t samples(const BeatFraction& from, const BeatFraction& to) const
+    BeatFraction samplesExact(const BeatFraction& from, const BeatFraction& to) const
     {
         if (to < from) throw ScoreError("InvalidPosition", "negative playback interval");
         auto cursor = from;
@@ -110,11 +118,11 @@ public:
             bpm = points[i].bpm;
         }
         total = total + (to - cursor) * samplesPerBeat(sampleRate, bpm);
-        auto rounded = total.n / total.d;
-        if ((total.n % total.d) * Integer(2) >= total.d) ++rounded;
-        if (rounded > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
-            throw ScoreError("PlaybackLimitReached", "sample duration exceeds range");
-        return rounded.toInt64();
+        return total;
+    }
+    std::int64_t samples(const BeatFraction& from, const BeatFraction& to) const
+    {
+        return roundedSamples(samplesExact(from, to));
     }
 
     BeatFraction beatAtSamples(const BeatFraction& from, BeatFraction remaining) const
@@ -197,6 +205,88 @@ std::int64_t TempoTimeline::samplesForDuration(const ScorePosition& from, const 
     if (impl_->end < finish && !waitingAtScoreEnd)
         throw ScoreError("ReadAheadLimitReached", "duration exceeds tempo snapshot");
     return impl_->samples(start, finish);
+}
+std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first,
+                                     std::size_t maxMeasures, const ScorePosition& from,
+                                     const std::string& duration, std::int64_t sampleRate)
+{
+    if (!maxMeasures) throw ScoreError("InvalidArgument", "read-ahead limit must be positive");
+    auto remaining = BeatFraction::parse(duration);
+    if (remaining <= zero()) throw ScoreError("InvalidArgument", "duration must be positive");
+    auto total = zero();
+    const auto finish = [&](const BeatFraction& value) {
+        if (stream.revision() != first.revision)
+            throw ScoreError("RevisionConflict", "score changed while resolving note duration");
+        return roundedSamples(value);
+    };
+    const ReadAhead* window = &first;
+    std::shared_ptr<const ReadAhead> owned;
+    auto position = from;
+    for (;;)
+    {
+        TempoTimeline timeline(*window, sampleRate);
+        const auto start = timeline.impl_->absolute(position);
+        const auto available = timeline.impl_->end - start;
+        if (remaining <= available)
+            return finish(total + timeline.impl_->samplesExact(start, start + remaining));
+        const auto next = stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
+        if (next.revision != first.revision || !next.position)
+            throw ScoreError("RevisionConflict", "score changed while resolving note duration");
+        if (next.position->measureId == window->measures.back().id)
+            return finish(total + timeline.impl_->samplesExact(start, start + remaining));
+        total = total + timeline.impl_->samplesExact(start, timeline.impl_->end);
+        remaining = remaining - available;
+        position = *next.position;
+        owned = stream.readAhead(position.measureId, maxMeasures);
+        if (owned->revision != first.revision)
+            throw ScoreError("RevisionConflict", "score changed while resolving note duration");
+        window = owned.get();
+    }
+}
+std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
+                                    std::size_t maxMeasures, const ScorePosition& from,
+                                    std::uint64_t samples, std::int64_t sampleRate)
+{
+    if (!maxMeasures || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        throw ScoreError("PlaybackLimitReached", "invalid sample duration or read-ahead limit");
+    auto remaining = BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1));
+    auto beats = zero();
+    const auto finish = [&](const BeatFraction& value) {
+        if (stream.revision() != first.revision)
+            throw ScoreError("RevisionConflict", "score changed while resolving voice duration");
+        return value.text();
+    };
+    const ReadAhead* window = &first;
+    std::shared_ptr<const ReadAhead> owned;
+    auto position = from;
+    for (;;)
+    {
+        TempoTimeline timeline(*window, sampleRate);
+        const auto start = timeline.impl_->absolute(position);
+        const auto interval = timeline.impl_->samplesExact(start, timeline.impl_->end);
+        if (remaining <= interval)
+            return finish(beats + timeline.impl_->beatAtSamples(start, remaining) - start);
+        const auto next = stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
+        if (next.revision != first.revision || !next.position)
+            throw ScoreError("RevisionConflict", "score changed while resolving voice duration");
+        if (next.position->measureId == window->measures.back().id)
+            return finish(beats + timeline.impl_->beatAtSamples(start, remaining) - start);
+        remaining = remaining - interval;
+        beats = beats + (timeline.impl_->end - start);
+        position = *next.position;
+        owned = stream.readAhead(position.measureId, maxMeasures);
+        if (owned->revision != first.revision)
+            throw ScoreError("RevisionConflict", "score changed while resolving voice duration");
+        window = owned.get();
+    }
+}
+std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate)
+{
+    checkBpm(bpm);
+    if (sampleRate <= 0 || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        throw ScoreError("PlaybackLimitReached", "invalid waiting duration");
+    return (BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1)) /
+            samplesPerBeat(sampleRate, bpm)).text();
 }
 std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voices,
                                               double previousBpm, double nextBpm)
