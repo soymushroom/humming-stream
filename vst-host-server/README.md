@@ -79,7 +79,17 @@ Set-Location vst-host-server
 ```
 
 The WebSocket API listens only on `127.0.0.1:8765`; send a JSON command with a
-`type` field. `--mcp` additionally serves newline-delimited MCP JSON-RPC on
+`type` field. An Origin header, if present, must be an `http` or `https` origin
+whose host is exactly `localhost` or `127.0.0.1`, with an optional valid port.
+Other, malformed, and duplicate Origins are rejected before upgrade. Clients
+without an Origin header are allowed. This prevents untrusted websites from
+accessing the API through a browser; it is **not authentication**: local
+processes can omit or spoof Origin and access the API. IXWebSocket clients
+automatically send a `ws` Origin unless explicitly overridden; use a permitted
+`http` or `https` Origin with those clients. The handshake is limited to 8 KiB
+per line, 64 KiB overall, and 127 header fields.
+
+`--mcp` additionally serves newline-delimited MCP JSON-RPC on
 standard input/output in the same process, and exits when stdin closes. Both
 adapters use the same stream and revision checks. Writes return the new
 revision; obtain a fresh revision before retrying a failed or uncertain write.

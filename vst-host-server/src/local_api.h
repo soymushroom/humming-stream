@@ -9,10 +9,12 @@ class LocalApi
 {
 public:
     explicit LocalApi(ScoreCommands& commands, int port = 8765);
+    ~LocalApi();
     bool start();
     void stop();
 private:
+    class Server;
     ScoreCommands& commands;
-    ix::WebSocketServer server;
+    std::unique_ptr<Server> server;
 };
 }

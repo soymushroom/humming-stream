@@ -3,6 +3,8 @@
 #include "local_api.h"
 #include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXSocket.h>
+#include <ixwebsocket/IXSocketFactory.h>
 
 #include <condition_variable>
 #include <cstdlib>
@@ -97,6 +99,7 @@ int main()
         bool opened = false, received = false;
         std::string reply;
         client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
         client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
             std::lock_guard lock(mutex);
             if (message->type == ix::WebSocketMessageType::Open) opened = true;
@@ -115,6 +118,139 @@ int main()
         }
         require(static_cast<int>(juce::JSON::parse(reply)["revision"]) == 4, "MCP and websocket share stream");
         client.stop();
+
+        ix::WebSocket untrusted;
+        bool badOpened = false, badFinished = false;
+        std::string badReply;
+        untrusted.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        untrusted.setExtraHeaders({{"Origin", "https://untrusted.invalid"}});
+        untrusted.disableAutomaticReconnection();
+        untrusted.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+            std::lock_guard lock(mutex);
+            if (message->type == ix::WebSocketMessageType::Open) badOpened = true;
+            if (message->type == ix::WebSocketMessageType::Message) { badReply = message->str; badFinished = true; }
+            if (message->type == ix::WebSocketMessageType::Error || message->type == ix::WebSocketMessageType::Close) badFinished = true;
+            cv.notify_all();
+        });
+        untrusted.start();
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return badOpened || badFinished; }), "untrusted handshake result");
+        }
+        if (badOpened)
+        {
+            untrusted.sendText(R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return badFinished; }), "untrusted command result");
+        }
+        untrusted.stop();
+        if (stream.revision() != 4) std::cerr << "untrusted write response: " << badReply << '\n';
+        require(stream.revision() == 4 && !badOpened, "untrusted origin must not connect or write");
+
+        const auto checkOrigin = [&](const std::string& origin, bool allowed) {
+            ix::WebSocket probe;
+            bool probeOpened = false, probeDone = false, probeReceived = false;
+            int status = 0;
+            std::string response;
+            probe.setUrl("ws://127.0.0.1:" + std::to_string(port));
+            probe.setExtraHeaders({{"Origin", origin}});
+            probe.disableAutomaticReconnection();
+            probe.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+                std::lock_guard lock(mutex);
+                if (message->type == ix::WebSocketMessageType::Open) probeOpened = true;
+                if (message->type == ix::WebSocketMessageType::Error)
+                {
+                    status = message->errorInfo.http_status;
+                    probeDone = true;
+                }
+                if (message->type == ix::WebSocketMessageType::Message)
+                {
+                    response = message->str;
+                    probeReceived = true;
+                }
+                cv.notify_all();
+            });
+            probe.start();
+            {
+                std::unique_lock lock(mutex);
+                require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return probeOpened || probeDone; }), "origin handshake result");
+                if (probeOpened != allowed || (!allowed && status != 403))
+                {
+                    std::cerr << "unexpected origin result: " << origin << " status " << status << '\n';
+                    std::exit(1);
+                }
+            }
+            if (allowed)
+            {
+                probe.sendText(R"({"type":"getPlaybackStatus"})");
+                std::unique_lock lock(mutex);
+                require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return probeReceived; }), "trusted origin response");
+                require(static_cast<int>(juce::JSON::parse(response)["revision"]) == 4, "trusted origin command");
+            }
+            probe.stop();
+            require(stream.revision() == 4, "origin probes leave revision unchanged");
+        };
+        for (const auto& origin : {"http://localhost", "https://localhost:5173",
+                                   "http://127.0.0.1:5173", "https://127.0.0.1",
+                                   "HTTP://LOCALHOST:65535"})
+            checkOrigin(origin, true);
+        for (const auto& origin : {"", "null", "ws://localhost", "https://untrusted.invalid",
+                                   "http://localhost.attacker", "http://127.0.0.1.attacker",
+                                   "http://localhost@untrusted.invalid", "http://untrusted.invalid@localhost",
+                                   "http://localhost:5173/path", "http://localhost?x",
+                                   "http://localhost:65536", "http://localhost:",
+                                   "http://localhost:9999999999999999999999",
+                                   "http://localhost, https://untrusted.invalid"})
+            checkOrigin(origin, false);
+
+        const auto rawHandshake = [&](const std::string& originHeaders, bool allowed) {
+            std::atomic<bool> cancelled{false};
+            const auto cancel = ix::makeCancellationRequestWithTimeout(10, cancelled);
+            std::string error;
+            auto socket = ix::createSocket(false, -1, error, {});
+            require(socket && socket->connect("127.0.0.1", port, error, cancel), "raw websocket connect");
+            const auto request = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" + originHeaders + "\r\n";
+            require(socket->writeBytes(request, cancel), "raw websocket handshake");
+            auto status = socket->readLine(cancel);
+            require(status.first && status.second.find(allowed ? " 101 " : " 403 ") != std::string::npos, "raw websocket handshake status");
+            if (allowed)
+            {
+                for (;;)
+                {
+                    auto header = socket->readLine(cancel);
+                    require(header.first, "raw websocket response headers");
+                    if (header.second == "\r\n") break;
+                }
+                const std::string command = R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})";
+                require(command.size() >= 126 && command.size() < 65536, "raw command frame length");
+                std::string frame{static_cast<char>(0x81), static_cast<char>(0xfe),
+                                  static_cast<char>(command.size() >> 8), static_cast<char>(command.size()),
+                                  1, 2, 3, 4};
+                for (size_t i = 0; i < command.size(); ++i)
+                    frame += static_cast<char>(command[i] ^ frame[4 + i % 4]);
+                require(socket->writeBytes(frame, cancel), "raw websocket command");
+                unsigned char first = 0, length = 0;
+                require(socket->readByte(&first, cancel) && socket->readByte(&length, cancel), "raw websocket response frame");
+                require(first == 0x81 && (length & 0x80) == 0, "raw websocket response format");
+                require(length != 127, "raw websocket response size");
+                size_t size = length;
+                if (size == 126)
+                {
+                    unsigned char high = 0, low = 0;
+                    require(socket->readByte(&high, cancel) && socket->readByte(&low, cancel), "raw websocket response length");
+                    size = high * 256u + low;
+                }
+                auto body = socket->readBytes(size, nullptr, nullptr, cancel);
+                require(body.first && static_cast<int>(juce::JSON::parse(body.second)["revision"]) == 5, "no-origin websocket write");
+            }
+            socket->close();
+        };
+        rawHandshake("", true);
+        rawHandshake("Origin: https://untrusted.invalid\r\nOrigin: http://localhost\r\n", false);
+        rawHandshake("Origin: http://localhost\r\norigin: https://untrusted.invalid\r\n", false);
+        require(stream.revision() == 5, "duplicate origins cannot change revision");
         server.stop();
     }
     ix::uninitNetSystem();
