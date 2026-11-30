@@ -1,0 +1,188 @@
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_extra/juce_gui_extra.h>
+#define NOMINMAX
+#include <windows.h>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+namespace {
+constexpr int rate = 48000;
+constexpr int block = 512;
+struct Event { std::int64_t sample; juce::MidiMessage message; };
+struct Observation { std::int64_t sample; double rms; float peak; };
+void pumpMessages()
+{
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
+bool writeNew(const juce::String& path, const void* data, std::size_t size)
+{
+    if (size > std::numeric_limits<DWORD>::max()) return false;
+    const auto file = CreateFileW(path.toWideCharPointer(), GENERIC_WRITE, 0,
+                                  nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool saved = WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr)
+                       && written == size;
+    return CloseHandle(file) && saved;
+}
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 4) {
+        std::cerr << "usage: chord_measure <vst3> <state> <csv>\n";
+        return 2;
+    }
+    const juce::String csvPath(argv[3]);
+    const juce::String pcmPath = csvPath + ".f32";
+    if (juce::File(csvPath).exists() || juce::File(pcmPath).exists()) {
+        std::cerr << "trace or PCM already exists\n";
+        return 7;
+    }
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::AudioPluginFormatManager formats;
+    formats.addFormat(new juce::VST3PluginFormat());
+    juce::OwnedArray<juce::PluginDescription> types;
+    formats.getFormat(0)->findAllTypesForFile(types, argv[1]);
+    if (types.size() != 1) { std::cerr << "VST discovery failed\n"; return 3; }
+    struct Creation {
+        std::unique_ptr<juce::AudioPluginInstance> plugin;
+        juce::String error;
+        bool done = false;
+    };
+    auto created = std::make_shared<Creation>();
+    formats.createPluginInstanceAsync(*types[0], rate, block,
+        [created](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& error) {
+            created->plugin = std::move(p); created->error = error; created->done = true;
+        });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!created->done && std::chrono::steady_clock::now() < deadline)
+        pumpMessages();
+    if (!created->done || !created->plugin) {
+        std::cerr << "plugin create failed: " << created->error << '\n'; return 4;
+    }
+    auto plugin = std::move(created->plugin);
+    juce::MemoryBlock state;
+    const juce::File stateFile(argv[2]);
+    if (!stateFile.existsAsFile() || stateFile.getSize() <= 0 ||
+        stateFile.getSize() > std::numeric_limits<int>::max() ||
+        !stateFile.loadFileAsData(state) || state.getSize() == 0 ||
+        state.getSize() > std::numeric_limits<int>::max()) {
+        std::cerr << "state read failed\n"; return 5;
+    }
+    plugin->setRateAndBufferSizeDetails(rate, block);
+    plugin->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    plugin->prepareToPlay(rate, block);
+
+    const auto at = [](double seconds) { return static_cast<std::int64_t>(seconds * rate); };
+    std::vector<Event> events{
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 24, 0)},
+            {at(60.8), juce::MidiMessage::noteOn(1, 0, static_cast<juce::uint8>(100))},
+            {at(60.8), juce::MidiMessage::noteOn(1, 4, static_cast<juce::uint8>(100))},
+            {at(60.8), juce::MidiMessage::noteOn(1, 7, static_cast<juce::uint8>(100))},
+            {at(60.9), juce::MidiMessage::noteOff(1, 0)},
+            {at(60.9), juce::MidiMessage::noteOff(1, 4)},
+            {at(60.9), juce::MidiMessage::noteOff(1, 7)},
+            {at(60.9), juce::MidiMessage::noteOn(1, 113, static_cast<juce::uint8>(100))},
+            {at(61.0), juce::MidiMessage::noteOff(1, 113)},
+            {at(61.0), juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100))},
+            {at(62.0), juce::MidiMessage::noteOff(1, 48)},
+            {at(66.8), juce::MidiMessage::noteOn(1, 7, static_cast<juce::uint8>(100))},
+            {at(66.8), juce::MidiMessage::noteOn(1, 11, static_cast<juce::uint8>(100))},
+            {at(66.8), juce::MidiMessage::noteOn(1, 14, static_cast<juce::uint8>(100))},
+            {at(66.9), juce::MidiMessage::noteOff(1, 7)},
+            {at(66.9), juce::MidiMessage::noteOff(1, 11)},
+            {at(66.9), juce::MidiMessage::noteOff(1, 14)},
+            {at(66.9), juce::MidiMessage::noteOn(1, 113, static_cast<juce::uint8>(100))},
+            {at(67.0), juce::MidiMessage::noteOff(1, 113)},
+            {at(67.0), juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100))},
+            {at(68.0), juce::MidiMessage::noteOff(1, 48)},
+            {at(72.8), juce::MidiMessage::noteOn(1, 32, static_cast<juce::uint8>(100))},
+            {at(72.9), juce::MidiMessage::noteOff(1, 32)},
+            {at(72.9), juce::MidiMessage::noteOn(1, 113, static_cast<juce::uint8>(100))},
+            {at(73.0), juce::MidiMessage::noteOff(1, 113)},
+            {at(73.0), juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100))},
+            {at(74.0), juce::MidiMessage::noteOff(1, 48)},
+            {at(78.8), juce::MidiMessage::noteOn(1, 25, static_cast<juce::uint8>(100))},
+            {at(78.9), juce::MidiMessage::noteOff(1, 25)},
+            {at(78.9), juce::MidiMessage::noteOn(1, 113, static_cast<juce::uint8>(100))},
+            {at(79.0), juce::MidiMessage::noteOff(1, 113)},
+            {at(79.0), juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100))},
+            {at(80.0), juce::MidiMessage::noteOff(1, 48)},
+            {at(83.0), juce::MidiMessage::controllerEvent(1, 120, 0)}
+    };
+    std::vector<Observation> observations;
+    observations.reserve(2400);
+    std::vector<float> pcm;
+    pcm.reserve(25 * rate * 2);
+    std::atomic<bool> done{false}, failed{false};
+    std::thread render([&] {
+        try {
+            juce::AudioBuffer<float> audio(std::max(2, std::max(plugin->getTotalNumInputChannels(),
+                                                                 plugin->getTotalNumOutputChannels())), block);
+            juce::MidiBuffer midi;
+            midi.ensureSize(4096);
+            std::size_t nextEvent = 0;
+            std::int64_t position = 0;
+            auto next = std::chrono::steady_clock::now();
+            const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(double(block) / rate));
+            while (position < at(84.0)) {
+                audio.clear(); midi.clear();
+                while (nextEvent < events.size() && events[nextEvent].sample < position + block) {
+                    if (events[nextEvent].sample >= position)
+                        midi.addEvent(events[nextEvent].message, static_cast<int>(events[nextEvent].sample - position));
+                    ++nextEvent;
+                }
+                plugin->processBlock(audio, midi);
+                if (position >= at(59.0)) {
+                    double sum = 0;
+                    float peak = 0;
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < block; ++i) {
+                            const float value = audio.getSample(c, i);
+                            sum += double(value) * value;
+                            peak = std::max(peak, std::abs(value));
+                        }
+                    for (int i = 0; i < block; ++i)
+                        for (int c = 0; c < 2; ++c)
+                            pcm.push_back(audio.getSample(c, i));
+                    observations.push_back({position, std::sqrt(sum / (2 * block)), peak});
+                }
+                position += block;
+                next += period;
+                const auto now = std::chrono::steady_clock::now();
+                if (next < now) next = now + period;
+                std::this_thread::sleep_until(next);
+            }
+        } catch (...) { failed = true; }
+        done = true;
+    });
+    while (!done) pumpMessages();
+    render.join();
+    plugin->releaseResources();
+    if (failed || observations.empty()) { std::cerr << "render failed\n"; return 6; }
+    std::ostringstream out;
+    out << "sample,rms,peak\n";
+    for (const auto& row : observations) out << row.sample << ',' << row.rms << ',' << row.peak << '\n';
+    const auto text = out.str();
+    if (!writeNew(csvPath, text.data(), text.size()) ||
+        !writeNew(pcmPath, pcm.data(), pcm.size() * sizeof(float))) {
+        std::cerr << "cannot create trace or PCM\n"; return 8;
+    }
+    std::cout << "captured " << observations.size() << " blocks at 48000 Hz\n";
+    return 0;
+}
