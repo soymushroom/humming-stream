@@ -51,7 +51,9 @@ incomplete or invalid assignments. `instruments/hummingbird.yaml` records the
 tested single-note instrument key, displayed Normal Key range, MIDI channel,
 velocity and Auto Sustain off value. It exposes no chords or strum articulations:
 their recognition observations are partial and issues #3 and #4 remain open.
-The 100 ms stage gap is a tested configuration, not a minimum. This profile is
+The 100 ms stage gap and simultaneous selection NoteOff/trigger NoteOn were
+tested for two single notes (see `docs/verification/issue-6-single-selection.md`);
+this is not a minimum or a verification of other notes. This profile is
 for the documented Kontakt state and is not proof of pitch alignment or release
 readiness. `loadHummingbirdProfile` loads the YAML; the existing server does not
 yet use it and its capabilities and score APIs are unchanged.
