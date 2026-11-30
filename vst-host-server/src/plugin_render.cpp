@@ -112,6 +112,11 @@ void PluginRender::runImpl()
             if (observer_) observer_->rendered(audio);
             ++blocks_;
         }
+        else
+        {
+            audio.clear();
+            if (observer_) observer_->rendered(audio);
+        }
         next += period;
         const auto now = clock::now();
         if (next < now) next = now + period;

@@ -24,6 +24,9 @@ public:
         if (buffer.getNumSamples() != 512) validSetup = false;
         active = true;
         while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                buffer.setSample(channel, sample, 0.25f);
         active = false;
     }
     bool hasEditor() const override { return false; }
@@ -60,6 +63,20 @@ public:
     bool emptyState = false, restoredEmpty = false;
 };
 
+class CountingObserver final : public humming::RenderObserver
+{
+public:
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        bool silent = true;
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            for (int sample = 0; sample < audio.getNumSamples(); ++sample)
+                if (audio.getSample(channel, sample) != 0.0f) silent = false;
+        if (silent) ++silentBlocks;
+    }
+    std::atomic<std::uint64_t> silentBlocks{0};
+};
+
 bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
 {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
@@ -74,7 +91,8 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juce;
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
-    humming::PluginRender render(plugin);
+    CountingObserver observer;
+    humming::PluginRender render(plugin, nullptr, &observer);
     if (argc == 2 && std::string(argv[1]) == "--require-continuous")
     {
         const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-gap-state-test.bin");
@@ -100,17 +118,20 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         const bool suspended = render.suspended();
         const auto before = render.blocks();
+        const auto silentBefore = observer.silentBlocks.load();
         const auto start = std::chrono::steady_clock::now();
         std::this_thread::sleep_for(std::chrono::milliseconds(160));
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count();
         const auto processed = render.blocks() - before;
+        const auto silence = observer.silentBlocks.load() - silentBefore;
         const bool completed = waitFor([&] { return done.load(); });
         save.join();
         plugin.stateEntered = false;
         plugin.holdState = true;
         done = false;
         std::atomic<std::uint64_t> captureBlocks{0};
+        std::atomic<std::uint64_t> captureSilentBlocks{0};
         std::atomic<bool> captureObserved{false};
         std::thread monitor([&] {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -120,8 +141,10 @@ int main(int argc, char** argv)
             {
                 captureObserved = true;
                 const auto beforeCapture = render.blocks();
+                const auto beforeSilence = observer.silentBlocks.load();
                 std::this_thread::sleep_for(std::chrono::milliseconds(160));
                 captureBlocks = render.blocks() - beforeCapture;
+                captureSilentBlocks = observer.silentBlocks.load() - beforeSilence;
             }
             plugin.holdState = false;
         });
@@ -139,10 +162,13 @@ int main(int argc, char** argv)
         plugin.releaseResources();
         std::cerr << "baseline 160 ms; processBlock calls " << baselineBlocks
                   << "; message delay " << elapsed << " ms; processBlock calls " << processed
+                  << "; silent PCM blocks " << silence
                   << "; state capture 160 ms; processBlock calls " << captureBlocks.load()
+                  << "; silent PCM blocks " << captureSilentBlocks.load()
                   << "; suspended " << suspended << "; state/render overlap " << plugin.stateOverlap.load() << '\n';
         return baselineBlocks >= 15 && requested && completed && slowCompleted && captureObserved &&
-               error.empty() && cleaned && !plugin.stateOverlap && processed >= 15 && captureBlocks >= 15 ? 0 : 1;
+               error.empty() && cleaned && !plugin.stateOverlap && processed == 0 && captureBlocks == 0 &&
+               silence >= 10 && captureSilentBlocks >= 10 ? 0 : 1;
     }
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-plugin-state-test.bin");
     if (file.exists() || !humming::restorePluginState(plugin, file)) return 1;
