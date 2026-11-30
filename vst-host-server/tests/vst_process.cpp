@@ -169,6 +169,14 @@ int wmain(int argc, wchar_t** argv)
         ok &= ready && WaitForSingleObject(ready, 15000) == WAIT_OBJECT_0;
         if (ready) CloseHandle(ready);
         ok &= !headless.exited() && !windowFor(headless.info.dwProcessId, true);
+        Process duplicate;
+        if (duplicate.start(argv[1], argv[2], cwd.wstring(), false))
+        {
+            if (!duplicate.wait()) { duplicate.terminate(); ok = false; }
+            else ok &= !duplicate.succeeded();
+        }
+        else ok = false;
+        ok &= !headless.exited();
         PostThreadMessageW(headless.info.dwThreadId, WM_QUIT, 0, 0);
         if (!headless.wait()) { headless.terminate(); ok = false; }
     }
@@ -180,6 +188,7 @@ int wmain(int argc, wchar_t** argv)
     std::filesystem::remove(cwd / L"score_stream.db");
     std::filesystem::remove(cwd / L"score_stream.db-wal");
     std::filesystem::remove(cwd / L"score_stream.db-shm");
+    std::filesystem::remove(cwd / L"hummingbird_state.bin.humming-stream.lock");
     std::filesystem::remove(cwd);
     if (!ok) std::cerr << "synthetic VST3 process test failed\n";
     return ok ? 0 : 1;
