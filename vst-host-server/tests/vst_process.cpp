@@ -31,7 +31,7 @@ struct Process
     bool succeeded() const { DWORD code = 1; return GetExitCodeProcess(info.hProcess, &code) && code == 0; }
 };
 
-struct WindowSearch { DWORD pid; HWND window = nullptr; bool any = false; };
+struct WindowSearch { DWORD pid; HWND window = nullptr; bool any = false; const wchar_t* title = L"Hummingbird setup"; };
 BOOL CALLBACK findWindow(HWND window, LPARAM data)
 {
     auto& search = *reinterpret_cast<WindowSearch*>(data);
@@ -40,13 +40,13 @@ BOOL CALLBACK findWindow(HWND window, LPARAM data)
     wchar_t title[128]{};
     GetWindowTextW(window, title, 128);
     if (pid == search.pid && IsWindowVisible(window) &&
-        (search.any || std::wstring(title) == L"Hummingbird setup"))
+        (search.any || std::wstring(title) == search.title))
     { search.window = window; return FALSE; }
     return TRUE;
 }
-HWND windowFor(DWORD pid, bool any = false)
+HWND windowFor(DWORD pid, bool any = false, const wchar_t* title = L"Hummingbird setup")
 {
-    WindowSearch search{pid, nullptr, any};
+    WindowSearch search{pid, nullptr, any, title};
     EnumWindows(findWindow, reinterpret_cast<LPARAM>(&search));
     return search.window;
 }
@@ -55,7 +55,7 @@ std::vector<char> read(const std::filesystem::path& path)
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
-bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
+bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd, bool failFirst = false)
 {
     Process process;
     if (!process.start(host, plugin, cwd, true)) return false;
@@ -65,9 +65,33 @@ bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wst
         window = windowFor(process.info.dwProcessId);
         if (!window) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    bool retryOk = true;
+    if (window && failFirst)
+    {
+        const auto state = std::filesystem::path(cwd) / L"hummingbird_state.bin";
+        const auto previous = read(state);
+        const auto lock = CreateFileW(state.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, 0, nullptr);
+        if (lock == INVALID_HANDLE_VALUE) retryOk = false;
+        else
+        {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+            HWND alert = nullptr;
+            for (int i = 0; i < 300 && !process.exited() && !alert; ++i)
+            {
+                alert = windowFor(process.info.dwProcessId, false, L"Save failed");
+                if (!alert) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            retryOk = alert && !process.exited() && IsWindow(window) && read(state) == previous;
+            if (alert) PostMessageW(alert, WM_CLOSE, 0, 0);
+            CloseHandle(lock);
+            for (int i = 0; i < 100 && alert && IsWindow(alert); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
     if (window) PostMessageW(window, WM_CLOSE, 0, 0);
     if (!process.wait()) { process.terminate(); return false; }
-    return window && process.succeeded();
+    return window && retryOk && process.succeeded();
 }
 
 bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
@@ -156,6 +180,9 @@ int wmain(int argc, wchar_t** argv)
     ok &= secondRun;
     const auto second = read(state);
     ok &= !second.empty() && first != second;
+    const bool retryRun = guiRun(argv[1], argv[2], cwd.wstring(), true);
+    if (!retryRun) std::cerr << "GUI save retry failed\n";
+    ok &= retryRun;
     Process headless;
     if (headless.start(argv[1], argv[2], cwd.wstring(), false))
     {

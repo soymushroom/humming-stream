@@ -218,6 +218,16 @@ int main(int argc, char** argv)
         ok &= error == "PluginStateError" && file.loadFileAsData(after) &&
               original == after;
         failing.shutdown();
+        int attempts = 0;
+        bool closeDone = false, closeOk = true;
+        humming::PluginStateCoordinator retry(plugin, render, file,
+            [&](const juce::MemoryBlock&, const juce::File&) { return ++attempts > 1; });
+        retry.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        ok &= waitFor([&] { return closeDone; }) && !closeOk && !retry.busy();
+        closeDone = false;
+        retry.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        ok &= waitFor([&] { return closeDone; }) && closeOk && attempts == 2;
+        retry.shutdown();
         const auto lock = CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (lock == INVALID_HANDLE_VALUE) ok = false;

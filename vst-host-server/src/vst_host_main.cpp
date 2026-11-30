@@ -149,7 +149,17 @@ private:
     {
         if (!state_) { quit(); return; }
         state_->saveAndClose([this](bool ok) {
-            if (!ok) { std::cerr << "cannot save plugin state\n"; setApplicationReturnValue(1); }
+            if (!ok)
+            {
+                std::cerr << "cannot save plugin state\n";
+                if (window_)
+                {
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                           "Save failed", "The plugin state could not be saved.");
+                    return;
+                }
+                setApplicationReturnValue(1);
+            }
             quit();
         });
     }

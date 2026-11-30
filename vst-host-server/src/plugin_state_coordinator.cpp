@@ -81,7 +81,10 @@ void PluginStateCoordinator::finish(const std::shared_ptr<Request>& request, con
             if (request->cancelled)
                 request_ = std::make_shared<Request>();
             else
+            {
                 completion = std::move(onClose_);
+                if (!error.empty()) closing_ = false;
+            }
         }
         changed_.notify_all();
     }
