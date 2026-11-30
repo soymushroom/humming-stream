@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -42,21 +44,31 @@ int main(int argc, char** argv)
     juce::OwnedArray<juce::PluginDescription> types;
     formats.getFormat(0)->findAllTypesForFile(types, argv[1]);
     if (types.size() != 1) { std::cerr << "VST discovery failed\n"; return 3; }
-    std::unique_ptr<juce::AudioPluginInstance> plugin;
-    bool created = false;
-    juce::String loadError;
+    struct Creation {
+        std::unique_ptr<juce::AudioPluginInstance> plugin;
+        juce::String error;
+        bool done = false;
+    };
+    auto created = std::make_shared<Creation>();
     formats.createPluginInstanceAsync(*types[0], rate, block,
-        [&](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& error) {
-            plugin = std::move(p); loadError = error; created = true;
+        [created](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& error) {
+            created->plugin = std::move(p); created->error = error; created->done = true;
         });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!created && std::chrono::steady_clock::now() < deadline)
+    while (!created->done && std::chrono::steady_clock::now() < deadline)
         pumpMessages();
-    if (!created || !plugin) { std::cerr << "plugin create failed: " << loadError << '\n'; return 4; }
+    if (!created->done || !created->plugin) {
+        std::cerr << "plugin create failed: " << created->error << '\n'; return 4;
+    }
+    auto plugin = std::move(created->plugin);
     const bool synthetic = juce::String(argv[2]) == "-" &&
         juce::File(argv[1]).getFileName() == "Humming Synthetic.vst3";
     juce::MemoryBlock state;
-    if (!synthetic && (!juce::File(argv[2]).loadFileAsData(state) || state.getSize() == 0)) {
+    const juce::File stateFile(argv[2]);
+    if (!synthetic && (!stateFile.existsAsFile() || stateFile.getSize() <= 0 ||
+                       stateFile.getSize() > std::numeric_limits<int>::max() ||
+                       !stateFile.loadFileAsData(state) || state.getSize() == 0 ||
+                       state.getSize() > std::numeric_limits<int>::max())) {
         std::cerr << "state read failed\n"; return 5;
     }
     plugin->setRateAndBufferSizeDetails(rate, block);
