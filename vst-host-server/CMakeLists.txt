@@ -115,6 +115,8 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(humming_playback_runtime_test tests/playback_runtime.cpp)
   target_link_libraries(humming_playback_runtime_test PRIVATE humming_server_composition)
+  target_compile_definitions(humming_playback_runtime_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
   add_executable(humming_waiting_tempo_test tests/waiting_tempo.cpp)
   target_link_libraries(humming_waiting_tempo_test PRIVATE humming_tempo_timeline humming_realtime_midi)

@@ -130,7 +130,7 @@ synthetic integration test manually coordinates these steps: it drives real
 score commands, publishes plans, changes tempo at a fenced boundary and appends
 data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
-These tests do not install a target profile.
+The server does not install a target profile.
 
 `findAppended` detects the actual successor of the exhausted tail after a
 score-change notification, including coalesced writes. The worker must prepare
@@ -191,9 +191,11 @@ conflicting writes, failure, read-ahead, stop and shutdown.
 These are not yet a complete playback engine: arbitrary-block replanning
 (including MIDI pre-roll and sample-rounding collisions), non-silent behavior
 during fences, and actual server/VST render-thread connection remain incomplete.
-Tests use synthetic profiles only; #6 remains incomplete, and issues #3, #4
-and integrated hardware validation remain outstanding. Building the VST host
-is issue #8.
+Most tests use synthetic profiles. One also loads the partial target YAML and
+checks single-note MIDI ordering and duration through the playback runtime,
+without loading a plugin. #6 remains incomplete, and issues #3, #4 and
+integrated hardware validation remain outstanding. Building the VST host is
+issue #8.
 
 ## MIDI conversion boundary
 
