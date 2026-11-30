@@ -47,10 +47,14 @@ implementation limit not specified in the initial plan; longer inputs are reject
 
 `HummingbirdMidi` is a standalone conversion library, not connected to the score
 server or a plugin. It accepts an explicit in-memory fixed profile and rejects
-incomplete or invalid assignments. Test profiles are synthetic. No production
-YAML, target chord/key assignments, or Auto Sustain off value are supplied:
-issues #3 and #4 must establish them before a target profile can be completed.
-The existing server capabilities and score APIs are unchanged.
+incomplete or invalid assignments. `instruments/hummingbird.yaml` records the
+tested single-note instrument key, displayed Normal Key range, MIDI channel,
+velocity and Auto Sustain off value. It exposes no chords or strum articulations:
+their recognition observations are partial and issues #3 and #4 remain open.
+The 100 ms stage gap is a tested configuration, not a minimum. This profile is
+for the documented Kontakt state and is not proof of pitch alignment or release
+readiness. `loadHummingbirdProfile` loads the YAML; the existing server does not
+yet use it and its capabilities and score APIs are unchanged.
 
 The converter returns initialization CCs and per-note actions on a 1-based MIDI
 channel. Selection and shape NoteOns precede the score onset by one or two
@@ -70,6 +74,7 @@ state, verify Kontakt settings, or establish chord/single pitch alignment.
 - JUCE 8.0.10, fetched with CMake `FetchContent` at commit `3af3ce009f6a02f6fa651008fffb5b41743a9fab`.
 - SQLite 3.46.1, fetched as the official `sqlite-amalgamation-3460100.zip` archive with a SHA-256 hash.
 - IXWebSocket 11.4.5, fetched with CMake `FetchContent` at commit `c5a02f1066fb0fde48f80f51178429a27f689a39`.
+- yaml-cpp 0.8.0, fetched with CMake `FetchContent` at commit `f7320141120f720aecc4c32be25586e7da9eb978`.
 
 IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=OFF`, and `USE_ZLIB=OFF`. The future server is local-only and will bind to `ws://127.0.0.1:8765`. No system-wide installation is needed.
 
