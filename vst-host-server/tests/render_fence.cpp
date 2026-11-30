@@ -283,8 +283,9 @@ int main()
         if (rendered) fence.finishBlock();
     });
     after.join();
+    { auto lease = boundary.acquireEditLease(); }
     result = api.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(rendered && result["position"]["beatOffset"] == "1/150", "new tempo controls clock");
+    require(rendered && result["position"]["beatOffset"] == "1/150", "worker-synchronized clock uses new tempo");
 
     fence.acquire();
     const auto left = fence.remaining();
@@ -295,8 +296,10 @@ int main()
     require(renderer.render(PlaybackState::Playing, static_cast<std::uint32_t>(left), output, written),
             "render final score block");
     fence.finishBlock();
-    require(api.executeJson(R"({"type":"getPlaybackStatus"})")["error"]["code"] == "ReadAheadLimitReached",
-            "window exhaustion requires worker transition before another command");
+    require(api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing",
+            "status remains readable at an exhausted window");
+    require(api.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"]["code"] == "ReadAheadLimitReached",
+            "window exhaustion requires worker transition before editing the clock");
     boundary.reachedEnd();
     require(boundary.takeNotice(notice) && notice.state == PlaybackState::WaitingForData,
             "score end enters waiting");

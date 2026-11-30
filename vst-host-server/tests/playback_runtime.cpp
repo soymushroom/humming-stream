@@ -1,13 +1,18 @@
 #include "server_composition.h"
 #include "mcp_adapter.h"
+#include "local_api.h"
 #include "hummingbird_profile.h"
 #include "score_playback_plan.h"
+#include <ixwebsocket/IXGetFreePort.h>
+#include <ixwebsocket/IXNetSystem.h>
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <new>
 #include <thread>
 #include <vector>
@@ -40,6 +45,15 @@ template<class F> void eventually(F action, const char* message)
     require(false, message);
 }
 
+bool processedRender(PlaybackRuntime& runtime, std::uint32_t frames, std::span<RenderMidiEvent> output,
+                     std::size_t& written, std::uint32_t& consumed)
+{
+    std::uint64_t receipt = 0;
+    if (!runtime.render(frames, output, written, consumed, receipt)) return false;
+    runtime.acknowledgeProcessed(receipt);
+    return true;
+}
+
 void racesAndShutdown(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -60,7 +74,7 @@ void racesAndShutdown(const HummingbirdProfile& profile)
             std::uint32_t consumed = 0;
             while (active.load())
             {
-                if (runtime.render(64, output, written, consumed) && consumed) ++blocks;
+                if (processedRender(runtime, 64, output, written, consumed) && consumed) ++blocks;
                 std::this_thread::sleep_for(1ms);
             }
         });
@@ -94,10 +108,11 @@ void racesAndShutdown(const HummingbirdProfile& profile)
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
         std::uint32_t consumed = 0;
-        require(!failing.render(128, output, written, consumed), "worker error leaves transport fenced");
+        processedRender(failing, 128, output, written, consumed);
+        require(written == 0, "worker error emits no failed-plan MIDI");
         require(failing.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
                 "stop recovers failed worker");
-        eventually([&] { return failing.render(128, output, written, consumed) && failing.lastError().empty(); },
+        eventually([&] { return processedRender(failing, 128, output, written, consumed) && failing.lastError().empty(); },
                    "stop settles failed worker");
     }
     {
@@ -120,11 +135,11 @@ void serverInjection(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return configured.playback()->render(128, output, written, consumed); }, "server render start");
+    eventually([&] { return processedRender(*configured.playback(), 128, output, written, consumed); }, "server render start");
     require(written == 3 && output[2].number == 40, "server injection reaches audio host");
     require(configured.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "server stop command");
-    eventually([&] { return configured.playback()->render(128, output, written, consumed) && written == 1 && consumed == 0; },
+    eventually([&] { return processedRender(*configured.playback(), 128, output, written, consumed) && written == 1 && consumed == 0; },
                "server host receives stop cleanup");
 
     ServerComposition ordinary(":memory:");
@@ -180,8 +195,39 @@ void targetProfileScheduling()
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    require(!legacyRuntime.render(512, output, written, consumed) && written == 0,
-            "rejected legacy plan emits no MIDI");
+    const auto status = legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
+            static_cast<int>(status["lastError"]["revision"]) == 1 &&
+            status["lastError"]["position"]["measureId"] == juce::String(id) &&
+            status["lastError"]["details"][0]["measureId"] == juce::String(id) &&
+            static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
+            "legacy failure is visible at the API boundary");
+    processedRender(legacyRuntime, 512, output, written, consumed);
+    require(written == 0, "rejected legacy plan emits no MIDI");
+    require(legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                                id + R"(","beatOffset":"0/1"}})")["error"]["code"] == "InvalidPlaybackState",
+            "latched failure rejects restart");
+    const auto edited = legacyRuntime.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(static_cast<int>(edited["revision"]) == 2, "failed score remains editable");
+    const auto afterEdit = legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+    require(static_cast<int>(afterEdit["revision"]) == 2 &&
+            static_cast<int>(afterEdit["lastError"]["revision"]) == 1 &&
+            afterEdit["lastError"]["code"] == "UnsupportedNotation",
+            "editing does not erase the failed snapshot");
+    require(legacyRuntime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "explicit stop acknowledges failure");
+    eventually([&] {
+        processedRender(legacyRuntime, 512, output, written, consumed);
+        return legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+    }, "failure clears only after stop settles");
+    require(legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                                id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "corrected score can start after acknowledgement");
+    eventually([&] { return processedRender(legacyRuntime, 128, output, written, consumed); },
+               "corrected score renders");
+    require(written == 0 && legacyRuntime.lastError().empty(), "corrected score has no failed MIDI");
 }
 
 void readAheadWindows(const HummingbirdProfile& profile)
@@ -198,17 +244,17 @@ void readAheadWindows(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(97000, output, written, consumed); }, "render first window");
+    eventually([&] { return processedRender(runtime, 97000, output, written, consumed); }, "render first window");
     require(consumed == 96096 && written == 4 && output[2].number == 40,
             "first window stops exactly at measure end");
-    eventually([&] { return runtime.render(24100, output, written, consumed); }, "automatic next window");
+    eventually([&] { return processedRender(runtime, 24100, output, written, consumed); }, "automatic next window");
     require(consumed == 24100 && written == 3 && output[2].number == 41 &&
             output[2].sampleOffset == 24000, "worker replenishes the next bounded window");
     require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause window test");
-    eventually([&] { return runtime.render(30000, output, written, consumed); }, "render paused block");
+    eventually([&] { return processedRender(runtime, 30000, output, written, consumed); }, "render paused block");
     require(consumed == 30000 && written == 0, "paused block freezes held voice");
     require(runtime.commands().executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume window test");
-    eventually([&] { return runtime.render(23901, output, written, consumed); }, "resume window block");
+    eventually([&] { return processedRender(runtime, 23901, output, written, consumed); }, "resume window block");
     require(written == 1 && output[0].number == 41 && output[0].message == MidiMessage::noteOff &&
             output[0].sampleOffset == 23900, "resume preserves paused duration");
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
@@ -241,7 +287,7 @@ void spanningReadAhead(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(128, output, written, consumed); }, "spanning onset");
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "spanning onset");
     require(written == 3 && output[2].number == 40 && consumed == 128, "spanning onset is rendered");
     auto changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":2})");
     require(static_cast<int>(changed["revision"]) == 3 && changed["position"]["beatOffset"] == "1/750",
@@ -249,14 +295,14 @@ void spanningReadAhead(const HummingbirdProfile& profile)
     changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
     require(static_cast<int>(changed["revision"]) == 4 && changed["position"]["beatOffset"] == "1/750",
             "coalesced tempo changes preserve the same boundary");
-    eventually([&] { return runtime.render(130000, output, written, consumed); }, "spanning first window");
+    eventually([&] { return processedRender(runtime, 130000, output, written, consumed); }, "spanning first window");
     require(written == 0 && consumed == 127957, "voice survives the retimed first window");
-    eventually([&] { return runtime.render(16000, output, written, consumed); }, "spanning next window");
+    eventually([&] { return processedRender(runtime, 16000, output, written, consumed); }, "spanning next window");
     require(written == 0 && consumed == 16000, "spanning voice crosses the window");
     changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":4})");
     require(static_cast<int>(changed["revision"]) == 5 && changed["position"]["measureId"] == second &&
             changed["position"]["beatOffset"] == "1/2", "spanning tempo uses next unrendered position");
-    eventually([&] { return runtime.render(60001, output, written, consumed); }, "spanning replan");
+    eventually([&] { return processedRender(runtime, 60001, output, written, consumed); }, "spanning replan");
     require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40 &&
             output[0].sampleOffset == 60000, "spanning note ends according to revised tempo");
 }
@@ -274,19 +320,19 @@ void spanningAppendedWindows(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(96096, output, written, consumed); }, "render to waiting");
+    eventually([&] { return processedRender(runtime, 96096, output, written, consumed); }, "render to waiting");
     eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
                "enter waiting with long voice");
-    require(runtime.render(12000, output, written, consumed) && written == 0, "advance voice during waiting");
+    require(processedRender(runtime, 12000, output, written, consumed) && written == 0, "advance voice during waiting");
     const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
     require(static_cast<int>(appended["revision"]) == 2, "append two windows");
     const auto third = appended["inserted"][1]["id"].toString().toStdString();
     const auto changed = commands.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
                                               third + R"(","beatOffset":"0/1"},"bpm":60}],"deletePoints":[],"expectedRevision":2})");
     require(static_cast<int>(changed["revision"]) == 3, "set tempo beyond appended read-ahead");
-    eventually([&] { return runtime.render(96000, output, written, consumed); }, "resume first appended window");
+    eventually([&] { return processedRender(runtime, 96000, output, written, consumed); }, "resume first appended window");
     require(consumed == 96000 && written == 0, "held voice survives appended window");
-    eventually([&] { return runtime.render(72001, output, written, consumed); }, "resume second appended window");
+    eventually([&] { return processedRender(runtime, 72001, output, written, consumed); }, "resume second appended window");
     require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40 &&
             output[0].sampleOffset == 72000, "future appended tempo controls held note end");
 }
@@ -306,10 +352,10 @@ void spanningSeek(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(72096, output, written, consumed); }, "restore spanning note");
+    eventually([&] { return processedRender(runtime, 72096, output, written, consumed); }, "restore spanning note");
     require(written == 3 && output[2].message == MidiMessage::noteOn &&
             output[2].number == 40 && output[2].sampleOffset == 96, "held note restored at seek");
-    eventually([&] { return runtime.render(72001, output, written, consumed); }, "render restored ending");
+    eventually([&] { return processedRender(runtime, 72001, output, written, consumed); }, "render restored ending");
     require(written == 1 && output[0].message == MidiMessage::noteOff &&
             output[0].number == 40 && output[0].sampleOffset == 72000,
             "restored note uses tempo beyond the seek window");
@@ -328,19 +374,21 @@ void failedEditCapture(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(128, output, written, consumed); }, "render before rejected edit");
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "render before rejected edit");
     const auto rejected = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
                                                first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
     require(rejected["error"]["code"] == "PlaybackConflict", "rendered measure edit rejected");
-    require(runtime.render(24000, output, written, consumed) && written == 0, "render after rejected edit");
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed); },
+               "render after rejected edit");
+    require(written == 0, "no MIDI after rejected edit");
     const auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
     require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "751/750",
             "tempo uses position after rejected edit");
-    eventually([&] { return runtime.render(150000, output, written, consumed); }, "render retimed tail");
+    eventually([&] { return processedRender(runtime, 150000, output, written, consumed); }, "render retimed tail");
     require(consumed == 143936 && written == 0, "voice remains active at tail");
     eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
                "wait after rejected edit");
-    require(runtime.render(96001, output, written, consumed) && written == 1 &&
+    require(processedRender(runtime, 96001, output, written, consumed) && written == 1 &&
             output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 96000,
             "failed edit did not leave a stale voice capture");
 }
@@ -359,12 +407,140 @@ void stopAfterWindowFailure(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return runtime.render(96096, output, written, consumed); }, "render before failure");
+    eventually([&] { return processedRender(runtime, 96096, output, written, consumed); }, "render before failure");
     eventually([&] { return !runtime.lastError().empty(); }, "continuation failure surfaced");
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "stop works after a failed exhausted window");
     eventually([&] { return runtime.shutdownReady() && runtime.lastError().empty(); },
                "failed window can shut down cleanly");
+}
+
+void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
+{
+    HummingbirdMidi fullConverter(profile);
+    ScoreStream stream(":memory:", fullConverter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before unsupported continuation");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t initialReceipt = 0;
+    eventually([&] { return runtime.render(96096, output, written, consumed, initialReceipt); },
+               "render active voice");
+    require(written == 3 && output[2].number == 40 && output[2].message == MidiMessage::noteOn,
+            "voice remains active at window end");
+    runtime.acknowledgeProcessed(initialReceipt);
+    eventually([&] { return !runtime.lastError().empty(); }, "unsupported continuation fails");
+    McpAdapter mcp(commands);
+    const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getPlaybackStatus","arguments":{}}})");
+    require(response.has_value(), "MCP status response");
+    const auto wrapped = juce::JSON::parse(*response);
+    const auto status = juce::JSON::parse(wrapped["result"]["content"][0]["text"].toString());
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
+            status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id),
+            "MCP exposes the stopped continuation failure");
+    require(ix::initNetSystem(), "initialize websocket network");
+    {
+        const auto port = ix::getFreePort();
+        require(port > 0, "obtain websocket test port");
+        LocalApi server(commands, port);
+        require(server.start(), "start websocket test server");
+        ix::WebSocket client;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool opened = false, received = false;
+        std::string reply;
+        client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+        client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+            std::lock_guard lock(mutex);
+            if (message->type == ix::WebSocketMessageType::Open) opened = true;
+            if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+            cv.notify_all();
+        });
+        client.start();
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, 15s, [&] { return opened; }), "websocket connection");
+        }
+        auto call = [&](const std::string& command) {
+            {
+                std::lock_guard lock(mutex);
+                received = false;
+            }
+            client.sendText(command);
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, 15s, [&] { return received; }), "websocket response");
+            return juce::JSON::parse(reply);
+        };
+        const auto wsStatus = call(R"({"type":"getPlaybackStatus"})");
+        require(wsStatus["state"] == status["state"] && wsStatus["lastError"]["code"] == status["lastError"]["code"] &&
+                wsStatus["lastError"]["details"][0]["measureId"] == status["lastError"]["details"][0]["measureId"],
+                "websocket and MCP expose the same failure");
+        const auto restart = call(R"({"type":"startPlayback","position":{"measureId":")" +
+                                  batch.inserted[0].id + R"(","beatOffset":"0/1"}})");
+        require(restart["error"]["code"] == "InvalidPlaybackState", "websocket rejects restart");
+        client.stop();
+    }
+    ix::uninitNetSystem();
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "acknowledge failure");
+    require(!commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+            "stop acceptance alone does not clear failure");
+    std::uint64_t cleanupReceipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, cleanupReceipt) && written != 0; },
+               "emit active voice cleanup");
+    require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40,
+            "failed continuation releases existing note without new note-on");
+    runtime.acknowledgeProcessed(initialReceipt);
+    require(!runtime.shutdownReady() &&
+            !commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+            "stale acknowledgement does not complete cleanup");
+    std::uint64_t blockedReceipt = 0;
+    require(!runtime.render(128, output, written, consumed, blockedReceipt),
+            "unprocessed cleanup blocks later plugin blocks");
+    runtime.acknowledgeProcessed(cleanupReceipt);
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(); },
+               "failure clears after cleanup");
+    require(processedRender(runtime, 128, output, written, consumed) && written == 0 && consumed == 128,
+            "PCM timeline continues after failure cleanup");
+}
+
+void stopDuringPluginBlock(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "6/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                           id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start in-flight test");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t playingReceipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, playingReceipt); }, "begin plugin block");
+    require(written == 3 && output[2].message == MidiMessage::noteOn, "block contains active note");
+    require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop accepted while plugin block is pending");
+    require(!runtime.shutdownReady(), "pending block prevents shutdown");
+    std::uint64_t cleanupReceipt = 0;
+    require(!runtime.render(128, output, written, consumed, cleanupReceipt),
+            "cleanup cannot overtake the in-flight block");
+    runtime.acknowledgeProcessed(playingReceipt);
+    eventually([&] { return runtime.render(128, output, written, consumed, cleanupReceipt) && written != 0; },
+               "cleanup follows processed block");
+    require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40,
+            "stop releases the in-flight note");
+    require(!runtime.shutdownReady(), "unacknowledged cleanup prevents shutdown");
+    runtime.acknowledgeProcessed(cleanupReceipt);
+    eventually([&] { return runtime.shutdownReady(); }, "processed cleanup completes shutdown");
 }
 
 int main()
@@ -391,13 +567,17 @@ int main()
         std::uint32_t consumed = 0;
         auto render = [&](std::uint32_t frames) {
             rendering = true;
-            const auto ok = runtime.render(frames, output, written, consumed);
+            const auto ok = processedRender(runtime, frames, output, written, consumed);
             rendering = false;
             return ok;
         };
         eventually([&] { return render(128); }, "automatic start");
         require(written == 3 && output[2].number == 40 && output[2].sampleOffset == 96,
                 "injected profile reaches mock renderer");
+        eventually([&] {
+            const auto playingStatus = api.executeJson(R"({"type":"getPlaybackStatus"})");
+            return playingStatus["position"]["beatOffset"] == "1/750" && playingStatus["lastError"].isVoid();
+        }, "worker updates playback position without status-side clock tracking");
         auto result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
         require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/750",
                 "tempo command captures next unrendered sample");
@@ -405,7 +585,8 @@ int main()
         require(consumed == 191936, "block is split exactly at the score boundary");
         eventually([&] { return api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
                    "automatic score end");
-        require(render(12000) && written == 0, "held note advances while waiting");
+        eventually([&] { return render(12000); }, "held note advances while waiting");
+        require(written == 0, "waiting block contains no MIDI");
         result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":2})");
         require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "4/1",
                 "waiting tempo command");
@@ -422,7 +603,8 @@ int main()
         eventually([&] { return render(40000); }, "replan after waiting");
         require(written == 3 && output[2].number == 41 && output[2].sampleOffset == 36000,
                 "future onset uses new tempo");
-        require(render(8001) && written == 1 && output[0].number == 40 &&
+        eventually([&] { return render(8001); }, "render waiting note end");
+        require(written == 1 && output[0].number == 40 &&
                 output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 8000,
                 "replan preserves time already spent waiting by the held note");
         require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop");
@@ -442,4 +624,6 @@ int main()
     serverInjection(profile);
     readAheadWindows(profile);
     stopAfterWindowFailure(profile);
+    releaseActiveVoiceAfterFailure(profile);
+    stopDuringPluginBlock(profile);
 }

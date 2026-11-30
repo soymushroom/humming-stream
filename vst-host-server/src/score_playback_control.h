@@ -21,6 +21,7 @@ public:
     bool pause() noexcept { return state_.pause(); }
     bool resume(PlaybackEffects& effects) noexcept { return state_.resume(effects); }
     PlaybackEffects stop();
+    PlaybackEffects failStop();
     PlaybackEffects skip(SkipDirection direction, std::size_t count);
     // Called off-thread after receiving an acknowledged next-unrendered position.
     void acknowledgeNextUnrendered(const ScorePosition& position);

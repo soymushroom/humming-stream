@@ -28,7 +28,9 @@ public:
     ScorePlaybackBoundary(ScoreStream& stream, RenderFence& fence);
     std::unique_ptr<PlaybackLease> acquireEditLease() override;
     std::unique_ptr<PlaybackLease> acquireStopLease() override;
+    std::unique_ptr<PlaybackLease> acquireStatusLease() override;
     PlaybackStatus status() override;
+    std::string errorMessage() const;
     void start(const ScorePosition&) override;
     void pause() override;
     void resume() override;
@@ -64,6 +66,7 @@ private:
     std::unique_ptr<PlaybackLease> acquireWorkerLease();
     void synchronizeClock();
     void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
+    void failLocked(const ScoreError&);
     void reachedEndLocked();
     bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t);
     bool room() const noexcept;
@@ -76,8 +79,11 @@ private:
     std::string clockLastMeasure_;
     std::optional<std::string> waitingTail_;
     std::function<void()> beforeChange_;
+    std::optional<ScoreError> lastError_;
+    bool clearErrorOnStop_ = false;
     std::uint64_t preRoll_ = 0;
-    std::mutex mutex_;
+    std::uint64_t clockEpoch_ = 0, clockSyncedSamples_ = 0;
+    mutable std::mutex mutex_;
     static constexpr std::uint32_t capacity = 32;
     std::array<PlaybackNotice, capacity> notices_{};
     std::atomic<std::uint32_t> write_{0}, read_{0};

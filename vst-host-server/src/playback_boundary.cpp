@@ -48,6 +48,10 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
 {
     return acquireWorkerLease();
 }
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStatusLease()
+{
+    return acquireWorkerLease();
+}
 void ScorePlaybackBoundary::synchronizeClock()
 {
     if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
@@ -62,9 +66,28 @@ void ScorePlaybackBoundary::synchronizeClock()
             const auto rendered = static_cast<std::int64_t>(samples - preRoll_);
             control_.acknowledgeRenderBoundary(*next, clock_->lastRenderedMeasure(clockOrigin_, rendered));
         }
+        clockSyncedSamples_ = samples;
     }
 }
-PlaybackStatus ScorePlaybackBoundary::status() { return {name(control_.state()), control_.position()}; }
+PlaybackStatus ScorePlaybackBoundary::status() { return {name(control_.state()), control_.position(), lastError_}; }
+std::string ScorePlaybackBoundary::errorMessage() const
+{
+    std::lock_guard lock(mutex_);
+    return lastError_ ? lastError_->what() : "";
+}
+void ScorePlaybackBoundary::failLocked(const ScoreError& error)
+{
+    const bool wasStopped = control_.state() == PlaybackState::Stopped;
+    lastError_ = error;
+    clearErrorOnStop_ = false;
+    control_.failStop();
+    waitingTail_.reset();
+    clock_.reset();
+    if (fence_) fence_->suspend();
+    stopSettled_.store(false, std::memory_order_release);
+    renderState_.store(PlaybackState::Stopped, std::memory_order_release);
+    if (!wasStopped) generation_.fetch_add(1, std::memory_order_release);
+}
 bool ScorePlaybackBoundary::room() const noexcept
 {
     return write_.load(std::memory_order_relaxed) - read_.load(std::memory_order_acquire) < capacity;
@@ -79,6 +102,7 @@ void ScorePlaybackBoundary::publish(PlaybackEffects effects) noexcept
 }
 void ScorePlaybackBoundary::start(const ScorePosition& position)
 {
+    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
     waitingTail_.reset();
@@ -93,6 +117,7 @@ void ScorePlaybackBoundary::pause()
 }
 void ScorePlaybackBoundary::resume()
 {
+    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     PlaybackEffects effects;
     if (!control_.resume(effects)) throw ScoreError("InvalidPlaybackState", "cannot resume");
@@ -102,6 +127,7 @@ void ScorePlaybackBoundary::stop()
 {
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
+    clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
     if (fence_) { fence_->suspend(); clock_.reset(); }
     stopSettled_.store(false, std::memory_order_release);
@@ -109,6 +135,7 @@ void ScorePlaybackBoundary::stop()
 }
 void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
 {
+    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
     if (fence_) { fence_->suspend(); clock_.reset(); }
@@ -160,6 +187,8 @@ void ScorePlaybackBoundary::configureClockLocked(const ReadAhead& snapshot, cons
     clockOrigin_ = origin;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = preRollSamples;
+    ++clockEpoch_;
+    clockSyncedSamples_ = 0;
     clock_ = std::move(clock);
     fence_->reset(preRollSamples + static_cast<std::uint64_t>(length));
     fence_->resume();
@@ -247,6 +276,8 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = 0;
+    ++clockEpoch_;
+    clockSyncedSamples_ = 0;
     clock_ = std::move(clock);
     fence_->reset(static_cast<std::uint64_t>(length));
     publish({});

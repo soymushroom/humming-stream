@@ -25,8 +25,7 @@ void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std
           !capabilities.singleNoteArticulations.contains(note.articulation) || note.articulation != "normal")) ||
         (note.kind == "chord" &&
          (!knownArticulation(note.articulation) || chord == capabilities.chords.end() ||
-          !chord->second.contains(note.articulation))) ||
-        (note.kind != "singleNote" && note.kind != "chord");
+          !chord->second.contains(note.articulation)));
     auto candidate = note;
     candidate.beatOffset = "0/1";
     const auto errors = validateMeasure({source.measureId, "", {"1/4", {candidate}}}, capabilities);
