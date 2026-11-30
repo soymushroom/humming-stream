@@ -163,7 +163,13 @@ void targetProfileScheduling()
     {
         bool rejected = false;
         try { prepareScorePlan(legacy, converter, {id, offset}, 2, 48000, 4800, 16, PlanMode::startOrSeek); }
-        catch (const ScoreError&) { rejected = true; }
+        catch (const ScoreError& error)
+        {
+            rejected = error.code == "UnsupportedNotation" && error.revision == 1 &&
+                       error.position && error.position->measureId == id &&
+                       error.position->beatOffset == "0/1" && error.details.size() == 1 &&
+                       error.details[0].measureId == id && error.details[0].noteIndex == 0;
+        }
         require(rejected, "legacy note is rejected on start or held-note seek");
     }
     PlaybackRuntime legacyRuntime(legacy, {profile, 48000, 4800, 2, 16});

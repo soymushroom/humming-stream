@@ -14,6 +14,33 @@ std::int64_t add(std::int64_t a, std::int64_t b)
         throw ScoreError("PlaybackLimitReached", "sample position exceeds range");
     return a + b;
 }
+
+void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std::size_t index,
+                         std::int64_t revision, const NotationCapabilities& capabilities)
+{
+    const auto chord = capabilities.chords.find(note.notation);
+    const bool unsupported =
+        (note.kind == "singleNote" &&
+         (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
+          !capabilities.singleNoteArticulations.contains(note.articulation) || note.articulation != "normal")) ||
+        (note.kind == "chord" &&
+         (!knownArticulation(note.articulation) || chord == capabilities.chords.end() ||
+          !chord->second.contains(note.articulation))) ||
+        (note.kind != "singleNote" && note.kind != "chord");
+    auto candidate = note;
+    candidate.beatOffset = "0/1";
+    const auto errors = validateMeasure({source.measureId, "", {"1/4", {candidate}}}, capabilities);
+    if (!errors.empty())
+    {
+        std::vector<ValidationError> details;
+        for (const auto& error : errors) details.push_back({source.measureId, index, error.reason});
+        ScoreError failure(unsupported ? "UnsupportedNotation" : "InvalidScore",
+                           unsupported ? "unsupported score notation" : "invalid saved score", std::move(details));
+        failure.revision = revision;
+        failure.position = source;
+        throw failure;
+    }
+}
 }
 
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
@@ -44,6 +71,8 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             throw ScoreError("RevisionConflict", "held notes and snapshot differ");
         for (const auto& note : held.notes)
         {
+            validatePlannedNote(note.note, note.start, note.noteIndex, snapshot->revision,
+                                converter.capabilities());
             const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, position,
                                                           note.remainingDuration, sampleRate);
             if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
@@ -67,12 +96,14 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
     }
 
     for (const auto& measure : snapshot->measures)
-        for (const auto& note : measure.data.notes)
+        for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
         {
+            const auto& note = measure.data.notes[i];
             if (measure.id == position.measureId && compareOffsets(note.beatOffset, position.beatOffset) < 0)
                 continue;
             if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "note limit reached");
             const ScorePosition start{measure.id, note.beatOffset};
+            validatePlannedNote(note, start, i, snapshot->revision, converter.capabilities());
             const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
             const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
                                                           note.duration, sampleRate);

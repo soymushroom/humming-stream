@@ -27,6 +27,8 @@ struct ScoreError : std::runtime_error
     ScoreError(std::string code, std::string message, std::vector<ValidationError> details = {});
     std::string code;
     std::vector<ValidationError> details;
+    std::optional<std::int64_t> revision;
+    std::optional<ScorePosition> position;
 };
 
 struct BatchResult
