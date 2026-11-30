@@ -688,6 +688,40 @@ void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)
             status["position"]["beatOffset"] == "1/750", "processed history survives skip and stop");
 }
 
+void staleReceiptCannotRewindAfterSkip(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before successful skip");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t oldReceipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, oldReceipt); }, "generate old block");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "skip while old block is in flight");
+    runtime.acknowledgeProcessed(oldReceipt);
+    eventually([&] {
+        return processedRender(runtime, 128, output, written, consumed) && consumed == 128;
+    }, "process new plan");
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["position"]["measureId"] == juce::String(measures.inserted[1].id) &&
+               status["position"]["beatOffset"] == "1/750";
+    }, "new plan position confirmed");
+    runtime.acknowledgeProcessed(oldReceipt);
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["position"]["measureId"] == juce::String(measures.inserted[1].id) &&
+            status["position"]["beatOffset"] == "1/750", "duplicate old receipt cannot rewind new position");
+}
+
 void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
 {
     const auto file = juce::File::createTempFile(".sqlite");
@@ -841,6 +875,7 @@ int main()
     failedSkipKeepsConfirmedPosition(profile, true);
     failedAppendedWindowKeepsTail(profile);
     stoppedInFlightBlockKeepsHistory(profile);
+    staleReceiptCannotRewindAfterSkip(profile);
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
