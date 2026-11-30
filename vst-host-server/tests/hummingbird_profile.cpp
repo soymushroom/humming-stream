@@ -30,23 +30,20 @@ int main()
     const auto init = target.initialization();
     require(init.size() == 2 && init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto capabilities = target.capabilities();
-    require(capabilities.chords.empty() && capabilities.singleNotes.contains("E3") &&
-            capabilities.singleNotes.contains("C7") && !capabilities.singleNotes.contains("D#3") &&
-            !capabilities.singleNotes.contains("C#7"), "target capabilities");
-    const auto actions = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
-    require(actions.size() == 4 && actions[0].number == 40 && actions[2].number == 64 &&
-            actions[0].offset.count() == -100000, "target conversion");
+    require(capabilities.chords.empty() && capabilities.singleNotes.empty(), "target capabilities");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "normal"}); },
+            "unverified single pitch");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumDown"}); }, "unverified chord");
     rejects([] { loadHummingbirdProfile("missing-profile.yaml"); }, "missing file");
 
     const std::string fixture = R"yaml(
-schemaVersion: 1
+schemaVersion: 2
 instrumentId: hummingbird
 midi:
   channel: 5
   velocity: 96
   stageGapMs: 10
-  singleNoteRange: {min: 40, max: 100}
+  singleNoteMappings: {}
   chordShapeKeys: {shape1: 19}
   strumKeys: {fullDown: 25}
   controllers: {autoSustain: 54}
@@ -71,7 +68,7 @@ articulations:
     auto invalid = fixture;
     invalid.replace(invalid.find("autoSustainOff: 127"), 19, "autoSustainOff: 0");
     rejects([&] { parseHummingbirdProfile(invalid); }, "invalid sustain off");
-    invalid = fixture + "\nschemaVersion: 1\n";
+    invalid = fixture + "\nschemaVersion: 2\n";
     rejects([&] { parseHummingbirdProfile(invalid); }, "duplicate profile field");
     invalid = fixture + "\nunexpected: 1\n";
     rejects([&] { parseHummingbirdProfile(invalid); }, "unknown profile field");
@@ -84,6 +81,15 @@ articulations:
     invalid = fixture;
     invalid.replace(invalid.find("shape1: 19"), 10, "shape1: 128");
     rejects([&] { parseHummingbirdProfile(invalid); }, "invalid unused MIDI key");
+    invalid = fixture;
+    invalid.replace(invalid.find("schemaVersion: 2"), 16, "schemaVersion: 1");
+    rejects([&] { parseHummingbirdProfile(invalid); }, "legacy profile version");
+    invalid = fixture;
+    invalid.replace(invalid.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {E3: 64}");
+    rejects([&] { parseHummingbirdProfile(invalid); }, "unimplemented pitch mapping");
+    invalid = fixture;
+    invalid.erase(invalid.find("  singleNoteMappings: {}\n"), 25);
+    rejects([&] { parseHummingbirdProfile(invalid); }, "missing pitch mapping must not default");
     rejects([&] { parseHummingbirdProfile(fixture + "\n---\n{}\n"); }, "multiple documents");
     rejects([] { parseHummingbirdProfile("schemaVersion: ["); }, "invalid YAML");
 }

@@ -1,6 +1,7 @@
 #include "server_composition.h"
 #include "mcp_adapter.h"
 #include "hummingbird_profile.h"
+#include "score_playback_plan.h"
 
 #include <array>
 #include <atomic>
@@ -138,44 +139,43 @@ void serverInjection(const HummingbirdProfile& profile)
 void targetProfileScheduling()
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
-    HummingbirdMidi converter(profile);
-    ScoreStream stream(":memory:", converter.capabilities());
-    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
-        {"0/1", "1/2", "singleNote", "E3", "normal"}}}}}}, 0).inserted[0].id;
-    PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 16});
-    const auto init = runtime.initialization();
+    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 16});
+    const auto init = server.playback()->initialization();
     require(init.size() == 2 && init[0].number == 24 && init[0].value == 0 &&
             init[1].number == 54 && init[1].value == 127, "target initialization");
-    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                         id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
-            "target start");
-    struct Observed { std::uint64_t sample; RenderMidiEvent event; };
-    std::vector<Observed> seen;
-    std::uint64_t frame = 0;
+    const auto caps = server.commands().executeJson(R"({"type":"getNotationCapabilities"})");
+    require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
+            caps["singleNoteRange"].isVoid(), "unverified pitches are not advertised");
+    const auto result = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]})");
+    require(!result["error"].isVoid(), "unverified target pitch is rejected");
+    const auto empty = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(static_cast<int>(empty["revision"]) == 1, "rejected pitch leaves revision unchanged");
+    const auto fallback = ServerComposition(":memory:").commands().executeJson(R"({"type":"getNotationCapabilities"})");
+    require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
+            fallback["singleNoteRange"].isVoid(), "fallback does not advertise unverified pitches");
+
+    ScoreStream legacy(":memory:", NotationCapabilities{{}, {"E3"}, {"normal"}});
+    const auto id = legacy.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "2/1", "singleNote", "E3", "normal"}}}}}}, 0).inserted[0].id;
+    require(legacy.getMeasure(id).data.notes[0].notation == "E3", "legacy notation remains readable");
+    HummingbirdMidi converter(profile);
+    for (const auto* offset : {"0/1", "1/1"})
+    {
+        bool rejected = false;
+        try { prepareScorePlan(legacy, converter, {id, offset}, 2, 48000, 4800, 16, PlanMode::startOrSeek); }
+        catch (const ScoreError&) { rejected = true; }
+        require(rejected, "legacy note is rejected on start or held-note seek");
+    }
+    PlaybackRuntime legacyRuntime(legacy, {profile, 48000, 4800, 2, 16});
+    const auto started = legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                                               id + R"(","beatOffset":"0/1"}})");
+    require(started["error"].isVoid(), "legacy start reaches planning");
+    eventually([&] { return !legacyRuntime.lastError().empty(); }, "legacy planning is rejected");
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    while (frame < 17408)
-    {
-        eventually([&] { return runtime.render(512, output, written, consumed) && consumed; },
-                   "target render");
-        for (std::size_t i = 0; i < written; ++i)
-            seen.push_back({frame + output[i].sampleOffset, output[i]});
-        frame += consumed;
-    }
-    require(seen.size() == 4 &&
-            seen[0].sample == 0 && seen[0].event.message == MidiMessage::noteOn &&
-            seen[0].event.number == 40 &&
-            seen[1].sample == 4800 && seen[1].event.message == MidiMessage::noteOff &&
-            seen[1].event.number == 40 &&
-            seen[2].sample == 4800 && seen[2].event.message == MidiMessage::noteOn &&
-            seen[2].event.number == 64 &&
-            seen[3].sample == 16800 && seen[3].event.message == MidiMessage::noteOff &&
-            seen[3].event.number == 64, "target selection and score duration");
-    for (const auto& event : seen) require(event.event.channel == 1, "target MIDI channel");
-    require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
-            "target stop");
-    eventually([&] { return runtime.shutdownReady(); }, "target stop settled");
+    require(!legacyRuntime.render(512, output, written, consumed) && written == 0,
+            "rejected legacy plan emits no MIDI");
 }
 
 void readAheadWindows(const HummingbirdProfile& profile)

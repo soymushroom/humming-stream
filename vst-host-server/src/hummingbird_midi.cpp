@@ -21,8 +21,10 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
 {
     check(profile_.channel >= 1 && profile_.channel <= 16, "invalid MIDI channel");
     check(profile_.velocity >= 1 && profile_.velocity <= 127, "invalid velocity");
-    check(midiByte(profile_.singleInstrumentKey) && midiByte(profile_.singleMinPitch) &&
-          midiByte(profile_.singleMaxPitch) && profile_.singleMinPitch <= profile_.singleMaxPitch,
+    check(midiByte(profile_.singleInstrumentKey) &&
+          ((profile_.singleMinPitch == -1 && profile_.singleMaxPitch == -1) ||
+           (midiByte(profile_.singleMinPitch) && midiByte(profile_.singleMaxPitch) &&
+            profile_.singleMinPitch <= profile_.singleMaxPitch)),
           "invalid single-note configuration");
     check(midiByte(profile_.autoSustainOff), "missing or invalid Auto Sustain off value");
     check(profile_.stageGap.count() > 0 &&

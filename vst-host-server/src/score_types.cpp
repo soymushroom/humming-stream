@@ -126,18 +126,7 @@ bool knownArticulation(const std::string& articulation)
 
 NotationCapabilities documentedHummingbirdCapabilities()
 {
-    NotationCapabilities result;
-    result.singleNoteArticulations.insert("normal");
-    for (char letter : std::string("ABCDEFG"))
-        for (const auto* accidental : {"", "#", "b"})
-            for (int octave = -2; octave <= 8; ++octave)
-            {
-                const auto name = std::string(1, letter) + accidental + std::to_string(octave);
-                const auto p = singleNotePitch(name);
-                // Manual p.16: Normal Key E3–C7; E1 = MIDI 40.
-                if (p && *p >= 64 && *p <= 108) result.singleNotes.insert(name);
-            }
-    return result;
+    return {};
 }
 
 bool validPositionOffset(const std::string& value, const std::string& timeSignature)
