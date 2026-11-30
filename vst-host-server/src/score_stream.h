@@ -91,6 +91,13 @@ struct EditGuard
     bool playbackActive = false;
 };
 
+enum class SkipDirection { previous, next };
+struct NavigationResult
+{
+    std::optional<ScorePosition> position;
+    std::int64_t revision;
+};
+
 class ScoreStream
 {
 public:
@@ -103,6 +110,10 @@ public:
     std::int64_t revision();
     Measure getMeasure(const std::string& id);
     MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);
+    // Control thread only: these read SQLite and may load an archived measure.
+    NavigationResult firstPosition();
+    NavigationResult skipPosition(const ScorePosition& current, SkipDirection direction,
+                                  std::size_t measureCount);
     TempoMap getTempoMap();
     std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
                                 const std::vector<ScorePosition>& deletePoints,

@@ -18,16 +18,26 @@ struct PlaybackLease
 };
 
 // Implementations hold the playback owner's lock for the lifetime of a lease.
-// All other methods are called while that lease is held, and scoreChanged must
-// only signal nonblocking work; it runs after a committed write.
+// All other methods are called while that lease is held. beforeScoreChange runs
+// before a write; scoreChanged only signals work after a committed write.
 class PlaybackBoundary
 {
 public:
     virtual ~PlaybackBoundary() = default;
     virtual std::unique_ptr<PlaybackLease> acquireEditLease() = 0;
+    // Stop can proceed even when no current score position is available.
+    virtual std::unique_ptr<PlaybackLease> acquireStopLease() { return acquireEditLease(); }
     virtual PlaybackStatus status() = 0;
     virtual void start(const ScorePosition&) = 0;
+    virtual void pause() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void resume() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void stop() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void skip(SkipDirection, std::size_t)
+    {
+        throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
+    }
     virtual ScorePosition nextUnrenderedPosition() = 0;
+    virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;
 };
 

@@ -179,6 +179,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
             const auto revision = numberInteger(property(command, "expectedRevision"));
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            playback.beforeScoreChange();
             auto batch = stream.applyScoreBatch(ops, revision, lease->guard);
             playback.scoreChanged();
             put(result, "revision", integer(batch.revision));
@@ -202,19 +204,41 @@ juce::var ScoreCommands::execute(const juce::var& command)
         {
             fields(command, {"type", "defaultBpm", "upsertPoints", "deletePoints", "expectedRevision"});
             const auto bpm = number(property(command, "defaultBpm"));
+            if (bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
             std::vector<TempoPoint> upserts;
             auto values = property(command, "upsertPoints");
             for (const auto& p : array(values))
             {
                 fields(p, {"position", "bpm"});
                 upserts.push_back({position(property(p, "position")), number(property(p, "bpm"))});
+                if (upserts.back().bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
             }
             std::vector<ScorePosition> deletes;
             values = property(command, "deletePoints");
             for (const auto& p : array(values)) deletes.push_back(position(p));
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
-            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, numberInteger(property(command, "expectedRevision")));
+            const auto expected = numberInteger(property(command, "expectedRevision"));
+            if (stream.revision() != expected) throw ScoreError("RevisionConflict", "stale revision");
+            if (lease->guard.playbackActive)
+            {
+                if (bpm != stream.getTempoMap().defaultBpm)
+                    throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
+                const auto next = playback.nextUnrenderedPosition();
+                const auto current = stream.getMeasure(next.measureId);
+                const auto guard = [&](const ScorePosition& target) {
+                    const auto measure = stream.getMeasure(target.measureId);
+                    if (!validTempoPositionOffset(target.beatOffset, measure.data.timeSignature))
+                        throw ScoreError("InvalidPosition", "invalid tempo position");
+                    if (measure.orderKey < current.orderKey ||
+                        (measure.orderKey == current.orderKey && compareOffsets(target.beatOffset, next.beatOffset) < 0))
+                        throw ScoreError("PlaybackConflict", "cannot edit a rendered tempo position");
+                };
+                for (const auto& point : upserts) guard(point.position);
+                for (const auto& point : deletes) guard(point);
+            }
+            playback.beforeScoreChange();
+            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, expected);
             playback.scoreChanged();
             put(result, "revision", integer(revision));
         }
@@ -228,6 +252,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             const auto next = playback.nextUnrenderedPosition();
             const auto map = stream.getTempoMap();
+            playback.beforeScoreChange();
             const auto updated = stream.updateTempoMap(map.defaultBpm, {{next, bpm}}, {}, revision);
             playback.scoreChanged();
             put(result, "revision", integer(updated)); put(result, "position", positionJson(next));
@@ -251,6 +276,28 @@ juce::var ScoreCommands::execute(const juce::var& command)
             const auto m = stream.getMeasure(p.measureId);
             if (!validPositionOffset(p.beatOffset, m.data.timeSignature)) throw ScoreError("InvalidPosition", "invalid playback position");
             playback.start(p);
+        }
+        else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
+        {
+            fields(command, {"type"});
+            auto lease = type == "stopPlayback" ? playback.acquireStopLease() : playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (type == "pausePlayback") playback.pause();
+            else if (type == "resumePlayback") playback.resume();
+            else playback.stop();
+        }
+        else if (type == "skipPlayback")
+        {
+            fields(command, {"type", "direction", "measureCount"});
+            const auto direction = string(property(command, "direction"));
+            const auto count = numberInteger(property(command, "measureCount"));
+            if ((direction != "previous" && direction != "next") ||
+                (count != 1 && count != 4 && count != 8))
+                throw ScoreError("InvalidArgument", "invalid skip direction or count");
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            playback.skip(direction == "previous" ? SkipDirection::previous : SkipDirection::next,
+                          static_cast<std::size_t>(count));
         }
         else if (type == "getNotationCapabilities")
         {

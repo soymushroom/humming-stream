@@ -80,7 +80,7 @@ void exec(sqlite3* db, const char* sql)
 class Transaction
 {
 public:
-    explicit Transaction(sqlite3* d) : db(d) { exec(db, "BEGIN IMMEDIATE"); }
+    explicit Transaction(sqlite3* d, bool write = true) : db(d) { exec(db, write ? "BEGIN IMMEDIATE" : "BEGIN"); }
     ~Transaction() { if (!done) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
     void commit() { exec(db, "COMMIT"); done = true; }
 private:
@@ -495,6 +495,42 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
     return page;
 }
 
+NavigationResult ScoreStream::firstPosition()
+{
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
+    NavigationResult result{std::nullopt, impl->revision()};
+    Statement q(impl->db, "SELECT id FROM measures ORDER BY order_key LIMIT 1");
+    if (q.step()) result.position = ScorePosition{q.text(0), "0/1"};
+    transaction.commit();
+    return result;
+}
+
+NavigationResult ScoreStream::skipPosition(const ScorePosition& current, SkipDirection direction,
+                                           std::size_t measureCount)
+{
+    if (measureCount != 1 && measureCount != 4 && measureCount != 8)
+        throw ScoreError("InvalidArgument", "skip count must be 1, 4 or 8");
+    if (direction != SkipDirection::previous && direction != SkipDirection::next)
+        throw ScoreError("InvalidArgument", "invalid skip direction");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
+    const auto measure = impl->get(current.measureId);
+    if (!validPositionOffset(current.beatOffset, measure.data.timeSignature))
+        throw ScoreError("InvalidPosition", "invalid playback position");
+    const auto key = impl->key(current.measureId);
+    Statement q(impl->db, direction == SkipDirection::next
+        ? "SELECT id FROM measures WHERE order_key>? ORDER BY order_key ASC LIMIT ?"
+        : "SELECT id FROM measures WHERE order_key<? ORDER BY order_key DESC LIMIT ?");
+    q.integer(1, key);
+    q.integer(2, static_cast<Key>(measureCount));
+    std::string destination = current.measureId;
+    while (q.step()) destination = q.text(0);
+    NavigationResult result{ScorePosition{std::move(destination), "0/1"}, impl->revision()};
+    transaction.commit();
+    return result;
+}
+
 TempoMap ScoreStream::getTempoMap()
 {
     std::lock_guard lock(impl->mutex);
@@ -546,7 +582,7 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
             q.text(1, position.measureId);
             while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
         }
-        if (!validPositionOffset(position.beatOffset, it->second.timeSignature))
+        if (!validTempoPositionOffset(position.beatOffset, it->second.timeSignature))
             throw ScoreError("InvalidPosition", "invalid tempo point position");
         return it->second;
     };
@@ -779,7 +815,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
         points.text(1, id);
         while (points.step())
-            if (!validPositionOffset(points.text(0), measure.data.timeSignature))
+            if (!validTempoPositionOffset(points.text(0), measure.data.timeSignature))
                 errors.push_back({id, std::nullopt, "tempo point outside measure"});
     }
     if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));

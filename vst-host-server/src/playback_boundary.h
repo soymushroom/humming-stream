@@ -1,0 +1,93 @@
+#pragma once
+
+#include "score_commands.h"
+#include "score_playback_control.h"
+#include "render_fence.h"
+#include "tempo_timeline.h"
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <mutex>
+
+namespace humming
+{
+struct PlaybackNotice
+{
+    PlaybackState state;
+    bool endNotes;
+    bool restoreNotes;
+};
+
+// Command-thread producer, render-thread consumer. Position acknowledgements
+// must be made off-thread at a host-established render-block fence.
+class ScorePlaybackBoundary : public PlaybackBoundary
+{
+public:
+    explicit ScorePlaybackBoundary(ScoreStream& stream);
+    ScorePlaybackBoundary(ScoreStream& stream, RenderFence& fence);
+    std::unique_ptr<PlaybackLease> acquireEditLease() override;
+    std::unique_ptr<PlaybackLease> acquireStopLease() override;
+    PlaybackStatus status() override;
+    void start(const ScorePosition&) override;
+    void pause() override;
+    void resume() override;
+    void stop() override;
+    void skip(SkipDirection, std::size_t) override;
+    ScorePosition nextUnrenderedPosition() override;
+    void beforeScoreChange() override;
+    void scoreChanged() noexcept override;
+
+    void acknowledgeNextUnrendered(const ScorePosition& position);
+    void reachedEnd();
+    bool notifyAppended(const ScorePosition& firstNewPosition);
+    // Worker only after a score-change notification: compare the actual
+    // successor of the exhausted tail, not the type of the last command.
+    bool detectAppended();
+    std::optional<NavigationResult> findAppended();
+    // Called after the render maintenance callback installed the candidate.
+    // Stale candidates leave the transport suspended and waiting.
+    bool completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
+                          std::int64_t sampleRate);
+    // Worker only after retiming waiting voices and invalidating stale plans.
+    bool completeWaitingTempo(std::int64_t revision);
+    bool takeNotice(PlaybackNotice& notice) noexcept;
+    bool takeScoreChange() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
+
+    // Worker only, after the corresponding plan has been installed through a
+    // render maintenance callback. Resumes blocks only for the current revision.
+    void configureClock(const ReadAhead& snapshot, const ScorePosition& origin,
+                        std::int64_t sampleRate, std::uint64_t preRollSamples);
+
+private:
+    friend class PlaybackRuntime;
+    std::unique_ptr<PlaybackLease> acquireWorkerLease();
+    void synchronizeClock();
+    void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
+    void reachedEndLocked();
+    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t);
+    bool room() const noexcept;
+    void publish(PlaybackEffects effects) noexcept;
+    ScorePlaybackControl control_;
+    ScoreStream& stream_;
+    RenderFence* fence_ = nullptr;
+    std::unique_ptr<TempoTimeline> clock_;
+    ScorePosition clockOrigin_;
+    std::string clockLastMeasure_;
+    std::optional<std::string> waitingTail_;
+    std::function<void()> beforeChange_;
+    std::uint64_t preRoll_ = 0;
+    std::mutex mutex_;
+    static constexpr std::uint32_t capacity = 32;
+    std::array<PlaybackNotice, capacity> notices_{};
+    std::atomic<std::uint32_t> write_{0}, read_{0};
+    std::atomic<bool> changed_{false};
+    std::atomic<std::uint64_t> generation_{0};
+    std::atomic<PlaybackState> renderState_{PlaybackState::Stopped};
+    std::atomic<bool> stopSettled_{true};
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<PlaybackState>::is_always_lock_free);
+};
+}

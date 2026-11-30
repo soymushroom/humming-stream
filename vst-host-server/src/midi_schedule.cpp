@@ -1,0 +1,113 @@
+#include "midi_schedule.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace humming
+{
+namespace
+{
+std::int64_t offsetSamples(std::chrono::microseconds offset, std::int64_t sampleRate)
+{
+    const long double value = static_cast<long double>(offset.count()) *
+                              static_cast<long double>(sampleRate) / 1000000.0L;
+    if (value <= static_cast<long double>(std::numeric_limits<std::int64_t>::min()) ||
+        value >= static_cast<long double>(std::numeric_limits<std::int64_t>::max()))
+        throw std::invalid_argument("MIDI offset exceeds sample range");
+    const auto result = static_cast<std::int64_t>(std::round(value));
+    if (offset.count() != 0 && result == 0)
+        throw std::invalid_argument("sample rate cannot represent MIDI stage gap");
+    return result;
+}
+
+std::int64_t add(std::int64_t a, std::int64_t b)
+{
+    if ((b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) ||
+        (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b))
+        throw std::invalid_argument("MIDI sample position overflow");
+    return a + b;
+}
+}
+
+MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
+                           std::span<const TimedScoreNote> notes,
+                           std::int64_t sampleRate, std::size_t maxEvents)
+{
+    if (sampleRate <= 0 || maxEvents == 0)
+        throw std::invalid_argument("invalid schedule limits");
+    std::vector<std::pair<std::int64_t, std::int64_t>> selections;
+    for (const auto& note : notes)
+    {
+        if (note.onsetSample < 0 || note.endSample <= note.onsetSample)
+            throw std::invalid_argument("invalid note sample range");
+        const auto actions = converter.convert(note.note);
+        if (actions.size() > maxEvents - events_.size())
+            throw std::invalid_argument("MIDI schedule capacity exceeded");
+        auto selectionStart = note.onsetSample;
+        std::optional<std::pair<std::chrono::microseconds, std::int64_t>> previousStage;
+        for (const auto& action : actions)
+        {
+            const auto anchor = action.anchor == MidiAnchor::onset ? note.onsetSample : note.endSample;
+            const auto sample = add(anchor, offsetSamples(action.offset, sampleRate));
+            if (sample < 0) throw std::invalid_argument("insufficient MIDI pre-roll");
+            if (action.anchor == MidiAnchor::onset)
+            {
+                if (previousStage && action.offset > previousStage->first &&
+                    sample <= previousStage->second)
+                    throw std::invalid_argument("sample rate cannot separate MIDI stages");
+                previousStage = std::make_pair(action.offset, sample);
+            }
+            if (action.role == MidiRole::selection || action.role == MidiRole::shape)
+                selectionStart = std::min(selectionStart, sample);
+            events_.push_back({sample, action.message, action.role, action.channel,
+                               action.number, action.value});
+        }
+        selections.emplace_back(selectionStart, note.onsetSample);
+    }
+
+    std::sort(selections.begin(), selections.end());
+    for (std::size_t i = 1; i < selections.size(); ++i)
+        if (selections[i].first <= selections[i - 1].second)
+            throw std::invalid_argument("overlapping MIDI selection sequences");
+
+    std::stable_sort(events_.begin(), events_.end(),
+                     [](const auto& a, const auto& b) { return a.sample < b.sample; });
+    bool active[16][128]{};
+    for (const auto& event : events_)
+    {
+        auto& key = active[event.channel - 1][event.number];
+        if (event.message == MidiMessage::noteOn)
+        {
+            if (key) throw std::invalid_argument("overlapping MIDI keys");
+            key = true;
+        }
+        else if (event.message == MidiMessage::noteOff)
+        {
+            if (!key) throw std::invalid_argument("unmatched MIDI note off");
+            key = false;
+        }
+    }
+}
+
+MidiScheduleCursor::MidiScheduleCursor(const MidiSchedule& schedule) noexcept
+    : events_(schedule.events()) {}
+
+bool MidiScheduleCursor::render(std::int64_t blockStart, std::int64_t blockLength,
+                                std::span<ScheduledMidi> output, std::size_t& written) noexcept
+{
+    written = 0;
+    if (blockStart != nextBlockStart_ || blockLength <= 0 ||
+        blockStart > std::numeric_limits<std::int64_t>::max() - blockLength)
+        return false;
+    const auto end = blockStart + blockLength;
+    auto last = next_;
+    while (last < events_.size() && events_[last].sample < end) ++last;
+    if (last - next_ > output.size()) return false;
+    while (next_ < last) output[written++] = events_[next_++];
+    nextBlockStart_ = end;
+    return true;
+}
+}

@@ -3,8 +3,9 @@
 This directory contains the backend bootstrap, score validation, and an initial
 SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
 The WebSocket and MCP adapters share a command dispatcher. Playback and the
-plugin host are not implemented yet; playback commands requiring the engine
-return `PlaybackUnavailable`.
+plugin host are not enabled in the ordinary server; playback commands requiring
+the engine return `PlaybackUnavailable` unless a host explicitly injects a
+profile and render callback.
 
 The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
 and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
@@ -42,6 +43,159 @@ being present in the supplied capabilities. The representable MIDI range is
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.
+Tempo points may additionally use the exact end offset of a measure, so a
+waiting tempo change can be stored at the next unrendered boundary. This does
+not make the end offset valid for note starts or playback seeks. If an end point
+and the next measure's zero point coincide, the latter takes precedence.
+
+## MIDI scheduling building block
+
+`MidiSchedule` converts control-thread-supplied onset and end sample positions
+into a bounded immutable event sequence. The caller must resolve score
+positions and tempo, include pre-roll, and ensure the window contains every
+relevant note. Conflicting channel-wide selection sequences, overlapping MIDI
+keys, insufficient pre-roll, unrepresentable stage gaps, and capacity overflow
+are rejected rather than retimed. These conservative checks are not a complete
+voice-management policy.
+
+`MidiScheduleCursor` copies events into caller-owned storage in half-open,
+consecutive render blocks without allocation, locking, I/O, or releasing
+ownership. A too-small output buffer leaves the cursor unchanged.
+`MidiScheduleHandoff` is a two-slot SPSC ownership handoff, bounded by event
+count. The render consumer must release each view only after all cursors using
+it have stopped; schedule destruction and handoff teardown occur off the render
+thread. Publication and replacement also occur off the render thread.
+
+`PlaybackStateMachine` models control-thread state transitions and returns
+note-ending/restoration intentions. Its caller must resolve and validate
+positions, supply actual append notifications, and apply those effects.
+
+`ScorePlaybackControl` is an isolated control-thread prototype using
+`ScoreStream`: it validates seeks, resolves and clamps 1/4/8-measure skips,
+tracks a conservative started-measure high-water mark for edit guards, resumes
+after an append, reads bounded snapshots and stores tempo at a supplied
+next-unrendered position. Every score writer and control operation must be
+serialized by the same owner. The supplied position is only reliable if the
+future render owner acknowledges it at a safe block boundary. This prototype is
+not wired into the production server.
+
+`findHeldNotes` scans from the score head one bounded snapshot at a time,
+detects revision changes and computes remaining beat durations exactly across
+time signatures. It rejects active-note capacity exhaustion or arithmetic
+exceeding 4096 bits; the scan can take time proportional to score length.
+`TempoTimeline` integrates tempo points from a bounded snapshot using exact
+fractional beats and the stored binary BPM values, rounding only the final
+sample count. To avoid accumulated rounding drift, compute event positions
+from the same origin. Arithmetic exceeding 4096 bits and durations beyond the
+snapshot are rejected by the single-snapshot methods. Worker-side score-duration
+and inverse-sample helpers traverse revision-checked bounded snapshots for
+notes spanning multiple windows, summing exactly before sample rounding;
+they extrapolate only at the actual score tail. Long durations may require
+scanning many windows off the render thread. `prepareRestorationFromTempo` combines the timeline with held-note
+candidates and the MIDI converter to create a handoff-ready plan. It uses the
+same conservative MIDI conflict checks, so simultaneous restorations can be
+rejected. The caller must ensure the snapshot remains current.
+
+`RealtimeVoices` is a fixed-capacity trigger-note ledger with no allocation or
+I/O on render calls. It advances pending note ends during `WaitingForData`,
+freezes them during pause, and accepts block-boundary retiming. Its caller
+must supply tempo-resolved durations, publish retiming at a safe block boundary
+and manage transitions. `MidiRenderPlan` and `RealtimeMidi` combine ordered
+selection/shape messages with this ledger; `RenderPlanHandoff` offers a bounded
+SPSC handoff. A plan must be detached or replaced before its view is released.
+Ordinary replacement requires its setup/trigger events to have drained; fenced
+tempo replanning can cancel pending events and release an in-flight selection
+without ending trigger voices. A mock plugin test checks sample-offset output.
+
+`ScorePlaybackBoundary` connects the typed command dispatcher to the control
+prototype and a bounded nonblocking SPSC notice queue. An optional `RenderFence`
+serializes a command lease with an in-flight render block; control may wait,
+but a render callback never waits. A score write suspends subsequent blocks
+until the worker installs a current plan and configures its clock. A refused
+block does not advance transport; the host must define how to handle its audio.
+While playback is active, tempo-map updates may touch only points at or after
+the next unrendered position and cannot change the default tempo.
+The bounded clock converts rendered sample counts back to score positions off
+the render thread, including tempo and measure changes. At a window end the
+worker must replenish or enter waiting before further commands can use the
+clock. The ordinary executable supplies no playback configuration and still
+reports playback unavailable.
+
+`prepareScorePlan` performs bounded `readAhead`, tempo integration and held-note
+lookup on a worker using an explicitly supplied profile. A revision-tagged plan
+and bounded retimes can be published through `ScorePlanHandoff`; the render
+owner installs it without I/O or allocation. The worker must check that the
+revision remains current and the host must establish a block fence. The
+synthetic integration test manually coordinates these steps: it drives real
+score commands, publishes plans, changes tempo at a fenced boundary and appends
+data after waiting while a note remains held. A separately linked render-only
+test has no SQLite or network dependency and checks render-thread allocations.
+The server does not install a target profile.
+
+`findAppended` detects the actual successor of the exhausted tail after a
+score-change notification, including coalesced writes. The worker must prepare
+and install the plan, then `completeAppended` rechecks its revision before
+resuming. A concurrent test runs those steps with a synthetic profile; the
+worker detects changes through notifications. `prepareWaitingRetimes` scales the
+fenced, actual remaining voice samples when a waiting tempo changes, including
+notes already due. It rounds each conversion to a sample, so repeated changes
+can accumulate rounding. The fenced `setPlaybackTempo` command now stores a
+point at the exhausted measure's end and suspends the renderer. The synthetic
+worker snapshots voices and applies retiming in maintenance callbacks, rejects
+stale queued plans, then calls `completeWaitingTempo` only for the current
+revision without an appended successor. When a successor exists,
+`prepareWaitingContinuationRetimes` maps the actual remaining waiting-time
+samples through its tempo timeline, and a continuation install applies those
+retimes atomically. The worker must keep rendering fenced from snapshot through
+installation, track which tempo has actually been applied to the voices, and
+retry if a later revision invalidates its work.
+
+`ServerComposition` is the C++ injection boundary used by the executable. With
+no options it constructs the existing score-only server. A host may explicitly
+supply `PlaybackRuntimeOptions` containing a complete profile, sample rate,
+pre-roll and bounded read-ahead/event limits. It must use the composition's
+`commands()` for all score writes and its `playback()` for the audio callback;
+direct writes through another database connection bypass notifications and
+are unsupported. The host must deliver `initialization()` before playback.
+The profile source and its hardware verification are the host's responsibility;
+no unverified values are installed by this repository.
+
+The runtime owns an automatic worker that serializes commands, read-ahead,
+revision checks and plan changes under a block fence. The render callback
+performs no SQLite, filesystem, network or allocation work and never waits on
+the worker. The worker temporarily owns the render state only while holding that
+exclusive fence; render calls during this work are refused. `render()` reports
+the number of frames actually consumed: it can stop at a window boundary, or
+return zero consumed while delivering cleanup events. The host must dispatch
+those events, handle refused or partial audio without advancing the score for
+the remainder, and retry after the worker advances. This is not a guarantee of
+gap-free audio. On worker failure `lastError()` reports the error and the fence
+remains suspended until a subsequent command; unsupported scheduling is never
+silently shifted.
+Before a score write, the command owner captures remaining active-voice beat
+durations against the old revision while the render fence is held. This allows
+tempo replanning to traverse later windows even after the tempo map changes;
+coalesced writes retain the original capture. A rejected write is recaptured
+after further rendering. This scan may delay commands and refuse audio blocks.
+Trigger NoteOff is represented in the voice ledger, not in the plan's pending
+event list: an active held note alone does not prevent continuation install.
+Genuine unrendered selection or trigger events still prevent detach.
+
+To shut down gracefully, send `stopPlayback`, keep rendering and delivering
+cleanup events until `shutdownReady()` is true, then stop callbacks and destroy
+the composition. Destruction joins the worker but cannot deliver MIDI to a
+host that has already stopped callbacks. A test injects a synthetic profile
+through this same composition, exercises MCP commands and mock render output,
+conflicting writes, failure, read-ahead, stop and shutdown.
+
+These are not yet a complete playback engine: arbitrary-block replanning
+(including MIDI pre-roll and sample-rounding collisions), non-silent behavior
+during fences, and actual server/VST render-thread connection remain incomplete.
+Most tests use synthetic profiles. One also loads the partial target YAML and
+checks single-note MIDI ordering and duration through the playback runtime,
+without loading a plugin. #6 remains incomplete, and issues #3, #4 and
+integrated hardware validation remain outstanding. Building the VST host is
+issue #8.
 
 ## MIDI conversion boundary
 

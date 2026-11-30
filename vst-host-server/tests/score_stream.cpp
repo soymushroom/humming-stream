@@ -88,7 +88,7 @@ int main()
         expect("RevisionConflict", [&] { stream.updateTempoMap(100, {}, {}, tempoRevision - 1); });
         expect("InvalidTempo", [&] { stream.updateTempoMap(0, {}, {}, tempoRevision); });
         expect("InvalidTempo", [&] { stream.updateTempoMap(100, {{{first, "0/1"}, std::numeric_limits<double>::infinity()}}, {}, tempoRevision); });
-        expect("InvalidPosition", [&] { stream.updateTempoMap(100, {{{first, "4/1"}, 100}}, {}, tempoRevision); });
+        expect("InvalidPosition", [&] { stream.updateTempoMap(100, {{{first, "5/1"}, 100}}, {}, tempoRevision); });
         MeasureData shorter{"1/16", {}};
         expect("InvalidScore", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {shorter}}}, tempoRevision); });
         require(stream.revision() == tempoRevision && stream.getTempoMap().defaultBpm == 96.5, "invalid tempo and score roll back");
@@ -98,10 +98,15 @@ int main()
         tempo = stream.getTempoMap();
         require(tempo.points.size() == 1000 && tempo.points.front().bpm == 101 &&
                 tempo.points.back().bpm == 1100, "bulk tempo upserts preserve exact position ordering");
+        stream.updateTempoMap(96.5, {{{last, "4/1"}, 75}}, {}, stream.revision());
     }
     {
         ScoreStream a(path, capabilities), b(path, capabilities);
         require(a.getMeasure(first).id == first, "reopen persisted score");
+        const auto persistedTempo = a.getTempoMap();
+        require(persistedTempo.points.back().position.measureId == last &&
+                persistedTempo.points.back().position.beatOffset == "4/1" &&
+                persistedTempo.points.back().bpm == 75, "tail tempo survives reopen");
         const auto rev = a.revision();
         std::atomic<int> success{0}, conflict{0};
         auto write = [&](ScoreStream& s) {
@@ -111,6 +116,10 @@ int main()
         std::thread t1(write, std::ref(a)), t2(write, std::ref(b));
         t1.join(); t2.join();
         require(success == 1 && conflict == 1, "concurrent stale write rejected");
+        const auto next = a.skipPosition({last, "0/1"}, SkipDirection::next, 1);
+        require(next.position && next.position->measureId != last &&
+                a.readAhead(next.position->measureId, 1)->initialBpm == 75,
+                "appended bar inherits persisted tail tempo");
     }
     std::remove(path.c_str());
     std::remove((path + "-wal").c_str());

@@ -1,0 +1,119 @@
+#include "score_playback_control.h"
+
+#include <type_traits>
+#include <utility>
+
+namespace humming
+{
+void ScorePlaybackControl::validatePosition(const ScorePosition& position)
+{
+    const auto measure = stream_.getMeasure(position.measureId);
+    if (!validPositionOffset(position.beatOffset, measure.data.timeSignature))
+        throw ScoreError("InvalidPosition", "invalid playback position");
+}
+
+EditGuard ScorePlaybackControl::editGuard() const
+{
+    if (state_.state() == PlaybackState::Stopped || !startedThrough_) return {};
+    return {*startedThrough_, true};
+}
+
+void ScorePlaybackControl::rememberStarted(const std::string& measureId)
+{
+    const auto candidate = stream_.getMeasure(measureId);
+    if (!startedThrough_ || stream_.getMeasure(*startedThrough_).orderKey < candidate.orderKey)
+        startedThrough_ = measureId;
+}
+
+PlaybackEffects ScorePlaybackControl::start(const ScorePosition& position)
+{
+    validatePosition(position);
+    rememberStarted(position.measureId);
+    return state_.start(position);
+}
+
+PlaybackEffects ScorePlaybackControl::stop()
+{
+    auto result = state_.stop(stream_.firstPosition().position);
+    startedThrough_.reset();
+    return result;
+}
+
+PlaybackEffects ScorePlaybackControl::skip(SkipDirection direction, std::size_t count)
+{
+    if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");
+    const auto target = stream_.skipPosition(*state_.position(), direction, count);
+    if (state_.state() != PlaybackState::Stopped) rememberStarted(target.position->measureId);
+    return state_.skip(*target.position);
+}
+
+void ScorePlaybackControl::acknowledgeNextUnrendered(const ScorePosition& position)
+{
+    if (state_.state() != PlaybackState::Playing)
+        throw ScoreError("InvalidPlaybackState", "playback is not playing");
+    validatePosition(position);
+    rememberStarted(position.measureId);
+    state_.advance(position);
+}
+void ScorePlaybackControl::acknowledgeRenderBoundary(const ScorePosition& position,
+                                                      const std::string& lastRenderedMeasure)
+{
+    if (state_.state() != PlaybackState::Playing)
+        throw ScoreError("InvalidPlaybackState", "playback is not playing");
+    validatePosition(position);
+    rememberStarted(lastRenderedMeasure);
+    state_.advance(position);
+}
+
+bool ScorePlaybackControl::appended(const ScorePosition& firstNewPosition)
+{
+    validatePosition(firstNewPosition);
+    if (!state_.appended(firstNewPosition)) return false;
+    startedThrough_ = firstNewPosition.measureId;
+    return true;
+}
+
+BatchResult ScorePlaybackControl::applyScoreBatch(const std::vector<ScoreOperation>& operations,
+                                                   std::int64_t expectedRevision)
+{
+    auto result = stream_.applyScoreBatch(operations, expectedRevision, editGuard());
+    std::size_t insertedIndex = 0;
+    for (const auto& operation : operations)
+    {
+        bool append = false;
+        std::size_t count = 0;
+        std::visit([&](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<T, AppendMeasures>) { append = true; count = value.measures.size(); }
+            else if constexpr (std::is_same_v<T, InsertMeasuresBefore>) count = value.measures.size();
+        }, operation);
+        if (append && count != 0)
+        {
+            if (state_.appended({result.inserted[insertedIndex].id, "0/1"}))
+                startedThrough_ = result.inserted[insertedIndex].id;
+            break;
+        }
+        insertedIndex += count;
+    }
+    return result;
+}
+
+std::int64_t ScorePlaybackControl::setPlaybackTempo(double bpm, std::int64_t expectedRevision)
+{
+    if (!state_.position()) throw ScoreError("InvalidPosition", "no next-unrendered position");
+    const auto map = stream_.getTempoMap();
+    return stream_.updateTempoMap(map.defaultBpm, {{*state_.position(), bpm}}, {}, expectedRevision);
+}
+
+std::shared_ptr<const ReadAhead> ScorePlaybackControl::readAhead(std::size_t count)
+{
+    if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");
+    return stream_.readAhead(state_.position()->measureId, count);
+}
+
+HeldNotes ScorePlaybackControl::heldNotes(std::size_t maxActiveNotes)
+{
+    if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");
+    return findHeldNotes(stream_, *state_.position(), maxActiveNotes);
+}
+}

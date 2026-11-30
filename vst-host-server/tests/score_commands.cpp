@@ -28,12 +28,19 @@ public:
     }
     PlaybackStatus status() override { return {"WaitingForData", std::nullopt}; }
     void start(const ScorePosition& p) override { started = p; }
+    void pause() override { ++pauses; }
+    void resume() override { ++resumes; }
+    void stop() override { ++stops; }
+    void skip(SkipDirection direction, std::size_t count) override { skipDirection = direction; skipCount = count; }
     ScorePosition nextUnrenderedPosition() override { return next; }
     void scoreChanged() noexcept override { ++changes; }
     EditGuard guard;
     ScorePosition next;
     ScorePosition started;
     int changes = 0;
+    int pauses = 0, resumes = 0, stops = 0;
+    SkipDirection skipDirection = SkipDirection::previous;
+    std::size_t skipCount = 0;
 };
 
 int main()
@@ -66,6 +73,17 @@ int main()
     require(playback.started.measureId == id, "playback boundary receives valid position");
     result = call(R"({"type":"getPlaybackStatus"})");
     require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 3, "playback status revision");
+    call(R"({"type":"pausePlayback"})");
+    call(R"({"type":"resumePlayback"})");
+    call(R"({"type":"stopPlayback"})");
+    call(R"({"type":"skipPlayback","direction":"next","measureCount":4})");
+    require(playback.pauses == 1 && playback.resumes == 1 && playback.stops == 1 &&
+            playback.skipDirection == SkipDirection::next && playback.skipCount == 4 &&
+            stream.revision() == 3, "playback commands preserve score revision");
+    result = call(R"({"type":"skipPlayback","direction":"next","measureCount":2})");
+    require(result["error"]["code"] == "InvalidArgument" && playback.skipCount == 4, "invalid skip rejected");
+    result = call(R"({"type":"pausePlayback","requestId":"x"})");
+    require(result["error"]["code"] == "InvalidArgument" && playback.pauses == 1, "pause rejects requestId");
     result = call(R"({"type":"getNotationCapabilities"})");
     require(result["chords"].isArray() && result["singleNotes"].isArray(), "capabilities");
     result = call(R"({"type":"getStorageMetrics"})");
@@ -83,6 +101,10 @@ int main()
     require(!mcp.handleLine(R"({"jsonrpc":"2.0","method":"notifications/initialized"})"), "MCP notification");
     answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})");
     require(answer && juce::JSON::parse(*answer)["result"]["tools"].isArray(), "MCP tools list");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"skipPlayback","arguments":{"direction":"previous","measureCount":8}}})");
+    require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
+            playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
+            "MCP and JSON share skip behavior");
     answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
     require(!static_cast<bool>(rpc["result"]["isError"]), "MCP write");

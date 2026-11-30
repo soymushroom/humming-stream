@@ -1,0 +1,273 @@
+#include "playback_boundary.h"
+#include "beat_fraction.h"
+
+#include <limits>
+
+namespace humming
+{
+namespace
+{
+struct LockedLease : PlaybackLease
+{
+    explicit LockedLease(std::mutex& mutex, RenderFence* renderFence) : lock(mutex), fence(renderFence)
+    {
+        if (fence) fence->acquire();
+    }
+    ~LockedLease() override { if (fence) fence->release(); }
+    std::unique_lock<std::mutex> lock;
+    RenderFence* fence;
+};
+const char* name(PlaybackState state)
+{
+    switch (state)
+    {
+        case PlaybackState::Playing: return "Playing";
+        case PlaybackState::Paused: return "Paused";
+        case PlaybackState::Stopped: return "Stopped";
+        case PlaybackState::WaitingForData: return "WaitingForData";
+    }
+    return "WaitingForData";
+}
+}
+
+ScorePlaybackBoundary::ScorePlaybackBoundary(ScoreStream& stream) : control_(stream), stream_(stream) {}
+ScorePlaybackBoundary::ScorePlaybackBoundary(ScoreStream& stream, RenderFence& fence)
+    : control_(stream), stream_(stream), fence_(&fence) {}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
+{
+    auto lease = std::make_unique<LockedLease>(mutex_, fence_);
+    synchronizeClock();
+    lease->guard = control_.editGuard();
+    return lease;
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
+{
+    return std::make_unique<LockedLease>(mutex_, fence_);
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
+{
+    return acquireWorkerLease();
+}
+void ScorePlaybackBoundary::synchronizeClock()
+{
+    if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
+    {
+        if (fence_->remaining() == 0)
+            throw ScoreError("ReadAheadLimitReached", "worker must advance the playback window");
+        const auto samples = fence_->samples();
+        if (samples > preRoll_)
+        {
+            const auto next = clock_->positionAtSample(clockOrigin_, static_cast<std::int64_t>(samples - preRoll_));
+            if (!next) throw ScoreError("ReadAheadLimitReached", "worker must advance the playback window");
+            const auto rendered = static_cast<std::int64_t>(samples - preRoll_);
+            control_.acknowledgeRenderBoundary(*next, clock_->lastRenderedMeasure(clockOrigin_, rendered));
+        }
+    }
+}
+PlaybackStatus ScorePlaybackBoundary::status() { return {name(control_.state()), control_.position()}; }
+bool ScorePlaybackBoundary::room() const noexcept
+{
+    return write_.load(std::memory_order_relaxed) - read_.load(std::memory_order_acquire) < capacity;
+}
+void ScorePlaybackBoundary::publish(PlaybackEffects effects) noexcept
+{
+    const auto index = write_.load(std::memory_order_relaxed);
+    notices_[index % capacity] = {control_.state(), effects.endNotes, effects.restoreNotes};
+    write_.store(index + 1, std::memory_order_release);
+    renderState_.store(control_.state(), std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
+}
+void ScorePlaybackBoundary::start(const ScorePosition& position)
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    const auto effects = control_.start(position);
+    waitingTail_.reset();
+    if (fence_) { fence_->suspend(); clock_.reset(); }
+    publish(effects);
+}
+void ScorePlaybackBoundary::pause()
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    if (!control_.pause()) throw ScoreError("InvalidPlaybackState", "cannot pause");
+    publish({});
+}
+void ScorePlaybackBoundary::resume()
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    PlaybackEffects effects;
+    if (!control_.resume(effects)) throw ScoreError("InvalidPlaybackState", "cannot resume");
+    publish(effects);
+}
+void ScorePlaybackBoundary::stop()
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    const auto effects = control_.stop();
+    waitingTail_.reset();
+    if (fence_) { fence_->suspend(); clock_.reset(); }
+    stopSettled_.store(false, std::memory_order_release);
+    publish(effects);
+}
+void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    const auto effects = control_.skip(direction, count);
+    if (fence_) { fence_->suspend(); clock_.reset(); }
+    publish(effects);
+}
+ScorePosition ScorePlaybackBoundary::nextUnrenderedPosition()
+{
+    if (fence_ && waitingTail_)
+    {
+        const auto measure = stream_.getMeasure(*waitingTail_);
+        const auto length = detail::BeatFraction::parse(measure.data.timeSignature) *
+                            detail::BeatFraction(detail::Integer(4), detail::Integer(1));
+        const auto offset = length.text();
+        if (!validTempoPositionOffset(offset, measure.data.timeSignature))
+            throw ScoreError("PlaybackLimitReached", "measure end exceeds position precision");
+        return {*waitingTail_, offset};
+    }
+    if (!control_.position()) throw ScoreError("InvalidPosition", "no next-unrendered position");
+    return *control_.position();
+}
+void ScorePlaybackBoundary::scoreChanged() noexcept
+{
+    if (fence_) fence_->suspend();
+    changed_.store(true, std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
+}
+void ScorePlaybackBoundary::beforeScoreChange()
+{
+    if (beforeChange_) beforeChange_();
+}
+void ScorePlaybackBoundary::configureClock(const ReadAhead& snapshot, const ScorePosition& origin,
+                                           std::int64_t sampleRate, std::uint64_t preRollSamples)
+{
+    LockedLease lease(mutex_, fence_);
+    configureClockLocked(snapshot, origin, sampleRate, preRollSamples);
+}
+void ScorePlaybackBoundary::configureClockLocked(const ReadAhead& snapshot, const ScorePosition& origin,
+                                                 std::int64_t sampleRate, std::uint64_t preRollSamples)
+{
+    if (!fence_) throw ScoreError("PlaybackUnavailable", "render fence is not configured");
+    if (waitingTail_) throw ScoreError("InvalidPlaybackState", "waiting continuation requires installed plan");
+    if (snapshot.revision != stream_.revision())
+        throw ScoreError("RevisionConflict", "playback clock revision is stale");
+    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate);
+    const auto length = clock->samplesToWindowEnd(origin);
+    if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
+    if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
+        throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
+    clockOrigin_ = origin;
+    clockLastMeasure_ = snapshot.measures.back().id;
+    preRoll_ = preRollSamples;
+    clock_ = std::move(clock);
+    fence_->reset(preRollSamples + static_cast<std::uint64_t>(length));
+    fence_->resume();
+}
+void ScorePlaybackBoundary::acknowledgeNextUnrendered(const ScorePosition& position)
+{
+    LockedLease lock(mutex_, fence_);
+    control_.acknowledgeNextUnrendered(position);
+}
+void ScorePlaybackBoundary::reachedEnd()
+{
+    LockedLease lock(mutex_, fence_);
+    reachedEndLocked();
+}
+void ScorePlaybackBoundary::reachedEndLocked()
+{
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    const auto previous = control_.state();
+    if (previous == PlaybackState::Playing)
+    {
+        if (fence_ && clock_ && fence_->remaining() != 0)
+            throw ScoreError("InvalidPosition", "rendering has not reached the end of the window");
+        const auto tail = clock_ ? clockLastMeasure_ : control_.position()->measureId;
+        const auto next = stream_.skipPosition({tail, "0/1"}, SkipDirection::next, 1);
+        if (!next.position || next.position->measureId != tail)
+            throw ScoreError("ReadAheadLimitReached", "read-ahead ended before the score tail");
+        control_.acknowledgeNextUnrendered({tail, "0/1"});
+        waitingTail_ = tail;
+        clock_.reset();
+    }
+    control_.reachedEnd();
+    if (previous != control_.state()) publish({});
+}
+bool ScorePlaybackBoundary::notifyAppended(const ScorePosition& firstNewPosition)
+{
+    LockedLease lock(mutex_, fence_);
+    if (fence_) throw ScoreError("PlaybackUnavailable", "fenced continuation requires an installed plan");
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    if (!control_.appended(firstNewPosition)) return false;
+    waitingTail_.reset();
+    publish({});
+    return true;
+}
+bool ScorePlaybackBoundary::detectAppended()
+{
+    LockedLease lock(mutex_, fence_);
+    if (fence_) throw ScoreError("PlaybackUnavailable", "fenced continuation requires an installed plan");
+    if (!waitingTail_) return false;
+    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (!next.position || next.position->measureId == *waitingTail_) return false;
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    if (!control_.appended(*next.position)) return false;
+    waitingTail_.reset();
+    publish({});
+    return true;
+}
+std::optional<NavigationResult> ScorePlaybackBoundary::findAppended()
+{
+    LockedLease lock(mutex_, fence_);
+    if (!waitingTail_) return std::nullopt;
+    auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (!next.position || next.position->measureId == *waitingTail_) return std::nullopt;
+    return next;
+}
+bool ScorePlaybackBoundary::completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
+                                              std::int64_t sampleRate)
+{
+    LockedLease lock(mutex_, fence_);
+    return completeAppendedLocked(snapshot, first, sampleRate);
+}
+bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, const ScorePosition& first,
+                                                    std::int64_t sampleRate)
+{
+    if (!fence_ || !waitingTail_) return false;
+    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (next.revision != snapshot.revision || !next.position ||
+        next.position->measureId != first.measureId || first.beatOffset != "0/1")
+        return false;
+    if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate);
+    const auto length = clock->samplesToWindowEnd(first);
+    if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
+    if (!control_.appended(first)) return false;
+    waitingTail_.reset();
+    clockOrigin_ = first;
+    clockLastMeasure_ = snapshot.measures.back().id;
+    preRoll_ = 0;
+    clock_ = std::move(clock);
+    fence_->reset(static_cast<std::uint64_t>(length));
+    publish({});
+    fence_->resume();
+    return true;
+}
+bool ScorePlaybackBoundary::completeWaitingTempo(std::int64_t revision)
+{
+    LockedLease lock(mutex_, fence_);
+    if (!fence_ || !waitingTail_) return false;
+    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (next.revision != revision || !next.position || next.position->measureId != *waitingTail_) return false;
+    fence_->resume();
+    return true;
+}
+bool ScorePlaybackBoundary::takeNotice(PlaybackNotice& notice) noexcept
+{
+    const auto index = read_.load(std::memory_order_relaxed);
+    if (index == write_.load(std::memory_order_acquire)) return false;
+    notice = notices_[index % capacity];
+    read_.store(index + 1, std::memory_order_release);
+    return true;
+}
+}
