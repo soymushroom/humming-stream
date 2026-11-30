@@ -174,16 +174,20 @@ int wmain(int argc, wchar_t** argv)
     std::cerr << "recovery test: setup\n";
     const auto root = std::filesystem::temp_directory_path() /
                       (L"humming-recovery-intent-" + std::to_wstring(GetCurrentProcessId()));
+    std::cerr << "recovery test: create root\n";
     if (!CreateDirectoryW(root.c_str(), nullptr)) return 2;
+    std::cerr << "recovery test: invalid path\n";
     const auto invalid = humming::createRecoveryIntent(root / L"child" / L".." / L"invalid.bin");
     bool ok = !invalid.success && invalid.error == ERROR_BAD_PATHNAME &&
               !std::filesystem::exists(root / L"invalid.bin");
     auto nulPath = (root / L"nul.bin").native();
     nulPath.push_back(L'\0');
     nulPath += L"suffix";
+    std::cerr << "recovery test: nul intent\n";
     const auto nulResult = humming::createRecoveryIntent(std::filesystem::path(nulPath));
     ok &= !nulResult.success && nulResult.error == ERROR_BAD_PATHNAME &&
           !std::filesystem::exists(root / L"nul.bin");
+    std::cerr << "recovery test: path status\n";
     const auto nulStatus = humming::inspectRecoveryPath(std::filesystem::path(nulPath));
     const auto missingStatus = humming::inspectRecoveryPath(root / L"missing.bin");
     const auto presentStatus = humming::inspectRecoveryPath(root);
