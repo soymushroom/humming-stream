@@ -138,8 +138,8 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
     {
         receipt = nextReceipt_++;
         wakeAfterAck_.store(end, std::memory_order_relaxed);
-        clockAfterAck_.store(playing && !end, std::memory_order_relaxed);
-        if (playing && !end)
+        clockAfterAck_.store(playing, std::memory_order_relaxed);
+        if (playing)
         {
             pendingEpoch_ = boundary_.clockEpoch_;
             pendingGeneration_ = boundary_.generation_.load(std::memory_order_relaxed);
@@ -183,18 +183,21 @@ void PlaybackRuntime::updateConfirmedPosition()
         return;
     }
     std::lock_guard lock(boundary_.mutex_);
-    if (generation != boundary_.generation_.load(std::memory_order_acquire) ||
-        epoch != boundary_.clockEpoch_ || !boundary_.clock_ ||
-        boundary_.control_.state() != PlaybackState::Playing ||
+    const auto state = boundary_.control_.state();
+    if (epoch != boundary_.clockEpoch_ || !boundary_.clock_ ||
+        (state != PlaybackState::Playing && state != PlaybackState::Paused) ||
         samples <= boundary_.clockConfirmedSamples_) return;
     if (samples > boundary_.preRoll_)
     {
         const auto rendered = static_cast<std::int64_t>(samples - boundary_.preRoll_);
-        const auto next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered);
+        auto next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered);
+        if (!next && rendered > 0)
+            next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered - 1);
         if (next)
         {
             boundary_.confirmedPosition_ = *next;
-            if (samples > boundary_.clockSyncedSamples_)
+            if (state == PlaybackState::Playing && samples > boundary_.clockSyncedSamples_ &&
+                generation == boundary_.generation_.load(std::memory_order_acquire))
                 boundary_.control_.acknowledgeRenderBoundary(
                     *next, boundary_.clock_->lastRenderedMeasure(boundary_.clockOrigin_, rendered));
         }
@@ -215,8 +218,8 @@ void PlaybackRuntime::run() noexcept
             const auto attempted = boundary_.generation_.load(std::memory_order_acquire);
             try
             {
+                if (clockWork) updateConfirmedPosition();
                 if (majorWork) service();
-                else updateConfirmedPosition();
             }
             catch (const ScoreError& e)
             {
@@ -278,6 +281,7 @@ bool PlaybackRuntime::service()
         const auto last = boundary_.clockLastMeasure_;
         const auto next = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
         if (!next.position) throw ScoreError("InvalidPosition", "cannot find playback successor");
+        if (next.position->measureId != last) boundary_.confirmedPosition_ = *next.position;
         if (next.position->measureId == last)
         {
             waitingBpm_ = boundary_.clock_->bpmAtWindowEnd();
@@ -298,7 +302,6 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.control_.acknowledgeRenderBoundary(*next.position, last);
-            boundary_.confirmedPosition_ = *next.position;
             boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0);
         }
     }
@@ -349,7 +352,6 @@ bool PlaybackRuntime::service()
             waitingBpm_ = nextBpm;
             if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate))
                 throw ScoreError("RevisionConflict", "waiting continuation became stale");
-            boundary_.confirmedPosition_ = *successor.position;
         }
         else
         {

@@ -126,6 +126,10 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                 throw ScoreError("RevisionConflict", "score changed while preparing playback");
             return {snapshot->revision, mode, std::move(plan), std::move(retimes)};
         }
+        catch (const MidiScheduleCapacityError& error)
+        {
+            throw ScoreError("PlaybackLimitReached", error.what());
+        }
         catch (const std::invalid_argument& error)
         {
             throw ScoreError("PlaybackScheduleConflict", error.what());

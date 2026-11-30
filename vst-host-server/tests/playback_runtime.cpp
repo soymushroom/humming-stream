@@ -197,7 +197,8 @@ void targetProfileScheduling()
     std::size_t written = 0;
     std::uint32_t consumed = 0;
     const auto status = legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
-    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
+    require(status["state"] == "Stopped" && status["position"].isVoid() &&
+            status["lastError"]["code"] == "UnsupportedNotation" &&
             static_cast<int>(status["lastError"]["revision"]) == 1 &&
             status["lastError"]["position"]["measureId"] == juce::String(id) &&
             status["lastError"]["details"][0]["measureId"] == juce::String(id) &&
@@ -445,7 +446,9 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     const auto wrapped = juce::JSON::parse(*response);
     const auto status = juce::JSON::parse(wrapped["result"]["content"][0]["text"].toString());
     require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
-            status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id),
+            status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
+            status["position"]["measureId"] == juce::String(batch.inserted[1].id) &&
+            status["position"]["beatOffset"] == "0/1",
             "MCP exposes the stopped continuation failure");
     require(ix::initNetSystem(), "initialize websocket network");
     {
@@ -513,7 +516,7 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
             "PCM timeline continues after failure cleanup");
 }
 
-void stopDuringPluginBlock(const HummingbirdProfile& profile)
+void stopDuringPluginBlock(const HummingbirdProfile& profile, bool pauseFirst)
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
@@ -528,17 +531,27 @@ void stopDuringPluginBlock(const HummingbirdProfile& profile)
     std::uint64_t playingReceipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, playingReceipt); }, "begin plugin block");
     require(written == 3 && output[2].message == MidiMessage::noteOn, "block contains active note");
-    require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
-            "pause accepted while plugin block is pending");
-    require(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "0/1",
-            "generated but unprocessed samples are not reported as confirmed");
+    std::uint64_t cleanupReceipt = 0;
+    if (pauseFirst)
+    {
+        require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
+                "pause accepted while plugin block is pending");
+        require(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["position"].isVoid(),
+                "generated but unprocessed samples are not reported as confirmed");
+        runtime.acknowledgeProcessed(playingReceipt);
+        eventually([&] {
+            return runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
+        }, "processed block advances confirmed position despite pause");
+    }
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "stop accepted while plugin block is pending");
-    require(!runtime.shutdownReady(), "pending block prevents shutdown");
-    std::uint64_t cleanupReceipt = 0;
-    require(!runtime.render(128, output, written, consumed, cleanupReceipt),
-            "cleanup cannot overtake the in-flight block");
-    runtime.acknowledgeProcessed(playingReceipt);
+    if (!pauseFirst)
+    {
+        require(!runtime.shutdownReady(), "pending block prevents shutdown");
+        require(!runtime.render(128, output, written, consumed, cleanupReceipt),
+                "cleanup cannot overtake the in-flight block");
+        runtime.acknowledgeProcessed(playingReceipt);
+    }
     eventually([&] { return runtime.render(128, output, written, consumed, cleanupReceipt) && written != 0; },
                "cleanup follows processed block");
     require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40,
@@ -555,16 +568,48 @@ void playbackCapacityFailure(const HummingbirdProfile& profile)
     const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
         {"0/1", "1/1", "singleNote", "E1", "normal"},
         {"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted[0].id;
-    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 1});
+    for (const std::size_t limit : {1, 2})
+    {
+        PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, limit});
+        auto& commands = runtime.commands();
+        require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                     id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "capacity-limited playback request is accepted");
+        eventually([&] {
+            const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+            return status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackLimitReached" &&
+                   static_cast<int>(status["lastError"]["revision"]) == 1;
+        }, "note and MIDI event limits are classified at the public boundary");
+    }
+}
+
+void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     auto& commands = runtime.commands();
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                 id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
-            "capacity-limited playback request is accepted");
+                                 measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before failing skip");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "process first note");
     eventually([&] {
-        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-        return status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackLimitReached" &&
-               static_cast<int>(status["lastError"]["revision"]) == 1;
-    }, "capacity failure is classified at the public boundary");
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
+    }, "first position is confirmed");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "skip request is accepted");
+    eventually([&] { return !runtime.lastError().empty(); }, "skipped plan fails");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["lastError"]["code"] == "UnsupportedNotation" &&
+            status["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
+            status["position"]["beatOffset"] == "1/750", "failed skip preserves processed position");
 }
 
 void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
@@ -713,8 +758,10 @@ int main()
     readAheadWindows(profile);
     stopAfterWindowFailure(profile);
     releaseActiveVoiceAfterFailure(profile);
-    stopDuringPluginBlock(profile);
+    stopDuringPluginBlock(profile, false);
+    stopDuringPluginBlock(profile, true);
     playbackCapacityFailure(profile);
+    failedSkipKeepsConfirmedPosition(profile);
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);

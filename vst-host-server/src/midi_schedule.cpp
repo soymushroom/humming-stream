@@ -45,7 +45,7 @@ MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
             throw std::invalid_argument("invalid note sample range");
         const auto actions = converter.convert(note.note);
         if (actions.size() > maxEvents - events_.size())
-            throw std::invalid_argument("MIDI schedule capacity exceeded");
+            throw MidiScheduleCapacityError("MIDI schedule capacity exceeded");
         auto selectionStart = note.onsetSample;
         std::optional<std::pair<std::chrono::microseconds, std::int64_t>> previousStage;
         for (const auto& action : actions)

@@ -71,7 +71,8 @@ void ScorePlaybackBoundary::synchronizeClock()
 }
 PlaybackStatus ScorePlaybackBoundary::status()
 {
-    return {name(control_.state()), confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(), lastError_};
+    const bool reportedStop = control_.state() == PlaybackState::Stopped && !lastError_;
+    return {name(control_.state()), confirmedPositionEnabled_ && !reportedStop ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
 {
@@ -108,7 +109,6 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
-    confirmedPosition_ = position;
     waitingTail_.reset();
     if (fence_) { fence_->suspend(); clock_.reset(); }
     publish(effects);
@@ -131,7 +131,6 @@ void ScorePlaybackBoundary::stop()
 {
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
-    confirmedPosition_ = control_.position();
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
     if (fence_) { fence_->suspend(); clock_.reset(); }
@@ -143,7 +142,6 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
     if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
-    confirmedPosition_ = control_.position();
     if (fence_) { fence_->suspend(); clock_.reset(); }
     publish(effects);
 }
@@ -223,7 +221,6 @@ void ScorePlaybackBoundary::reachedEndLocked()
         if (!next.position || next.position->measureId != tail)
             throw ScoreError("ReadAheadLimitReached", "read-ahead ended before the score tail");
         control_.acknowledgeNextUnrendered({tail, "0/1"});
-        confirmedPosition_ = control_.position();
         waitingTail_ = tail;
         clock_.reset();
     }
