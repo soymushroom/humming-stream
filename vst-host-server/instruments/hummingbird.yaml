@@ -1,0 +1,23 @@
+schemaVersion: 1
+instrumentId: hummingbird
+midi:
+  channel: 1
+  velocity: 100
+  stageGapMs: 100
+  singleNoteRange: {min: 64, max: 108}
+  chordShapeKeys: {}
+  strumKeys: {}
+  controllers:
+    autoSustain: 54
+  controllerValues:
+    autoSustainOff: 127
+notationMappings:
+  chords: {}
+logicalActions:
+  singleNote:
+    instrumentSelection:
+      method: instrumentSelectKey
+      midiNote: 40
+articulations:
+  normal:
+    trigger: normalKey

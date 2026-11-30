@@ -1,5 +1,6 @@
 #include "server_composition.h"
 #include "mcp_adapter.h"
+#include "hummingbird_profile.h"
 
 #include <array>
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <new>
 #include <thread>
+#include <vector>
 
 thread_local bool rendering = false;
 std::atomic<int> allocations{0};
@@ -133,6 +135,49 @@ void serverInjection(const HummingbirdProfile& profile)
             ordinary.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                             ordinaryId + R"(","beatOffset":"0/1"}})")["error"]["code"] == "PlaybackUnavailable",
             "ordinary server composition has no playback profile");
+}
+
+void targetProfileScheduling()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "1/2", "singleNote", "E3", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 16});
+    const auto init = runtime.initialization();
+    require(init.size() == 2 && init[0].number == 24 && init[0].value == 0 &&
+            init[1].number == 54 && init[1].value == 127, "target initialization");
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                         id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "target start");
+    struct Observed { std::uint64_t sample; RenderMidiEvent event; };
+    std::vector<Observed> seen;
+    std::uint64_t frame = 0;
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    while (frame < 17408)
+    {
+        eventually([&] { return runtime.render(512, output, written, consumed) && consumed; },
+                   "target render");
+        for (std::size_t i = 0; i < written; ++i)
+            seen.push_back({frame + output[i].sampleOffset, output[i]});
+        frame += consumed;
+    }
+    require(seen.size() == 4 &&
+            seen[0].sample == 0 && seen[0].event.message == MidiMessage::noteOn &&
+            seen[0].event.number == 40 &&
+            seen[1].sample == 4800 && seen[1].event.message == MidiMessage::noteOff &&
+            seen[1].event.number == 40 &&
+            seen[2].sample == 4800 && seen[2].event.message == MidiMessage::noteOn &&
+            seen[2].event.number == 64 &&
+            seen[3].sample == 16800 && seen[3].event.message == MidiMessage::noteOff &&
+            seen[3].event.number == 64, "target selection and score duration");
+    for (const auto& event : seen) require(event.event.channel == 1, "target MIDI channel");
+    require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "target stop");
+    eventually([&] { return runtime.shutdownReady(); }, "target stop settled");
 }
 
 void readAheadWindows(const HummingbirdProfile& profile)
@@ -320,6 +365,7 @@ void stopAfterWindowFailure(const HummingbirdProfile& profile)
 
 int main()
 {
+    targetProfileScheduling();
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);

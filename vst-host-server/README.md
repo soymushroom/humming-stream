@@ -48,27 +48,6 @@ waiting tempo change can be stored at the next unrendered boundary. This does
 not make the end offset valid for note starts or playback seeks. If an end point
 and the next measure's zero point coincide, the latter takes precedence.
 
-## MIDI conversion boundary
-
-`HummingbirdMidi` is a standalone conversion library, not connected to the score
-server or a plugin. It accepts an explicit in-memory fixed profile and rejects
-incomplete or invalid assignments. Test profiles are synthetic. No production
-YAML, target chord/key assignments, or Auto Sustain off value are supplied:
-issues #3 and #4 must establish them before a target profile can be completed.
-The existing server capabilities and score APIs are unchanged.
-
-The converter returns initialization CCs and per-note actions on a 1-based MIDI
-channel. Selection and shape NoteOns precede the score onset by one or two
-configured time gaps; their NoteOffs precede the next stage in vector order.
-The trigger starts at onset and its NoteOff is anchored to the score note's end,
-not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
-map, supply pre-roll for negative offsets, preserve equal-time order, and manage
-overlaps and active notes. Selection/shape state is channel-wide; conflicting
-pre-roll or simultaneous triggers cannot simply be interleaved as independent
-notes. The scheduler must resolve or reject such conflicts without silently
-altering score timing. The converter does not schedule notes, enforce playback
-state, verify Kontakt settings, or establish chord/single pitch alignment.
-
 ## MIDI scheduling building block
 
 `MidiSchedule` converts control-thread-supplied onset and end sample positions
@@ -151,13 +130,13 @@ synthetic integration test manually coordinates these steps: it drives real
 score commands, publishes plans, changes tempo at a fenced boundary and appends
 data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
-No automatic worker or production profile is installed by these tests.
+The server does not install a target profile.
 
 `findAppended` detects the actual successor of the exhausted tail after a
 score-change notification, including coalesced writes. The worker must prepare
 and install the plan, then `completeAppended` rechecks its revision before
-resuming. A concurrent test runs those steps with a synthetic profile; there
-is worker detects this on notifications. `prepareWaitingRetimes` scales the
+resuming. A concurrent test runs those steps with a synthetic profile; the
+worker detects changes through notifications. `prepareWaitingRetimes` scales the
 fenced, actual remaining voice samples when a waiting tempo changes, including
 notes already due. It rounds each conversion to a sample, so repeated changes
 can accumulate rounding. The fenced `setPlaybackTempo` command now stores a
@@ -211,10 +190,10 @@ conflicting writes, failure, read-ahead, stop and shutdown.
 
 These are not yet a complete playback engine: arbitrary-block replanning
 (including MIDI pre-roll and sample-rounding collisions) and non-silent behavior
-during fences remain incomplete.
-Tests use synthetic profiles only; #6 is
-incomplete, real-device values are unavailable, and issues #3, #4 and hardware
-validation remain outstanding.
+during fences remain incomplete. Most tests use synthetic profiles. One also
+loads the partial target YAML and checks single-note MIDI ordering and duration
+through the playback runtime without loading a plugin. #6 remains incomplete,
+and issues #3, #4 and integrated hardware validation remain outstanding.
 
 ## Experimental VST3 host
 
@@ -264,24 +243,22 @@ Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
 quality has been verified. A plugin may itself block inside `processBlock` or
 state capture; this host cannot guarantee third-party internals are nonblocking.
 
-### Known state-save render interruption
+### State-save rendering and earlier interruption
 
-**The continuous-render requirement is not met.** Once suspension is
-acknowledged, the timer thread continues waking but neither `processBlock` nor
-the playback runtime is called until the message thread completes both plugin
-state capture and file replacement. A delayed message loop after acknowledgement
-therefore stops rendering even before state capture starts; a slow capture or
-disk write also extends the gap. This is not a continuous silent stream.
+The render thread emits silent PCM while plugin processing is suspended, and
+state-file replacement runs on a separate thread after capture. The stopped
+and silence acceptance gate, command exclusion, and GUI retry are not yet
+implemented, so this experimental save path is not safe to release.
 
-The synthetic `AudioProcessor` diagnostic below intentionally returns **1**
-when the continuous-render requirement fails; it is not an acceptance test:
+The synthetic `AudioProcessor` diagnostic below checks for silent PCM during
+the render fence and a slow capture; it does not prove per-block deadlines:
 
 ```powershell
 Set-Location build
 .\Debug\humming_plugin_host_test.exe --require-continuous
 ```
 
-In three Debug runs, a 160 ms delayed message loop produced **0** process calls;
+Before the silent-PCM change, in three Debug runs, a 160 ms delayed message loop produced **0** process calls;
 a separate 160 ms state capture also produced **0** calls, with no overlapping
 state/process calls. The same test measures a 160 ms no-save baseline and
 requires at least 15 calls in each interval; this count is necessary but is
@@ -325,7 +302,8 @@ were 0.209, 0.219, 0.224, 0.043, 0.049 and 0.064 ms. These are observations,
 not real-time guarantees: the test only requires observable overlap, not every
 deadline. Synthetic state and audio share only atomics for this experiment;
 it does not test contention or mutable state inside Kontakt. The production
-fence remains in place and the continuous-render requirement remains unmet.
+fence remains in place. During that fence the host now emits silent PCM rather
+than calling the plugin.
 
 [JUCE's pinned VST3 wrapper](https://github.com/juce-framework/JUCE/blob/3af3ce009f6a02f6fa651008fffb5b41743a9fab/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp#L3290)
 requires state calls on the message thread and does not take its process mutex
@@ -339,14 +317,34 @@ thread safety and could block inside the plugin; Kontakt has not been tested.
 `suspendProcessing` or a callback mutex would instead produce silence or
 block, not satisfy continuous processing.
 
-Possible partial designs include a nonblocking, revocable capture gate acquired
-only when the message thread is ready and writing the captured bytes off the
-render fence; this can reduce pre-capture and disk-related gaps, but cannot
-bound a slow `getStateInformation`. Alternatively, a vendor-verified
-thread-safe, realtime-safe state snapshot could permit concurrent processing;
-that guarantee is not established for Kontakt. Explicit maintenance-time
-saves or a replicated-instance/crossfade design would require a specification
-decision and separate validation; neither is implemented.
+The host cannot bound a slow `getStateInformation`. It does not assume that
+Kontakt permits concurrent state capture and processing.
+## MIDI conversion boundary
+
+`HummingbirdMidi` is a standalone conversion library, not connected to the score
+server or a plugin. It accepts an explicit in-memory fixed profile and rejects
+incomplete or invalid assignments. `instruments/hummingbird.yaml` records the
+tested single-note instrument key, displayed Normal Key range, MIDI channel,
+velocity and Auto Sustain off value. It exposes no chords or strum articulations:
+their recognition observations are partial and issues #3 and #4 remain open.
+The 100 ms stage gap and simultaneous selection NoteOff/trigger NoteOn were
+tested for two single notes (see `docs/verification/issue-6-single-selection.md`);
+this is not a minimum or a verification of other notes. This profile is
+for the documented Kontakt state and is not proof of pitch alignment or release
+readiness. `loadHummingbirdProfile` loads the YAML; the existing server does not
+yet use it and its capabilities and score APIs are unchanged.
+
+The converter returns initialization CCs and per-note actions on a 1-based MIDI
+channel. Selection and shape NoteOns precede the score onset by one or two
+configured time gaps; their NoteOffs precede the next stage in vector order.
+The trigger starts at onset and its NoteOff is anchored to the score note's end,
+not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
+map, supply pre-roll for negative offsets, preserve equal-time order, and manage
+overlaps and active notes. Selection/shape state is channel-wide; conflicting
+pre-roll or simultaneous triggers cannot simply be interleaved as independent
+notes. The scheduler must resolve or reject such conflicts without silently
+altering score timing. The converter does not schedule notes, enforce playback
+state, verify Kontakt settings, or establish chord/single pitch alignment.
 
 ## Locked dependencies
 
@@ -354,6 +352,7 @@ decision and separate validation; neither is implemented.
 - JUCE 8.0.10, fetched with CMake `FetchContent` at commit `3af3ce009f6a02f6fa651008fffb5b41743a9fab`.
 - SQLite 3.46.1, fetched as the official `sqlite-amalgamation-3460100.zip` archive with a SHA-256 hash.
 - IXWebSocket 11.4.5, fetched with CMake `FetchContent` at commit `c5a02f1066fb0fde48f80f51178429a27f689a39`.
+- yaml-cpp 0.8.0, fetched with CMake `FetchContent` at commit `f7320141120f720aecc4c32be25586e7da9eb978`.
 
 IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=OFF`, and `USE_ZLIB=OFF`. The future server is local-only and will bind to `ws://127.0.0.1:8765`. No system-wide installation is needed.
 
