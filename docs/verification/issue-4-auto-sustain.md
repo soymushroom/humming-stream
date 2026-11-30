@@ -32,7 +32,8 @@ cmake --build <build-dir> --config Release
 The executable pumps the Windows message loop while rendering the plugin and waits
 60 seconds before sending MIDI. The CSV contains each captured block's starting
 sample, two-channel RMS and peak. It contains measurements, not raw audio. Keep
-state and output files outside the repository. Sample positions are calculated at
+state and output files outside the repository; the output path must not already
+exist. Sample positions are calculated at
 48 kHz; MIDI messages use their sample offset within each 512-sample block.
 
 | Time | MIDI |

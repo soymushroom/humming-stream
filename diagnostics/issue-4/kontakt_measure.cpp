@@ -5,8 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -31,6 +31,10 @@ int main(int argc, char** argv)
     if (argc != 4) {
         std::cerr << "usage: measure <vst3> <state> <csv>\n";
         return 2;
+    }
+    if (juce::File(argv[3]).exists()) {
+        std::cerr << "trace already exists\n";
+        return 7;
     }
     juce::ScopedJuceInitialiser_GUI gui;
     juce::AudioPluginFormatManager formats;
@@ -122,12 +126,18 @@ int main(int argc, char** argv)
     render.join();
     plugin->releaseResources();
     if (failed || observations.empty()) { std::cerr << "render failed\n"; return 6; }
-    std::ofstream out(argv[3]);
-    if (!out) { std::cerr << "cannot write trace\n"; return 7; }
+    std::ostringstream out;
     out << "sample,rms,peak\n";
     for (const auto& row : observations) out << row.sample << ',' << row.rms << ',' << row.peak << '\n';
-    out.close();
-    if (!out) { std::cerr << "trace write failed\n"; return 8; }
+    const auto text = out.str();
+    const auto file = CreateFileW(juce::String(argv[3]).toWideCharPointer(), GENERIC_WRITE, 0,
+                                  nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { std::cerr << "cannot create new trace\n"; return 7; }
+    DWORD written = 0;
+    const bool saved = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr)
+                       && written == text.size();
+    const bool closed = CloseHandle(file);
+    if (!saved || !closed) { std::cerr << "trace write failed\n"; return 8; }
     std::cout << "captured " << observations.size() << " blocks at 48000 Hz\n";
     return 0;
 }
