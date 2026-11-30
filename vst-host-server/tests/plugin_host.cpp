@@ -1,5 +1,6 @@
 #include "plugin_state.h"
 #include "plugin_state_coordinator.h"
+#include "plugin_state_lock.h"
 #include "score_types.h"
 #include <atomic>
 #include <chrono>
@@ -93,10 +94,40 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
         juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
     return condition();
 }
+
+bool testStateLock()
+{
+    const auto state = juce::File::createTempFile(".state");
+    const juce::File lock(state.getFullPathName() + ".humming-stream.lock");
+    if (lock.exists() || !lock.replaceWithText("preserve")) return false;
+    const auto childCommand = "\"" + juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() +
+                              "\" --try-state-lock \"" + state.getFullPathName() + "\"";
+    bool ok = true;
+    {
+        humming::PluginStateLock first(state);
+        juce::ChildProcess child;
+        ok &= child.start(childCommand) && child.waitForProcessToFinish(10000) && child.getExitCode() == 1;
+    }
+    {
+        juce::ChildProcess child;
+        ok &= child.start(childCommand) && child.waitForProcessToFinish(10000) && child.getExitCode() == 0;
+    }
+    ok &= lock.loadFileAsString() == "preserve";
+    ok &= lock.deleteFile();
+    if (state.exists()) ok &= state.deleteFile();
+    return ok;
+}
 }
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string(argv[1]) == "--try-state-lock")
+    {
+        try { humming::PluginStateLock lock{juce::File(argv[2])}; return 0; }
+        catch (const std::exception&) { return 1; }
+    }
+    if (argc == 2 && std::string(argv[1]) == "--state-lock")
+        return testStateLock() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--silence")
         return testPluginSilence() ? 0 : 1;
     juce::ScopedJuceInitialiser_GUI juce;

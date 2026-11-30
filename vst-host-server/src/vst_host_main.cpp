@@ -1,4 +1,5 @@
 #include "plugin_state_coordinator.h"
+#include "plugin_state_lock.h"
 #include "server_composition.h"
 #include "local_api.h"
 #include "mcp_adapter.h"
@@ -68,6 +69,8 @@ public:
         mcp_ = mcp;
         port_ = port;
         stateFile_ = juce::File::getCurrentWorkingDirectory().getChildFile("hummingbird_state.bin");
+        try { stateLock_ = std::make_unique<humming::PluginStateLock>(stateFile_); }
+        catch (const std::exception& e) { fail(juce::String(e.what())); return; }
         formats_.addFormat(new juce::VST3PluginFormat());
         juce::OwnedArray<juce::PluginDescription> types;
         formats_.getFormat(0)->findAllTypesForFile(types, path);
@@ -132,6 +135,7 @@ public:
         if (prepared_) plugin_->releaseResources();
         render_.reset();
         plugin_.reset();
+        stateLock_.reset();
         if (netReady_) ix::uninitNetSystem();
     }
 private:
@@ -193,6 +197,7 @@ private:
     std::atomic<bool> stoppingMcp_{false}, mcpDone_{false};
     std::thread mcpThread_;
     juce::File stateFile_;
+    std::unique_ptr<humming::PluginStateLock> stateLock_;
     juce::AudioPluginFormatManager formats_;
     std::unique_ptr<juce::AudioPluginInstance> plugin_;
     std::unique_ptr<EditorWindow> window_;
