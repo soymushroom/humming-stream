@@ -6,6 +6,7 @@ unverified. Do not treat this report as approval of the complete playback path.
 ## Environment
 
 - Windows host, Kontakt 8 Player 8.14.1 VST3, Hummingbird 1.26.
+- JUCE 8.0.10, commit `3af3ce009f6a02f6fa651008fffb5b41743a9fab`.
 - Loaded `Hummingbird_stereo` using the Kontakt library browser. Its displayed name
   was not independently matched to a particular NKI file.
 - 48 kHz, 512-sample blocks, MIDI channel 1, two output channels.
