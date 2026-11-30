@@ -228,6 +228,33 @@ int main(int argc, char** argv)
         retry.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
         ok &= waitFor([&] { return closeDone; }) && closeOk && attempts == 2;
         retry.shutdown();
+        std::atomic<bool> slowEntered{false}, releaseSlow{false}, timedOut{false};
+        std::atomic<int> slowWrites{0};
+        std::string timeoutError;
+        humming::PluginStateCoordinator slow(plugin, render, file,
+            [&](const juce::MemoryBlock&, const juce::File&) {
+                ++slowWrites;
+                slowEntered = true;
+                while (!releaseSlow) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return true;
+            });
+        std::thread slowSave([&] {
+            try { slow.save(); }
+            catch (const humming::ScoreError& e) { timeoutError = e.code; }
+            timedOut = true;
+        });
+        ok &= waitFor([&] { return slowEntered.load(); });
+        ok &= waitFor([&] { return timedOut.load(); }, 17000);
+        slowSave.join();
+        ok &= timeoutError == "PluginStateTimeout" && slow.busy();
+        closeDone = false;
+        closeOk = false;
+        slow.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+        ok &= !closeDone && slow.busy() && slowWrites == 1;
+        releaseSlow = true;
+        ok &= waitFor([&] { return closeDone; }, 5000) && closeOk && slowWrites == 2;
+        slow.shutdown();
         const auto lock = CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (lock == INVALID_HANDLE_VALUE) ok = false;
