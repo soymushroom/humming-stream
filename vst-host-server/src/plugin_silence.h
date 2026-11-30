@@ -20,9 +20,11 @@ public:
                                               std::memory_order_release, std::memory_order_relaxed)) {}
     }
 
-    void observe(const juce::AudioBuffer<float>& audio, int outputChannels, bool hasMidi) noexcept
+    std::uint64_t beginBlock() const noexcept { return state_.load(std::memory_order_acquire); }
+
+    void observe(const juce::AudioBuffer<float>& audio, int outputChannels, bool hasMidi,
+                 std::uint64_t current) noexcept
     {
-        auto current = state_.load(std::memory_order_acquire);
         bool silent = !hasMidi && outputChannels > 0 && outputChannels <= audio.getNumChannels() &&
                       audio.getNumSamples() == 512;
         for (int channel = 0; silent && channel < outputChannels; ++channel)
@@ -31,8 +33,7 @@ public:
             for (int i = 0; i < audio.getNumSamples(); ++i)
                 if (!std::isfinite(samples[i]) || samples[i] != 0.0f) { silent = false; break; }
         }
-        // A concurrent invalidation changes the generation and makes this
-        // observation's single compare-exchange fail closed.
+        // An invalidation during processing or observation discards this block.
         const auto count = current & countMask;
         const auto next = silent ? (count < requiredBlocks ? current + 1 : current)
                                  : nextGeneration(current);

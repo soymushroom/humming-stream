@@ -18,7 +18,7 @@ public:
 
 // The message thread owns the processor and may access its state only while
 // the render thread has acknowledged suspension.
-class PluginRender
+class PluginRender : private juce::AudioProcessorListener
 {
 public:
     static constexpr int blockSize = 512;
@@ -40,6 +40,8 @@ public:
     void invalidateSilence() noexcept { silence_.invalidate(); }
 
 private:
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { invalidateSilence(); }
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override { invalidateSilence(); }
     void run() noexcept;
     void runImpl();
     juce::AudioProcessor& processor_;

@@ -14,7 +14,10 @@ namespace
 class FakePlugin final : public juce::AudioProcessor
 {
 public:
-    FakePlugin() : AudioProcessor(BusesProperties().withOutput("out", juce::AudioChannelSet::stereo(), true)) {}
+    FakePlugin() : AudioProcessor(BusesProperties().withOutput("out", juce::AudioChannelSet::stereo(), true))
+    {
+        addParameter(parameter = new juce::AudioParameterFloat("test", "test", 0.0f, 1.0f, 0.0f));
+    }
     const juce::String getName() const override { return "synthetic"; }
     void prepareToPlay(double rate, int size) override { validSetup = rate == 48000 && size == 512; }
     void releaseResources() override {}
@@ -28,7 +31,7 @@ public:
         while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
             for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-                buffer.setSample(channel, sample, 0.25f);
+                buffer.setSample(channel, sample, silentOutput ? 0.0f : 0.25f);
         active = false;
     }
     bool hasEditor() const override { return false; }
@@ -60,7 +63,9 @@ public:
     std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> hold{false}, active{false}, onRenderThread{false}, validSetup{false}, raced{false};
     std::atomic<bool> throwNext{false};
+    std::atomic<bool> silentOutput{false};
     std::atomic<bool> holdState{false}, stateRunning{false}, stateEntered{false}, stateOverlap{false};
+    juce::AudioParameterFloat* parameter = nullptr;
     int value = 17;
     bool emptyState = false, restoredEmpty = false;
 };
@@ -97,6 +102,21 @@ int main(int argc, char** argv)
     plugin.prepareToPlay(48000, 512);
     CountingObserver observer;
     humming::PluginRender render(plugin, nullptr, &observer);
+    if (argc == 2 && std::string(argv[1]) == "--notifications")
+    {
+        plugin.silentOutput = true;
+        render.start();
+        bool ok = waitFor([&] { return render.observedSilent(); }, 5000);
+        plugin.updateHostDisplay();
+        ok &= !render.observedSilent();
+        ok &= waitFor([&] { return render.observedSilent(); }, 5000);
+        plugin.parameter->setValueNotifyingHost(0.5f);
+        ok &= !render.observedSilent();
+        ok &= waitFor([&] { return render.observedSilent(); }, 5000);
+        render.stop();
+        plugin.releaseResources();
+        return ok ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--async-write")
     {
         const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-async-state-test.bin");

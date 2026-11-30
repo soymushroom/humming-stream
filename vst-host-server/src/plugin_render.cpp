@@ -21,10 +21,12 @@ PluginRender::PluginRender(juce::AudioProcessor& processor, PlaybackRuntime* pla
         CloseHandle(static_cast<HANDLE>(stopEvent_));
         throw std::runtime_error("cannot create render timer");
     }
+    processor_.addListener(this);
 }
 PluginRender::~PluginRender()
 {
     stop();
+    processor_.removeListener(this);
     CloseHandle(static_cast<HANDLE>(timer_));
     CloseHandle(static_cast<HANDLE>(stopEvent_));
 }
@@ -111,8 +113,9 @@ void PluginRender::runImpl()
                 else ++refused_;
             }
             const bool hadMidi = !midi.isEmpty();
+            const auto silenceToken = silence_.beginBlock();
             processor_.processBlock(audio, midi);
-            silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi);
+            silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi, silenceToken);
             if (observer_) observer_->rendered(audio);
             ++blocks_;
         }
