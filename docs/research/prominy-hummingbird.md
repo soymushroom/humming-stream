@@ -59,7 +59,7 @@ The manual gives A#7 = MIDI 118 for the string/chord-shape key switch [M p.25] a
 | 48–51 | Mute mode and thresholds | | M p.53 |
 | 52 | Remap the string/shape key-switch base note | string-6 note number; six consecutive notes follow | M p.54 |
 | 53 | Forced string / chord shape | 0 off, 1–21 string 6, 22–43 string 5, 44–65 string 4, 66–87 string 3, 88–99 string 2, 100–127 string 1 | M p.25 |
-| 54 | Auto Sustain | | M p.34 |
+| 54 | Auto Sustain | 0–63 on, 64–127 off | M p.34, p.133 |
 | 56 | Poly mode (single-note instruments) | | M p.35 |
 | 57 / 58 | Auto-stroke resolution / direction mode | see section 1 | M p.36 |
 | 62 | Release time | | M p.37 |

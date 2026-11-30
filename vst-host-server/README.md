@@ -48,27 +48,6 @@ waiting tempo change can be stored at the next unrendered boundary. This does
 not make the end offset valid for note starts or playback seeks. If an end point
 and the next measure's zero point coincide, the latter takes precedence.
 
-## MIDI conversion boundary
-
-`HummingbirdMidi` is a standalone conversion library, not connected to the score
-server or a plugin. It accepts an explicit in-memory fixed profile and rejects
-incomplete or invalid assignments. Test profiles are synthetic. No production
-YAML, target chord/key assignments, or Auto Sustain off value are supplied:
-issues #3 and #4 must establish them before a target profile can be completed.
-The existing server capabilities and score APIs are unchanged.
-
-The converter returns initialization CCs and per-note actions on a 1-based MIDI
-channel. Selection and shape NoteOns precede the score onset by one or two
-configured time gaps; their NoteOffs precede the next stage in vector order.
-The trigger starts at onset and its NoteOff is anchored to the score note's end,
-not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
-map, supply pre-roll for negative offsets, preserve equal-time order, and manage
-overlaps and active notes. Selection/shape state is channel-wide; conflicting
-pre-roll or simultaneous triggers cannot simply be interleaved as independent
-notes. The scheduler must resolve or reject such conflicts without silently
-altering score timing. The converter does not schedule notes, enforce playback
-state, verify Kontakt settings, or establish chord/single pitch alignment.
-
 ## MIDI scheduling building block
 
 `MidiSchedule` converts control-thread-supplied onset and end sample positions
@@ -151,13 +130,13 @@ synthetic integration test manually coordinates these steps: it drives real
 score commands, publishes plans, changes tempo at a fenced boundary and appends
 data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
-No automatic worker or production profile is installed by these tests.
+These tests do not install a target profile.
 
 `findAppended` detects the actual successor of the exhausted tail after a
 score-change notification, including coalesced writes. The worker must prepare
 and install the plan, then `completeAppended` rechecks its revision before
-resuming. A concurrent test runs those steps with a synthetic profile; there
-is worker detects this on notifications. `prepareWaitingRetimes` scales the
+resuming. A concurrent test runs those steps with a synthetic profile; the
+worker detects changes through notifications. `prepareWaitingRetimes` scales the
 fenced, actual remaining voice samples when a waiting tempo changes, including
 notes already due. It rounds each conversion to a sample, so repeated changes
 can accumulate rounding. The fenced `setPlaybackTempo` command now stores a
@@ -212,9 +191,36 @@ conflicting writes, failure, read-ahead, stop and shutdown.
 These are not yet a complete playback engine: arbitrary-block replanning
 (including MIDI pre-roll and sample-rounding collisions), non-silent behavior
 during fences, and actual server/VST render-thread connection remain incomplete.
-Tests use synthetic profiles only; #6 is
-incomplete, real-device values are unavailable, and issues #3, #4 and hardware
-validation remain outstanding. Building the VST host is issue #8.
+Tests use synthetic profiles only; #6 remains incomplete, and issues #3, #4
+and integrated hardware validation remain outstanding. Building the VST host
+is issue #8.
+
+## MIDI conversion boundary
+
+`HummingbirdMidi` is a standalone conversion library, not connected to the score
+server or a plugin. It accepts an explicit in-memory fixed profile and rejects
+incomplete or invalid assignments. `instruments/hummingbird.yaml` records the
+tested single-note instrument key, displayed Normal Key range, MIDI channel,
+velocity and Auto Sustain off value. It exposes no chords or strum articulations:
+their recognition observations are partial and issues #3 and #4 remain open.
+The 100 ms stage gap and simultaneous selection NoteOff/trigger NoteOn were
+tested for two single notes (see `docs/verification/issue-6-single-selection.md`);
+this is not a minimum or a verification of other notes. This profile is
+for the documented Kontakt state and is not proof of pitch alignment or release
+readiness. `loadHummingbirdProfile` loads the YAML; the existing server does not
+yet use it and its capabilities and score APIs are unchanged.
+
+The converter returns initialization CCs and per-note actions on a 1-based MIDI
+channel. Selection and shape NoteOns precede the score onset by one or two
+configured time gaps; their NoteOffs precede the next stage in vector order.
+The trigger starts at onset and its NoteOff is anchored to the score note's end,
+not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
+map, supply pre-roll for negative offsets, preserve equal-time order, and manage
+overlaps and active notes. Selection/shape state is channel-wide; conflicting
+pre-roll or simultaneous triggers cannot simply be interleaved as independent
+notes. The scheduler must resolve or reject such conflicts without silently
+altering score timing. The converter does not schedule notes, enforce playback
+state, verify Kontakt settings, or establish chord/single pitch alignment.
 
 ## Locked dependencies
 
@@ -222,6 +228,7 @@ validation remain outstanding. Building the VST host is issue #8.
 - JUCE 8.0.10, fetched with CMake `FetchContent` at commit `3af3ce009f6a02f6fa651008fffb5b41743a9fab`.
 - SQLite 3.46.1, fetched as the official `sqlite-amalgamation-3460100.zip` archive with a SHA-256 hash.
 - IXWebSocket 11.4.5, fetched with CMake `FetchContent` at commit `c5a02f1066fb0fde48f80f51178429a27f689a39`.
+- yaml-cpp 0.8.0, fetched with CMake `FetchContent` at commit `f7320141120f720aecc4c32be25586e7da9eb978`.
 
 IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=OFF`, and `USE_ZLIB=OFF`. The future server is local-only and will bind to `ws://127.0.0.1:8765`. No system-wide installation is needed.
 
