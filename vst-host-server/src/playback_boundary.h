@@ -81,8 +81,10 @@ private:
     std::function<void()> beforeChange_;
     std::optional<ScoreError> lastError_;
     bool clearErrorOnStop_ = false;
+    bool confirmedPositionEnabled_ = false;
+    std::optional<ScorePosition> confirmedPosition_;
     std::uint64_t preRoll_ = 0;
-    std::uint64_t clockEpoch_ = 0, clockSyncedSamples_ = 0;
+    std::uint64_t clockEpoch_ = 0, clockSyncedSamples_ = 0, clockConfirmedSamples_ = 0;
     mutable std::mutex mutex_;
     static constexpr std::uint32_t capacity = 32;
     std::array<PlaybackNotice, capacity> notices_{};

@@ -527,6 +527,10 @@ void stopDuringPluginBlock(const HummingbirdProfile& profile)
     std::uint64_t playingReceipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, playingReceipt); }, "begin plugin block");
     require(written == 3 && output[2].message == MidiMessage::noteOn, "block contains active note");
+    require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
+            "pause accepted while plugin block is pending");
+    require(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "0/1",
+            "generated but unprocessed samples are not reported as confirmed");
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "stop accepted while plugin block is pending");
     require(!runtime.shutdownReady(), "pending block prevents shutdown");

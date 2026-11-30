@@ -37,6 +37,7 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
         !options_.maxMeasures || !options_.maxEvents)
         throw std::invalid_argument("invalid playback runtime options");
     boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
+    boundary_.confirmedPositionEnabled_ = true;
     worker_ = std::thread([this] { run(); });
 }
 
@@ -185,16 +186,21 @@ void PlaybackRuntime::updateConfirmedPosition()
     if (generation != boundary_.generation_.load(std::memory_order_acquire) ||
         epoch != boundary_.clockEpoch_ || !boundary_.clock_ ||
         boundary_.control_.state() != PlaybackState::Playing ||
-        samples <= boundary_.clockSyncedSamples_) return;
+        samples <= boundary_.clockConfirmedSamples_) return;
     if (samples > boundary_.preRoll_)
     {
         const auto rendered = static_cast<std::int64_t>(samples - boundary_.preRoll_);
         const auto next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered);
         if (next)
-            boundary_.control_.acknowledgeRenderBoundary(
-                *next, boundary_.clock_->lastRenderedMeasure(boundary_.clockOrigin_, rendered));
+        {
+            boundary_.confirmedPosition_ = *next;
+            if (samples > boundary_.clockSyncedSamples_)
+                boundary_.control_.acknowledgeRenderBoundary(
+                    *next, boundary_.clock_->lastRenderedMeasure(boundary_.clockOrigin_, rendered));
+        }
     }
-    boundary_.clockSyncedSamples_ = samples;
+    boundary_.clockConfirmedSamples_ = samples;
+    boundary_.clockSyncedSamples_ = std::max(boundary_.clockSyncedSamples_, samples);
 }
 
 void PlaybackRuntime::run() noexcept
@@ -292,6 +298,7 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.control_.acknowledgeRenderBoundary(*next.position, last);
+            boundary_.confirmedPosition_ = *next.position;
             boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0);
         }
     }
@@ -342,6 +349,7 @@ bool PlaybackRuntime::service()
             waitingBpm_ = nextBpm;
             if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate))
                 throw ScoreError("RevisionConflict", "waiting continuation became stale");
+            boundary_.confirmedPosition_ = *successor.position;
         }
         else
         {

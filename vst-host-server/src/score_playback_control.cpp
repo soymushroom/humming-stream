@@ -39,9 +39,9 @@ PlaybackEffects ScorePlaybackControl::stop()
     return result;
 }
 
-PlaybackEffects ScorePlaybackControl::failStop()
+PlaybackEffects ScorePlaybackControl::failStop(std::optional<ScorePosition> position)
 {
-    auto result = state_.stop(state_.position());
+    auto result = state_.stop(std::move(position));
     startedThrough_.reset();
     return result;
 }
