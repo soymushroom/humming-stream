@@ -154,10 +154,9 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
 
 void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
 {
-    if (receipt && inFlight_.compare_exchange_strong(receipt, 0, std::memory_order_acq_rel))
+    if (receipt && inFlight_.load(std::memory_order_acquire) == receipt)
     {
-        if (wakeAfterAck_.exchange(false, std::memory_order_acq_rel))
-            wake_.store(true, std::memory_order_release);
+        const bool wake = wakeAfterAck_.exchange(false, std::memory_order_relaxed);
         if (clockAfterAck_.exchange(false, std::memory_order_acq_rel))
         {
             progressSequence_.fetch_add(1);
@@ -167,10 +166,19 @@ void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
             progressSequence_.fetch_add(1);
             clockDirty_.store(true, std::memory_order_release);
         }
+        // The worker must see this block's progress before retiring its clock.
+        inFlight_.store(0, std::memory_order_release);
+        if (wake) wake_.store(true, std::memory_order_release);
     }
 }
 
 void PlaybackRuntime::updateConfirmedPosition()
+{
+    std::lock_guard lock(boundary_.mutex_);
+    updateConfirmedPositionLocked();
+}
+
+void PlaybackRuntime::updateConfirmedPositionLocked()
 {
     const auto sequence = progressSequence_.load();
     if (sequence & 1) { clockDirty_.store(true, std::memory_order_release); return; }
@@ -182,7 +190,6 @@ void PlaybackRuntime::updateConfirmedPosition()
         clockDirty_.store(true, std::memory_order_release);
         return;
     }
-    std::lock_guard lock(boundary_.mutex_);
     const auto state = boundary_.control_.state();
     if (epoch != boundary_.clockEpoch_ || !boundary_.clock_ ||
         (state != PlaybackState::Playing && state != PlaybackState::Paused) ||
@@ -253,6 +260,8 @@ bool PlaybackRuntime::service()
 {
     auto lease = boundary_.acquireWorkerLease();
     if (inFlight_.load(std::memory_order_acquire) != 0) return false;
+    // The acknowledgement may have arrived after the run loop checked clockDirty_.
+    if (clockDirty_.exchange(false, std::memory_order_acq_rel)) updateConfirmedPositionLocked();
     if (cleanupCount_) return false;
     PlaybackNotice notice{};
     while (boundary_.takeNotice(notice)) {}

@@ -47,6 +47,7 @@ private:
     bool service();
     void captureVoiceDurations();
     void updateConfirmedPosition();
+    void updateConfirmedPositionLocked();
     struct CapturedVoice { int channel; int note; std::string beats; };
 
     ScoreStream& stream_;

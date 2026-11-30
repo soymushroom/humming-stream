@@ -612,6 +612,38 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile)
             status["position"]["beatOffset"] == "1/750", "failed skip preserves processed position");
 }
 
+void failedAppendedWindowKeepsTail(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before waiting");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24096, output, written, consumed); },
+               "process final block");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "enter waiting after final block");
+    const auto waiting = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(waiting["position"]["measureId"] == juce::String(first) &&
+            waiting["position"]["beatOffset"] == "23999/24000",
+            "waiting retains the last processed sample position");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append legacy unsupported note");
+    eventually([&] { return !runtime.lastError().empty(); }, "appended plan fails");
+    const auto failed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(failed["lastError"]["code"] == "UnsupportedNotation" &&
+            failed["position"]["measureId"] == waiting["position"]["measureId"] &&
+            failed["position"]["beatOffset"] == waiting["position"]["beatOffset"],
+            "failed appended plan retains processed tail");
+}
+
 void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
 {
     const auto file = juce::File::createTempFile(".sqlite");
@@ -762,6 +794,7 @@ int main()
     stopDuringPluginBlock(profile, true);
     playbackCapacityFailure(profile);
     failedSkipKeepsConfirmedPosition(profile);
+    failedAppendedWindowKeepsTail(profile);
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
