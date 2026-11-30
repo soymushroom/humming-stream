@@ -18,15 +18,16 @@ unverified. Do not treat this report as approval of the complete playback path.
 
 ## Procedure
 
-Build `diagnostics/issue-4` with CMake and an existing JUCE checkout. Supply the
+The verified build uses an x64 MSVC developer environment, CMake, Ninja, and an
+existing JUCE checkout; make sure CMake and Ninja are on `PATH`. Supply the
 Kontakt VST3 path, a binary plugin state previously captured with
 `AudioPluginInstance::getStateInformation` after loading `Hummingbird_stereo`, and
 an output CSV path:
 
 ```powershell
-cmake -S diagnostics\issue-4 -B <build-dir> -DJUCE_SOURCE_DIR=<juce-dir>
-cmake --build <build-dir> --config Release
-<build-dir>\Release\issue4_measure.exe <kontakt-vst3> <state-file> <output.csv>
+cmake -S diagnostics\issue-4 -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_SOURCE_DIR=<juce-dir>
+cmake --build <build-dir>
+<build-dir>\issue4_measure.exe <kontakt-vst3> <state-file> <output.csv>
 ```
 
 The executable pumps the Windows message loop while rendering the plugin and waits
@@ -49,7 +50,7 @@ exist. Sample positions are calculated at
 
 ## Observations
 
-Three runs gave the same measured results, including a run of the diagnostic
+Four runs gave the same measured results, including a run of the diagnostic
 source in this directory. RMS values are calculated over blocks
 whose starting sample falls in each interval, using the root mean square of the
 block RMS values. With CC 54 = 127, the playing RMS was 0.0427423 over 61–62 s,
