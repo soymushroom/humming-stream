@@ -30,6 +30,17 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(ixwebsocket)
 
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  yaml_cpp
+  GIT_REPOSITORY https://github.com/jbeder/yaml-cpp.git
+  GIT_TAG f7320141120f720aecc4c32be25586e7da9eb978
+)
+FetchContent_MakeAvailable(yaml_cpp)
+
 FetchContent_Declare(
   sqlite
   URL https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
@@ -46,6 +57,9 @@ target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1)
 add_library(humming_score_types STATIC src/score_types.cpp)
 target_include_directories(humming_score_types PUBLIC src)
 
+add_library(humming_hummingbird_midi STATIC src/hummingbird_midi.cpp src/hummingbird_profile.cpp)
+target_link_libraries(humming_hummingbird_midi PUBLIC humming_score_types PRIVATE yaml-cpp)
+
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
@@ -58,6 +72,14 @@ target_link_libraries(humming_stream_server PRIVATE humming_score_commands)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_hummingbird_midi_test tests/hummingbird_midi.cpp)
+  target_link_libraries(humming_hummingbird_midi_test PRIVATE humming_hummingbird_midi)
+  add_test(NAME humming_hummingbird_midi COMMAND humming_hummingbird_midi_test)
+  add_executable(humming_hummingbird_profile_test tests/hummingbird_profile.cpp)
+  target_link_libraries(humming_hummingbird_profile_test PRIVATE humming_hummingbird_midi)
+  target_compile_definitions(humming_hummingbird_profile_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_test(NAME humming_hummingbird_profile COMMAND humming_hummingbird_profile_test)
   add_executable(humming_stream_smoke tests/smoke.cpp)
   target_link_libraries(humming_stream_smoke PRIVATE juce::juce_core sqlite3 ixwebsocket)
   target_compile_definitions(humming_stream_smoke PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
