@@ -6,6 +6,8 @@
 #include <cstring>
 #include <iostream>
 #include <thread>
+#define NOMINMAX
+#include <windows.h>
 
 bool testPluginSilence();
 
@@ -185,6 +187,17 @@ int main(int argc, char** argv)
         ok &= error == "PluginStateError" && file.loadFileAsData(after) &&
               original == after;
         failing.shutdown();
+        const auto lock = CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (lock == INVALID_HANDLE_VALUE) ok = false;
+        else
+        {
+            juce::MemoryBlock replacement("new", 3);
+            ok &= !humming::writePluginState(replacement, file);
+            CloseHandle(lock);
+            after.reset();
+            ok &= file.loadFileAsData(after) && original == after;
+        }
         render.stop();
         plugin.releaseResources();
         ok &= file.deleteFile();
