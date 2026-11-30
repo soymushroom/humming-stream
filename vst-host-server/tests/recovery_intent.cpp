@@ -171,6 +171,7 @@ int wmain(int argc, wchar_t** argv)
         CloseHandle(event);
         return 3;
     }
+    std::cerr << "recovery test: setup\n";
     const auto root = std::filesystem::temp_directory_path() /
                       (L"humming-recovery-intent-" + std::to_wstring(GetCurrentProcessId()));
     if (!CreateDirectoryW(root.c_str(), nullptr)) return 2;
@@ -280,6 +281,7 @@ int wmain(int argc, wchar_t** argv)
           read(first) == newState;
     ok &= std::filesystem::remove(first);
 
+    std::cerr << "recovery test: interrupted resolution\n";
     for (unsigned step = 0; step < 3; ++step)
     {
         const auto target = root / (L"resolution-interrupted-" + std::to_wstring(step) + L".bin");
@@ -394,6 +396,7 @@ int wmain(int argc, wchar_t** argv)
               std::filesystem::remove(failure.intent.directory) && std::filesystem::remove(target);
     }
 
+    std::cerr << "recovery test: interrupted intent\n";
     for (unsigned stage = 0; stage < 2; ++stage)
     {
         const auto target = root / (L"terminated-" + std::to_wstring(stage) + L".bin");
@@ -420,6 +423,7 @@ int wmain(int argc, wchar_t** argv)
         if (std::filesystem::exists(intent)) ok &= std::filesystem::remove(intent);
         ok &= std::filesystem::remove(directory) && std::filesystem::remove(target);
     }
+    std::cerr << "recovery test: interrupted cleanup\n";
     for (unsigned testCase = 0; testCase < 6; ++testCase)
     {
         const auto stage = testCase % 3;
@@ -451,6 +455,7 @@ int wmain(int argc, wchar_t** argv)
         ok &= std::filesystem::remove(directory) && std::filesystem::remove(target);
     }
 
+    std::cerr << "recovery test: interrupted initial placement\n";
     for (unsigned step = 0; step < 3; ++step)
     {
         const auto target = root / (L"initial-interrupted-" + std::to_wstring(step) + L".bin");
@@ -702,6 +707,7 @@ int wmain(int argc, wchar_t** argv)
         if (hadTarget) ok &= std::filesystem::remove(target);
     }
 
+    std::cerr << "recovery test: concurrent creation\n";
     const auto existing = root / L"existing.bin";
     { std::ofstream out(existing, std::ios::binary); out << "old-state"; }
     humming::RecoveryIntentResult a, b;
