@@ -583,7 +583,7 @@ void playbackCapacityFailure(const HummingbirdProfile& profile)
     }
 }
 
-void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile)
+void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhileInFlight)
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
@@ -599,12 +599,18 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "process first note");
-    eventually([&] {
-        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
-    }, "first position is confirmed");
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate first note");
+    if (!skipWhileInFlight)
+    {
+        runtime.acknowledgeProcessed(receipt);
+        eventually([&] {
+            return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
+        }, "first position is confirmed");
+    }
     require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
             "skip request is accepted");
+    if (skipWhileInFlight) runtime.acknowledgeProcessed(receipt);
     eventually([&] { return !runtime.lastError().empty(); }, "skipped plan fails");
     const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
     require(status["lastError"]["code"] == "UnsupportedNotation" &&
@@ -642,6 +648,44 @@ void failedAppendedWindowKeepsTail(HummingbirdProfile profile)
             failed["position"]["measureId"] == waiting["position"]["measureId"] &&
             failed["position"]["beatOffset"] == waiting["position"]["beatOffset"],
             "failed appended plan retains processed tail");
+}
+
+void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before skip and stop");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate in-flight note");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "skip while block is in flight");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop after skip");
+    require(!runtime.shutdownReady(), "unacknowledged block prevents stop completion");
+    runtime.acknowledgeProcessed(receipt);
+    runtime.acknowledgeProcessed(receipt);
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return runtime.shutdownReady();
+    }, "stop cleanup processed");
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 measures.inserted[1].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "restart at unsupported note");
+    eventually([&] { return !runtime.lastError().empty(); }, "restart fails");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["lastError"]["code"] == "UnsupportedNotation" &&
+            status["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
+            status["position"]["beatOffset"] == "1/750", "processed history survives skip and stop");
 }
 
 void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
@@ -793,8 +837,10 @@ int main()
     stopDuringPluginBlock(profile, false);
     stopDuringPluginBlock(profile, true);
     playbackCapacityFailure(profile);
-    failedSkipKeepsConfirmedPosition(profile);
+    failedSkipKeepsConfirmedPosition(profile, false);
+    failedSkipKeepsConfirmedPosition(profile, true);
     failedAppendedWindowKeepsTail(profile);
+    stoppedInFlightBlockKeepsHistory(profile);
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);

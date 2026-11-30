@@ -69,6 +69,17 @@ void ScorePlaybackBoundary::synchronizeClock()
         clockSyncedSamples_ = samples;
     }
 }
+void ScorePlaybackBoundary::retireClockLocked()
+{
+    if (!clock_) return;
+    // At most one plugin block can be in flight; keep its timeline until service
+    // consumes its acknowledgement, without applying it to the new transport.
+    retiredClock_ = std::move(clock_);
+    retiredClockOrigin_ = std::move(clockOrigin_);
+    retiredEpoch_ = clockEpoch_;
+    retiredPreRoll_ = preRoll_;
+    retiredConfirmedSamples_ = clockConfirmedSamples_;
+}
 PlaybackStatus ScorePlaybackBoundary::status()
 {
     const bool reportedStop = control_.state() == PlaybackState::Stopped && !lastError_;
@@ -110,7 +121,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
     waitingTail_.reset();
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }
 void ScorePlaybackBoundary::pause()
@@ -133,7 +144,7 @@ void ScorePlaybackBoundary::stop()
     const auto effects = control_.stop();
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     stopSettled_.store(false, std::memory_order_release);
     publish(effects);
 }
@@ -142,7 +153,7 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
     if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }
 ScorePosition ScorePlaybackBoundary::nextUnrenderedPosition()

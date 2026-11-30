@@ -65,6 +65,7 @@ private:
     friend class PlaybackRuntime;
     std::unique_ptr<PlaybackLease> acquireWorkerLease();
     void synchronizeClock();
+    void retireClockLocked();
     void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
     void failLocked(const ScoreError&);
     void reachedEndLocked();
@@ -75,7 +76,9 @@ private:
     ScoreStream& stream_;
     RenderFence* fence_ = nullptr;
     std::unique_ptr<TempoTimeline> clock_;
+    std::unique_ptr<TempoTimeline> retiredClock_;
     ScorePosition clockOrigin_;
+    ScorePosition retiredClockOrigin_;
     std::string clockLastMeasure_;
     std::optional<std::string> waitingTail_;
     std::function<void()> beforeChange_;
@@ -85,6 +88,7 @@ private:
     std::optional<ScorePosition> confirmedPosition_;
     std::uint64_t preRoll_ = 0;
     std::uint64_t clockEpoch_ = 0, clockSyncedSamples_ = 0, clockConfirmedSamples_ = 0;
+    std::uint64_t retiredEpoch_ = 0, retiredPreRoll_ = 0, retiredConfirmedSamples_ = 0;
     mutable std::mutex mutex_;
     static constexpr std::uint32_t capacity = 32;
     std::array<PlaybackNotice, capacity> notices_{};

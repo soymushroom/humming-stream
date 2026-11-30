@@ -191,26 +191,32 @@ void PlaybackRuntime::updateConfirmedPositionLocked()
         return;
     }
     const auto state = boundary_.control_.state();
-    if (epoch != boundary_.clockEpoch_ || !boundary_.clock_ ||
-        (state != PlaybackState::Playing && state != PlaybackState::Paused) ||
-        samples <= boundary_.clockConfirmedSamples_) return;
-    if (samples > boundary_.preRoll_)
+    const bool current = epoch == boundary_.clockEpoch_ && boundary_.clock_ &&
+                         (state == PlaybackState::Playing || state == PlaybackState::Paused);
+    const bool retired = !current && epoch == boundary_.retiredEpoch_ && boundary_.retiredClock_;
+    if (!current && !retired) return;
+    auto& confirmedSamples = current ? boundary_.clockConfirmedSamples_ : boundary_.retiredConfirmedSamples_;
+    const auto preRoll = current ? boundary_.preRoll_ : boundary_.retiredPreRoll_;
+    const auto& clock = current ? boundary_.clock_ : boundary_.retiredClock_;
+    const auto& origin = current ? boundary_.clockOrigin_ : boundary_.retiredClockOrigin_;
+    if (samples <= confirmedSamples) return;
+    if (samples > preRoll)
     {
-        const auto rendered = static_cast<std::int64_t>(samples - boundary_.preRoll_);
-        auto next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered);
+        const auto rendered = static_cast<std::int64_t>(samples - preRoll);
+        auto next = clock->positionAtSample(origin, rendered);
         if (!next && rendered > 0)
-            next = boundary_.clock_->positionAtSample(boundary_.clockOrigin_, rendered - 1);
+            next = clock->positionAtSample(origin, rendered - 1);
         if (next)
         {
             boundary_.confirmedPosition_ = *next;
-            if (state == PlaybackState::Playing && samples > boundary_.clockSyncedSamples_ &&
+            if (current && state == PlaybackState::Playing && samples > boundary_.clockSyncedSamples_ &&
                 generation == boundary_.generation_.load(std::memory_order_acquire))
                 boundary_.control_.acknowledgeRenderBoundary(
-                    *next, boundary_.clock_->lastRenderedMeasure(boundary_.clockOrigin_, rendered));
+                    *next, clock->lastRenderedMeasure(origin, rendered));
         }
     }
-    boundary_.clockConfirmedSamples_ = samples;
-    boundary_.clockSyncedSamples_ = std::max(boundary_.clockSyncedSamples_, samples);
+    confirmedSamples = samples;
+    if (current) boundary_.clockSyncedSamples_ = std::max(boundary_.clockSyncedSamples_, samples);
 }
 
 void PlaybackRuntime::run() noexcept
@@ -262,6 +268,7 @@ bool PlaybackRuntime::service()
     if (inFlight_.load(std::memory_order_acquire) != 0) return false;
     // The acknowledgement may have arrived after the run loop checked clockDirty_.
     if (clockDirty_.exchange(false, std::memory_order_acq_rel)) updateConfirmedPositionLocked();
+    boundary_.retiredClock_.reset();
     if (cleanupCount_) return false;
     PlaybackNotice notice{};
     while (boundary_.takeNotice(notice)) {}
