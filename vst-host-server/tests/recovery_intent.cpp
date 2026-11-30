@@ -171,24 +171,18 @@ int wmain(int argc, wchar_t** argv)
         CloseHandle(event);
         return 3;
     }
-    std::cerr << "recovery test: setup\n";
     const auto root = std::filesystem::temp_directory_path() /
                       (L"humming-recovery-intent-" + std::to_wstring(GetCurrentProcessId()));
-    std::cerr << "recovery test: create root\n";
     if (!CreateDirectoryW(root.c_str(), nullptr)) return 2;
-    std::cerr << "recovery test: invalid path\n";
     const auto invalid = humming::createRecoveryIntent(root / L"child" / L".." / L"invalid.bin");
     bool ok = !invalid.success && invalid.error == ERROR_BAD_PATHNAME &&
               !std::filesystem::exists(root / L"invalid.bin");
     auto nulPath = (root / L"embedded-null.bin").native();
     nulPath.push_back(L'\0');
     nulPath += L"suffix";
-    std::cerr << "recovery test: nul intent\n";
     const auto nulResult = humming::createRecoveryIntent(std::filesystem::path(nulPath));
-    std::cerr << "recovery test: nul intent returned\n";
     ok &= !nulResult.success && nulResult.error == ERROR_BAD_PATHNAME &&
           !std::filesystem::exists(root / L"embedded-null.bin");
-    std::cerr << "recovery test: path status\n";
     const auto nulStatus = humming::inspectRecoveryPath(std::filesystem::path(nulPath));
     const auto missingStatus = humming::inspectRecoveryPath(root / L"missing.bin");
     const auto presentStatus = humming::inspectRecoveryPath(root);
@@ -197,7 +191,6 @@ int wmain(int argc, wchar_t** argv)
           missingStatus.presence == humming::RecoveryPathPresence::missing && missingStatus.error == 0 &&
           presentStatus.presence == humming::RecoveryPathPresence::present && presentStatus.error == 0;
     const auto first = root / L"first.bin";
-    std::cerr << "recovery test: create initial intent\n";
     const auto created = humming::createRecoveryIntent(first);
     ok &= created.success && !created.intent.hadTarget &&
           !std::filesystem::exists(first) && valid(created.intent);
@@ -206,7 +199,6 @@ int wmain(int argc, wchar_t** argv)
     ok &= !duplicate.success && duplicate.stage == "create-directory" &&
           read(created.intent.intent) == original && !std::filesystem::exists(first);
     const std::vector<unsigned char> newState{'n', 'e', 'w', 0, 's', 't', 'a', 't', 'e'};
-    std::cerr << "recovery test: create initial candidate\n";
     const auto rejected = humming::createRecoveryCandidate(duplicate, newState);
     ok &= !rejected.success && rejected.stage == "intent-not-ready" &&
           !std::filesystem::exists(created.intent.newState);
@@ -235,7 +227,6 @@ int wmain(int argc, wchar_t** argv)
           read(first) == std::vector<unsigned char>({'f','o','r','e','i','g','n'}) &&
           read(candidate.intent.newState) == newState;
     ok &= std::filesystem::remove(first);
-    std::cerr << "recovery test: place initial candidate\n";
     const auto placed = humming::placeRecoveryCandidate(candidate, newState);
     ok &= placed.success && placed.stage == "placement-verified" &&
           read(first) == newState && !std::filesystem::exists(candidate.intent.newState) &&
@@ -272,7 +263,6 @@ int wmain(int argc, wchar_t** argv)
           rejectedResolution.recoveryError == ERROR_INVALID_DATA &&
           !std::filesystem::exists(placed.intent.resolution) && read(first) == newState;
     ok &= std::filesystem::remove(unknown);
-    std::cerr << "recovery test: record initial resolution\n";
     const auto resolution = humming::recordRecoveryResolution(placed, newState);
     ok &= resolution.success && resolution.resolutionRecorded && validResolution(placed.intent, 1);
     const auto resolutionBytes = read(placed.intent.resolution);
@@ -285,13 +275,11 @@ int wmain(int argc, wchar_t** argv)
           read(placed.intent.resolution) == resolutionBytes &&
           read(placed.intent.intent) == original && read(first) == newState;
     ok &= std::filesystem::remove(unknown);
-    std::cerr << "recovery test: cleanup initial resolution\n";
     const auto cleaned = humming::cleanupRecoveryResolution(resolution, newState);
     ok &= cleaned.success && cleaned.cleanupComplete && !std::filesystem::exists(placed.intent.directory) &&
           read(first) == newState;
     ok &= std::filesystem::remove(first);
 
-    std::cerr << "recovery test: interrupted resolution\n";
     for (unsigned step = 0; step < 3; ++step)
     {
         const auto target = root / (L"resolution-interrupted-" + std::to_wstring(step) + L".bin");
@@ -406,7 +394,6 @@ int wmain(int argc, wchar_t** argv)
               std::filesystem::remove(failure.intent.directory) && std::filesystem::remove(target);
     }
 
-    std::cerr << "recovery test: interrupted intent\n";
     for (unsigned stage = 0; stage < 2; ++stage)
     {
         const auto target = root / (L"terminated-" + std::to_wstring(stage) + L".bin");
@@ -433,7 +420,6 @@ int wmain(int argc, wchar_t** argv)
         if (std::filesystem::exists(intent)) ok &= std::filesystem::remove(intent);
         ok &= std::filesystem::remove(directory) && std::filesystem::remove(target);
     }
-    std::cerr << "recovery test: interrupted cleanup\n";
     for (unsigned testCase = 0; testCase < 6; ++testCase)
     {
         const auto stage = testCase % 3;
@@ -465,7 +451,6 @@ int wmain(int argc, wchar_t** argv)
         ok &= std::filesystem::remove(directory) && std::filesystem::remove(target);
     }
 
-    std::cerr << "recovery test: interrupted initial placement\n";
     for (unsigned step = 0; step < 3; ++step)
     {
         const auto target = root / (L"initial-interrupted-" + std::to_wstring(step) + L".bin");
@@ -717,7 +702,6 @@ int wmain(int argc, wchar_t** argv)
         if (hadTarget) ok &= std::filesystem::remove(target);
     }
 
-    std::cerr << "recovery test: concurrent creation\n";
     const auto existing = root / L"existing.bin";
     { std::ofstream out(existing, std::ios::binary); out << "old-state"; }
     humming::RecoveryIntentResult a, b;
