@@ -56,6 +56,8 @@ struct RecoveryWriteResult
     std::array<RecoveryPathStatus, 7> paths;
 };
 
+std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result);
+
 // The caller must hold the target's cooperative interprocess lock throughout.
 RecoveryWriteResult writeRecoveryTransaction(const std::filesystem::path& target,
                                              const std::vector<unsigned char>& bytes);

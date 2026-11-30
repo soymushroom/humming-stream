@@ -347,6 +347,59 @@ std::array<RecoveryPathStatus, 7> inspectRecoveryPaths(const RecoveryIntent& int
             inspectRecoveryPath(intent.directory)};
 }
 
+std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result)
+{
+    static constexpr const wchar_t* labels[] = {
+        L"target", L"new state", L"backup", L"intent", L"restore", L"resolution", L"recovery directory"
+    };
+    std::wstring message = L"Preserve all recovery files and inspect them before retrying.";
+    for (std::size_t i = 0; i < result.paths.size(); ++i)
+    {
+        const auto& path = result.paths[i];
+        message += L"\n";
+        message += labels[i];
+        message += L": ";
+        message += path.path.native();
+        message += L" (";
+        switch (path.presence)
+        {
+            case RecoveryPathPresence::present: message += L"present"; break;
+            case RecoveryPathPresence::missing: message += L"missing"; break;
+            case RecoveryPathPresence::unknown:
+                message += L"unknown, Windows error ";
+                message += std::to_wstring(path.error);
+                break;
+        }
+        message += L")";
+    }
+    const auto appendFailure = [&](const wchar_t* name, const std::string& stage, unsigned long error) {
+        message += L"\n";
+        message += name;
+        message += L": ";
+        message.append(stage.begin(), stage.end());
+        if (stage.empty()) message += L"none";
+        message += L"; Windows error ";
+        message += std::to_wstring(error);
+    };
+    appendFailure(L"write or placement failure", result.detail.failureStage, result.detail.error);
+    appendFailure(L"recovery failure", result.detail.recoveryFailureStage, result.detail.recoveryError);
+    appendFailure(L"cleanup failure", result.detail.cleanupFailureStage, result.detail.cleanupError);
+    if (result.detail.exceptionOccurred)
+    {
+        message += L"\nexception during ";
+        switch (result.detail.exceptionPhase)
+        {
+            case RecoveryTransactionPhase::none: message += L"unknown phase"; break;
+            case RecoveryTransactionPhase::intent: message += L"intent"; break;
+            case RecoveryTransactionPhase::candidate: message += L"candidate"; break;
+            case RecoveryTransactionPhase::placement: message += L"placement"; break;
+            case RecoveryTransactionPhase::resolution: message += L"resolution"; break;
+            case RecoveryTransactionPhase::cleanup: message += L"cleanup"; break;
+        }
+    }
+    return message;
+}
+
 RecoveryIntentResult createRecoveryIntent(const std::filesystem::path& target)
 {
     auto result = createIntent(target

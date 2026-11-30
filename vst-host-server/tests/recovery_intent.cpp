@@ -658,7 +658,7 @@ int wmain(int argc, wchar_t** argv)
               std::filesystem::remove(result.paths[6].path) && std::filesystem::remove(target);
     }
     {
-        const auto target = root / L"transaction-exception-after-directory.bin";
+        const auto target = root / L"transaction-\u65e5-exception-after-directory.bin";
         const std::vector<unsigned char> oldState{'o','l','d','-','s','t','a','t','e'};
         { std::ofstream out(target, std::ios::binary); out << "old-state"; }
         const auto result = humming::writeRecoveryTransactionForTest(target, newState, {}, {},
@@ -669,6 +669,11 @@ int wmain(int argc, wchar_t** argv)
               result.paths[0].path == target && result.paths[0].presence == humming::RecoveryPathPresence::present &&
               result.paths[6].presence == humming::RecoveryPathPresence::present &&
               result.paths[3].presence == humming::RecoveryPathPresence::missing && read(target) == oldState;
+        const auto description = humming::describeRecoveryWriteResult(result);
+        ok &= description.find(target.native() + L" (present)") != std::wstring::npos &&
+              description.find(result.paths[3].path.native() + L" (missing)") != std::wstring::npos &&
+              description.find(result.paths[6].path.native() + L" (present)") != std::wstring::npos &&
+              description.find(L"exception during intent") != std::wstring::npos;
         const auto retry = humming::createRecoveryIntent(target);
         ok &= !retry.success && retry.stage == "create-directory" &&
               std::filesystem::remove(result.paths[6].path) && std::filesystem::remove(target);
@@ -694,6 +699,21 @@ int wmain(int argc, wchar_t** argv)
               result.paths[6].presence == humming::RecoveryPathPresence::present &&
               result.paths[2].presence == humming::RecoveryPathPresence::missing &&
               result.paths[5].presence == humming::RecoveryPathPresence::missing;
+        if (testCase == 0)
+        {
+            auto diagnostic = result;
+            diagnostic.paths[2].presence = humming::RecoveryPathPresence::unknown;
+            diagnostic.paths[2].error = ERROR_ACCESS_DENIED;
+            diagnostic.detail.recoveryFailureStage = "restore";
+            diagnostic.detail.recoveryError = ERROR_ACCESS_DENIED;
+            diagnostic.detail.cleanupFailureStage = "cleanup";
+            diagnostic.detail.cleanupError = ERROR_SHARING_VIOLATION;
+            const auto description = humming::describeRecoveryWriteResult(diagnostic);
+            ok &= description.find(L"write or placement failure: write-new-state; Windows error 29") != std::wstring::npos &&
+                  description.find(diagnostic.paths[2].path.native() + L" (unknown, Windows error 5)") != std::wstring::npos &&
+                  description.find(L"recovery failure: restore; Windows error 5") != std::wstring::npos &&
+                  description.find(L"cleanup failure: cleanup; Windows error 32") != std::wstring::npos;
+        }
         const auto retry = humming::createRecoveryIntent(target);
         ok &= !retry.success && retry.stage == "create-directory" &&
               std::filesystem::remove(result.paths[1].path) &&
