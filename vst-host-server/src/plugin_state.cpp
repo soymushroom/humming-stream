@@ -12,12 +12,16 @@ bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file)
     plugin.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     return true;
 }
-bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,
-                     const PluginRender& render)
+bool capturePluginState(juce::AudioProcessor& plugin, const PluginRender& render,
+                        juce::MemoryBlock& state)
 {
     if (!render.suspended()) return false;
-    juce::MemoryBlock state;
     plugin.getStateInformation(state);
+    return state.getSize() <= INT_MAX;
+}
+
+bool writePluginState(const juce::MemoryBlock& state, const juce::File& file)
+{
     if (state.getSize() > INT_MAX) return false;
     juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
     {
@@ -29,5 +33,12 @@ bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,
     }
     if (temporary.getFile().getSize() != static_cast<juce::int64>(state.getSize())) return false;
     return temporary.overwriteTargetFileWithTemporary();
+}
+
+bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,
+                     const PluginRender& render)
+{
+    juce::MemoryBlock state;
+    return capturePluginState(plugin, render, state) && writePluginState(state, file);
 }
 }

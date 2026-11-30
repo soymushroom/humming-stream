@@ -13,7 +13,9 @@ namespace humming
 class PluginStateCoordinator final : public PluginStateService, private juce::Timer
 {
 public:
-    PluginStateCoordinator(juce::AudioProcessor& plugin, PluginRender& render, juce::File file);
+    using StateWriter = std::function<bool(const juce::MemoryBlock&, const juce::File&)>;
+    PluginStateCoordinator(juce::AudioProcessor& plugin, PluginRender& render, juce::File file,
+                           StateWriter writer = writePluginState);
     ~PluginStateCoordinator() override;
     void save() override;
     bool busy() const;
@@ -32,10 +34,13 @@ private:
     juce::AudioProcessor& plugin_;
     PluginRender& render_;
     juce::File file_;
+    StateWriter writeState_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::shared_ptr<Request> request_;
     std::function<void(bool)> onClose_;
     bool closing_ = false;
+    std::thread writer_;
+    std::atomic<bool> writeDone_{false}, writeSucceeded_{false};
 };
 }

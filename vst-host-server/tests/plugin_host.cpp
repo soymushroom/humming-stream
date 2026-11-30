@@ -97,6 +97,79 @@ int main(int argc, char** argv)
     plugin.prepareToPlay(48000, 512);
     CountingObserver observer;
     humming::PluginRender render(plugin, nullptr, &observer);
+    if (argc == 2 && std::string(argv[1]) == "--async-write")
+    {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-async-state-test.bin");
+        if (file.exists() || !file.replaceWithText("old")) return 2;
+        std::atomic<bool> entered{false}, release{false}, wrongThread{false};
+        const auto owner = std::this_thread::get_id();
+        humming::PluginStateCoordinator state(plugin, render, file,
+            [&](const juce::MemoryBlock& data, const juce::File& destination) {
+                wrongThread = std::this_thread::get_id() == owner;
+                entered = true;
+                while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return humming::writePluginState(data, destination);
+            });
+        render.start();
+        std::atomic<bool> done{false}, secondDone{false};
+        std::string error, secondError;
+        std::thread first([&] {
+            try { state.save(); }
+            catch (const humming::ScoreError& e) { error = e.code; }
+            done = true;
+        });
+        bool ok = waitFor([&] { return entered.load(); });
+        if (!ok)
+        {
+            release = true;
+            waitFor([&] { return done.load(); }, 16000);
+            first.join();
+            state.shutdown();
+            render.stop();
+            plugin.releaseResources();
+            file.deleteFile();
+            return 1;
+        }
+        const auto before = render.blocks();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+        ok &= render.blocks() >= before + 3 && !done && file.loadFileAsString() == "old";
+        std::thread second([&] {
+            try { state.save(); }
+            catch (const humming::ScoreError& e) { secondError = e.code; }
+            secondDone = true;
+        });
+        const bool secondFinished = waitFor([&] { return secondDone.load(); });
+        if (!secondFinished) release = true;
+        ok &= secondFinished;
+        second.join();
+        ok &= secondError == "PluginStateBusy";
+        release = true;
+        ok &= waitFor([&] { return done.load(); });
+        first.join();
+        ok &= error.empty() && !wrongThread && file.getSize() == sizeof(plugin.value);
+        state.shutdown();
+        juce::MemoryBlock original;
+        ok &= file.loadFileAsData(original);
+        humming::PluginStateCoordinator failing(plugin, render, file,
+            [](const juce::MemoryBlock&, const juce::File&) { return false; });
+        done = false;
+        error.clear();
+        std::thread failSave([&] {
+            try { failing.save(); }
+            catch (const humming::ScoreError& e) { error = e.code; }
+            done = true;
+        });
+        ok &= waitFor([&] { return done.load(); });
+        failSave.join();
+        juce::MemoryBlock after;
+        ok &= error == "PluginStateError" && file.loadFileAsData(after) &&
+              original == after;
+        failing.shutdown();
+        render.stop();
+        plugin.releaseResources();
+        ok &= file.deleteFile();
+        return ok ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--require-continuous")
     {
         const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-gap-state-test.bin");

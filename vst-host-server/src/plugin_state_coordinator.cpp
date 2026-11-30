@@ -4,8 +4,9 @@
 
 namespace humming
 {
-PluginStateCoordinator::PluginStateCoordinator(juce::AudioProcessor& plugin, PluginRender& render, juce::File file)
-    : plugin_(plugin), render_(render), file_(std::move(file))
+PluginStateCoordinator::PluginStateCoordinator(juce::AudioProcessor& plugin, PluginRender& render,
+                                               juce::File file, StateWriter writer)
+    : plugin_(plugin), render_(render), file_(std::move(file)), writeState_(std::move(writer))
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     startTimer(10);
@@ -48,12 +49,16 @@ void PluginStateCoordinator::saveAndClose(std::function<void(bool)> completion)
 void PluginStateCoordinator::shutdown()
 {
     stopTimer();
+    const bool wasWriting = writer_.joinable();
+    if (wasWriting) writer_.join();
     {
         std::lock_guard lock(mutex_);
         closing_ = true;
         if (request_)
         {
-            request_->error = "PluginStateUnavailable";
+            request_->error = wasWriting
+                ? (writeSucceeded_.load(std::memory_order_relaxed) ? "" : "PluginStateError")
+                : "PluginStateUnavailable";
             request_->done = true;
             request_.reset();
             changed_.notify_all();
@@ -94,13 +99,36 @@ void PluginStateCoordinator::timerCallback()
         if (request) cancelled = request->cancelled;
     }
     if (!request) return;
+    if (writer_.joinable())
+    {
+        if (!writeDone_.load(std::memory_order_acquire)) return;
+        writer_.join();
+        finish(request, writeSucceeded_.load(std::memory_order_relaxed) ? "" : "PluginStateError");
+        return;
+    }
     if (render_.failed()) { finish(request, "PluginStateUnavailable"); return; }
     if (cancelled) { finish(request, "PluginStateTimeout"); return; }
     render_.requestSuspend();
     if (!render_.suspended()) return;
-    bool saved = false;
-    try { saved = savePluginState(plugin_, file_, render_); }
-    catch (...) { saved = false; }
-    finish(request, saved ? "" : "PluginStateError");
+    juce::MemoryBlock state;
+    try
+    {
+        if (!capturePluginState(plugin_, render_, state))
+        {
+            finish(request, "PluginStateError");
+            return;
+        }
+        render_.resume();
+        writeDone_.store(false, std::memory_order_relaxed);
+        writeSucceeded_.store(false, std::memory_order_relaxed);
+        writer_ = std::thread([this, state = std::move(state)] {
+            bool saved = false;
+            try { saved = writeState_(state, file_); }
+            catch (...) {}
+            writeSucceeded_.store(saved, std::memory_order_relaxed);
+            writeDone_.store(true, std::memory_order_release);
+        });
+    }
+    catch (...) { finish(request, "PluginStateError"); }
 }
 }
