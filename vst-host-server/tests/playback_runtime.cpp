@@ -722,6 +722,30 @@ void staleReceiptCannotRewindAfterSkip(const HummingbirdProfile& profile)
             status["position"]["beatOffset"] == "1/750", "duplicate old receipt cannot rewind new position");
 }
 
+void pauseAndResumeBeforeAcknowledgement(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before pause");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate block before pause");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause in-flight block");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume in-flight block");
+    runtime.acknowledgeProcessed(receipt);
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Playing" && status["position"]["beatOffset"] == "1/750";
+    }, "processed position survives pause and resume");
+}
+
 void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
 {
     const auto file = juce::File::createTempFile(".sqlite");
@@ -876,6 +900,7 @@ int main()
     failedAppendedWindowKeepsTail(profile);
     stoppedInFlightBlockKeepsHistory(profile);
     staleReceiptCannotRewindAfterSkip(profile);
+    pauseAndResumeBeforeAcknowledgement(profile);
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
