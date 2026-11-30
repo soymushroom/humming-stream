@@ -119,8 +119,17 @@ target_compile_definitions(humming_plugin_render PUBLIC JUCE_WEB_BROWSER=0 JUCE_
 add_executable(humming_vst_host WIN32 src/vst_host_main.cpp)
 target_link_libraries(humming_vst_host PRIVATE humming_plugin_render humming_server_composition juce::juce_gui_extra)
 
+add_library(humming_recovery_intent STATIC src/recovery_intent.cpp)
+target_include_directories(humming_recovery_intent PUBLIC src)
+target_link_libraries(humming_recovery_intent PRIVATE bcrypt)
+
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_recovery_intent_test tests/recovery_intent.cpp src/recovery_intent.cpp)
+  target_include_directories(humming_recovery_intent_test PRIVATE src)
+  target_compile_definitions(humming_recovery_intent_test PRIVATE HUMMING_RECOVERY_TESTING=1)
+  target_link_libraries(humming_recovery_intent_test PRIVATE bcrypt)
+  add_test(NAME humming_recovery_intent COMMAND humming_recovery_intent_test)
   juce_add_plugin(humming_synthetic_vst
     COMPANY_NAME HummingSynthetic
     PLUGIN_MANUFACTURER_CODE Hsyn
