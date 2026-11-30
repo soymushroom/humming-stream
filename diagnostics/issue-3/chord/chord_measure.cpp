@@ -41,10 +41,11 @@ bool writeNew(const juce::String& path, const void* data, std::size_t size)
 
 int main(int argc, char** argv)
 {
-    if (argc != 4) {
-        std::cerr << "usage: chord_measure <vst3> <state> <csv>\n";
+    if (argc != 4 && !(argc == 5 && juce::String(argv[4]) == "--pitch96")) {
+        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96]\n";
         return 2;
     }
+    const bool pitch96 = argc == 5;
     const juce::String csvPath(argv[3]);
     const juce::String pcmPath = csvPath + ".f32";
     if (juce::File(csvPath).exists() || juce::File(pcmPath).exists()) {
@@ -124,6 +125,22 @@ int main(int argc, char** argv)
             {at(80.0), juce::MidiMessage::noteOff(1, 48)},
             {at(83.0), juce::MidiMessage::controllerEvent(1, 120, 0)}
     };
+    if (pitch96) {
+        events = {
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 24, 0)}
+        };
+        const int notes[]{96, 95, 96, 97, 96};
+        for (int i = 0; i < 5; ++i) {
+            const double onset = 61.0 + i * 5.0;
+            events.push_back({at(onset - 0.6), juce::MidiMessage::controllerEvent(1, 120, 0)});
+            events.push_back({at(onset - 0.2), juce::MidiMessage::noteOn(1, 40, static_cast<juce::uint8>(100))});
+            events.push_back({at(onset - 0.1), juce::MidiMessage::noteOff(1, 40)});
+            events.push_back({at(onset), juce::MidiMessage::noteOn(1, notes[i], static_cast<juce::uint8>(100))});
+            events.push_back({at(onset + 1.0), juce::MidiMessage::noteOff(1, notes[i])});
+        }
+        events.push_back({at(83.5), juce::MidiMessage::controllerEvent(1, 120, 0)});
+    }
     std::vector<Observation> observations;
     observations.reserve(2400);
     std::vector<float> pcm;
