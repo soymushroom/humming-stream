@@ -15,11 +15,19 @@ bool pluginStateRecoveryClear(const juce::File& file, unsigned long& error)
     const auto path = pluginStateRecoveryPath(file);
     if (GetFileAttributesW(path.getFullPathName().toWideCharPointer()) != INVALID_FILE_ATTRIBUTES)
     {
-        error = ERROR_ALREADY_EXISTS;
+        error = ERROR_SUCCESS;
         return false;
     }
     error = GetLastError();
     return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+juce::String pluginStateRecoveryMessage(const juce::File& file, unsigned long error)
+{
+    const auto status = error == ERROR_SUCCESS ? juce::String("exists")
+        : "could not be inspected (Windows error " + juce::String(static_cast<juce::int64>(error)) + ")";
+    return "Preserve and inspect recovery path " + pluginStateRecoveryPath(file).getFullPathName() +
+           " for " + file.getFullPathName() + ": " + status;
 }
 
 bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file)
@@ -45,10 +53,7 @@ PluginStateWriteResult writePluginState(const juce::MemoryBlock& state, const ju
 {
     unsigned long recoveryError = 0;
     if (!pluginStateRecoveryClear(file, recoveryError))
-        return {false, "PluginStateRecoveryRequired",
-                ("Preserve and inspect recovery path " + pluginStateRecoveryPath(file).getFullPathName() +
-                 " for " + file.getFullPathName() + " (Windows error " +
-                 juce::String(static_cast<juce::int64>(recoveryError)) + ")").toStdString()};
+        return {false, "PluginStateRecoveryRequired", pluginStateRecoveryMessage(file, recoveryError).toStdString()};
     if (state.getSize() > INT_MAX) return false;
     juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
     {
