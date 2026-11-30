@@ -27,13 +27,14 @@ profile values.
 ## Recognition and trigger experiment
 
 The diagnostic in `diagnostics/issue-3/chord` restores a binary JUCE plugin
-state captured after loading the instrument. Build it on Windows with CMake and
-an existing JUCE checkout; provide a non-existing output path:
+state captured after loading the instrument. The verified build uses an x64
+MSVC developer environment, CMake, Ninja, and an existing JUCE checkout; make
+sure CMake and Ninja are on `PATH`. Provide a non-existing output path:
 
 ```powershell
-cmake -S diagnostics\issue-3\chord -B <build-dir> -DJUCE_SOURCE_DIR=<juce-dir>
-cmake --build <build-dir> --config Release
-<build-dir>\Release\issue3_chord_measure.exe <kontakt-vst3> <state-file> <output.csv>
+cmake -S diagnostics\issue-3\chord -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_SOURCE_DIR=<juce-dir>
+cmake --build <build-dir>
+<build-dir>\issue3_chord_measure.exe <kontakt-vst3> <state-file> <output.csv>
 ```
 
 The program renders without opening an audio device. After 60 seconds of
