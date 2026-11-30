@@ -4,6 +4,7 @@
 #include <atomic>
 #include <thread>
 #include "playback_runtime.h"
+#include "plugin_silence.h"
 
 namespace humming
 {
@@ -33,6 +34,10 @@ public:
     void resume() noexcept;
     std::uint64_t blocks() const noexcept { return blocks_.load(); }
     std::uint64_t refusedBlocks() const noexcept { return refused_.load(); }
+    // Audio observation only; save acceptance also needs transport, queued
+    // MIDI, mutation and render-fence checks.
+    bool observedSilent() const noexcept { return !failed() && silence_.silent(); }
+    void invalidateSilence() noexcept { silence_.invalidate(); }
 
 private:
     void run() noexcept;
@@ -46,6 +51,7 @@ private:
     std::atomic<bool> failed_{false};
     std::atomic<std::uint64_t> blocks_{0};
     std::atomic<std::uint64_t> refused_{0};
+    PluginSilence silence_;
     std::thread thread_;
     void* stopEvent_ = nullptr;
     void* timer_ = nullptr;

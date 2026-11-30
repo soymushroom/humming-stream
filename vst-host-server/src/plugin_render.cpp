@@ -35,11 +35,13 @@ void PluginRender::start()
     stopping_ = false;
     failed_ = false;
     state_ = 0;
+    silence_.invalidate();
     thread_ = std::thread(&PluginRender::run, this);
 }
 void PluginRender::stop()
 {
     stopping_ = true;
+    silence_.invalidate();
     SetEvent(static_cast<HANDLE>(stopEvent_));
     if (thread_.joinable()) thread_.join();
 }
@@ -108,7 +110,9 @@ void PluginRender::runImpl()
                 }
                 else ++refused_;
             }
+            const bool hadMidi = !midi.isEmpty();
             processor_.processBlock(audio, midi);
+            silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi);
             if (observer_) observer_->rendered(audio);
             ++blocks_;
         }

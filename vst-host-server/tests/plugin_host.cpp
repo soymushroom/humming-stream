@@ -7,6 +7,8 @@
 #include <iostream>
 #include <thread>
 
+bool testPluginSilence();
+
 namespace
 {
 class FakePlugin final : public juce::AudioProcessor
@@ -88,6 +90,8 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--silence")
+        return testPluginSilence() ? 0 : 1;
     juce::ScopedJuceInitialiser_GUI juce;
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
