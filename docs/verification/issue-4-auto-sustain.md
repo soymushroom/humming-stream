@@ -47,7 +47,8 @@ state and output files outside the repository. Sample positions are calculated a
 
 ## Observations
 
-Two runs gave the same measured results. RMS values are calculated over blocks
+Three runs gave the same measured results, including a run of the diagnostic
+source in this directory. RMS values are calculated over blocks
 whose starting sample falls in each interval, using the root mean square of the
 block RMS values. With CC 54 = 127, the playing RMS was 0.0427423 over 61–62 s,
 and the measured RMS from 0.2 to 1.0 seconds after NoteOff was zero.
