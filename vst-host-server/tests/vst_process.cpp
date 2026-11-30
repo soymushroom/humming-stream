@@ -128,6 +128,37 @@ bool guiRecoveryRun(const std::wstring& host, const std::wstring& plugin, const 
     return ok && process.succeeded();
 }
 
+bool recoveryStartup(const std::wstring& host, const std::wstring& cwd, const std::wstring& recovery)
+{
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &security, 0)) return false;
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdError = writePipe;
+    Process process;
+    std::wstring command = L"\"" + host + L"\" --plugin \"intentionally-missing.vst3\"";
+    const bool started = CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, cwd.c_str(), &startup, &process.info) != FALSE;
+    CloseHandle(writePipe);
+    bool ok = started;
+    if (started && !process.wait()) { process.terminate(); ok = false; }
+    if (started) ok &= !process.succeeded();
+    std::string output;
+    char buffer[1024];
+    DWORD count = 0;
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &count, nullptr) && count)
+        output.append(buffer, count);
+    CloseHandle(readPipe);
+    ok &= output.find("PluginStateRecoveryRequired") != std::string::npos;
+    ok &= output.find("hummingbird_state.bin.humming-stream.recovery") != std::string::npos;
+    ok &= output.find("intentionally-missing") == std::string::npos;
+    ok &= std::filesystem::exists(recovery);
+    return ok;
+}
+
 bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
 {
     WSADATA data{};
@@ -256,10 +287,8 @@ int wmain(int argc, wchar_t** argv)
         { std::ofstream out(marker, std::ios::binary); out << "unresolved"; }
         const auto previous = read(state);
         const auto intent = read(marker);
-        Process blocked;
-        if (!blocked.start(argv[1], argv[2], cwd.wstring(), false)) ok = false;
-        else if (!blocked.wait()) { blocked.terminate(); ok = false; }
-        else ok &= !blocked.succeeded() && read(state) == previous && read(marker) == intent;
+        ok &= recoveryStartup(argv[1], cwd.wstring(), recovery.wstring()) &&
+              read(state) == previous && read(marker) == intent;
         ok &= std::filesystem::remove(marker);
         ok &= std::filesystem::remove(recovery);
     }
