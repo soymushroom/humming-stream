@@ -376,10 +376,13 @@ std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result)
         message += L"\n";
         message += name;
         message += L": ";
-        message.append(stage.begin(), stage.end());
         if (stage.empty()) message += L"none";
-        message += L"; Windows error ";
-        message += std::to_wstring(error);
+        else
+        {
+            message.append(stage.begin(), stage.end());
+            message += L"; Windows error ";
+            message += std::to_wstring(error);
+        }
     };
     appendFailure(L"write or placement failure", result.detail.failureStage, result.detail.error);
     appendFailure(L"recovery failure", result.detail.recoveryFailureStage, result.detail.recoveryError);

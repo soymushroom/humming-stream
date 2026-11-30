@@ -777,6 +777,12 @@ int wmain(int argc, wchar_t** argv)
               failedCleanup.recoveryError == ERROR_SHARING_VIOLATION &&
               valid(intent.intent) && validResolution(intent.intent, 1) &&
               read(target) == newState;
+        humming::RecoveryWriteResult diagnostic;
+        diagnostic.detail = failedCleanup;
+        diagnostic.paths = humming::inspectRecoveryPaths(intent.intent);
+        const auto description = humming::describeRecoveryWriteResult(diagnostic);
+        ok &= description.find(L"recovery failure: none\n") != std::wstring::npos &&
+              description.find(L"cleanup failure: cleanup-candidates; Windows error 32") != std::wstring::npos;
         if (backup != INVALID_HANDLE_VALUE) CloseHandle(backup);
         ok &= std::filesystem::remove(intent.intent.backup) &&
               std::filesystem::remove(intent.intent.intent) &&
