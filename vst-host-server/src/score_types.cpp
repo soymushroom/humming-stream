@@ -147,6 +147,12 @@ bool validTempoPositionOffset(const std::string& value, const std::string& timeS
     return left == right || lessUnsigned(left, right);
 }
 
+bool validNoteDuration(const std::string& value)
+{
+    Fraction duration;
+    return fraction(value, duration) && !duration.negative && duration.numerator != "0";
+}
+
 int compareOffsets(const std::string& a, const std::string& b)
 {
     Fraction left, right;
@@ -179,8 +185,7 @@ std::vector<ValidationError> validateMeasure(
         else if (!validPositionOffset(note.beatOffset, measure.data.timeSignature))
             fail("beat offset outside measure");
 
-        Fraction duration;
-        if (!fraction(note.duration, duration) || duration.negative || duration.numerator == "0")
+        if (!validNoteDuration(note.duration))
             fail("invalid duration");
 
         if (note.kind == "chord")

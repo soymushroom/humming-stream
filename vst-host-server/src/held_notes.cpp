@@ -49,6 +49,15 @@ HeldNotes findHeldNotes(ScoreStream& stream, const ScorePosition& destination,
         for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
         {
             const auto& note = measure.data.notes[i];
+            const bool validOffset = validPositionOffset(note.beatOffset, measure.data.timeSignature);
+            if (!validOffset || !validNoteDuration(note.duration))
+            {
+                ScoreError error("InvalidScore", "invalid saved score",
+                                 {{measure.id, i, validOffset ? "invalid duration" : "invalid beat offset"}});
+                error.revision = snapshot->revision;
+                if (validOffset) error.position = ScorePosition{measure.id, note.beatOffset};
+                throw error;
+            }
             if (atTarget && compareOffsets(note.beatOffset, destination.beatOffset) >= 0) continue;
             auto start = barStart + Rational::parse(note.beatOffset);
             auto end = start + Rational::parse(note.duration);

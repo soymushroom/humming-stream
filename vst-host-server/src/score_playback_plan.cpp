@@ -53,74 +53,89 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
         mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
     const auto snapshot = stream.readAhead(position.measureId, maxMeasures);
-    if (!validPositionOffset(position.beatOffset, snapshot->measures.front().data.timeSignature))
-        throw ScoreError("InvalidPosition", "invalid playback position");
-    TempoTimeline timeline(*snapshot, sampleRate);
-    const auto& last = snapshot->measures.back();
-    const auto successor = stream.skipPosition({last.id, "0/1"}, SkipDirection::next, 1);
-    if (successor.revision != snapshot->revision)
-        throw ScoreError("RevisionConflict", "score changed while preparing playback");
-    std::vector<TimedScoreNote> notes;
-    std::vector<VoiceRetime> retimes;
-
-    if (mode != PlanMode::continuation && mode != PlanMode::tempoChangeFromLedger)
-    {
-        const auto held = findHeldNotes(stream, position, maxEvents);
-        if (held.revision != snapshot->revision)
-            throw ScoreError("RevisionConflict", "held notes and snapshot differ");
-        for (const auto& note : held.notes)
-        {
-            validatePlannedNote(note.note, note.start, note.noteIndex, snapshot->revision,
-                                converter.capabilities());
-            const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, position,
-                                                          note.remainingDuration, sampleRate);
-            if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
-            if (mode == PlanMode::startOrSeek)
-                notes.push_back({note.note, preRollSamples, add(preRollSamples, duration)});
-            else
-            {
-                const auto actions = converter.convert(note.note);
-                const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
-                    return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
-                });
-                if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
-                if (std::any_of(retimes.begin(), retimes.end(), [&](const VoiceRetime& r) {
-                    return r.channel == trigger->channel && r.note == trigger->number;
-                })) throw ScoreError("PlaybackScheduleConflict", "held notes use the same MIDI key");
-                if (retimes.size() == RealtimeVoices::capacity)
-                    throw ScoreError("PlaybackLimitReached", "active note limit reached");
-                retimes.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(duration)});
-            }
-        }
-    }
-
-    for (const auto& measure : snapshot->measures)
-        for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
-        {
-            const auto& note = measure.data.notes[i];
-            if (measure.id == position.measureId && compareOffsets(note.beatOffset, position.beatOffset) < 0)
-                continue;
-            if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "note limit reached");
-            const ScorePosition start{measure.id, note.beatOffset};
-            validatePlannedNote(note, start, i, snapshot->revision, converter.capabilities());
-            const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
-            const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
-                                                          note.duration, sampleRate);
-            if (duration <= 0) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
-            notes.push_back({note, onset, add(onset, duration)});
-        }
     try
     {
-        MidiSchedule schedule(converter, notes, sampleRate, maxEvents);
-        auto plan = std::make_unique<MidiRenderPlan>(schedule);
-        if (stream.revision() != snapshot->revision)
+        if (!validPositionOffset(position.beatOffset, snapshot->measures.front().data.timeSignature))
+            throw ScoreError("InvalidPosition", "invalid playback position");
+        TempoTimeline timeline(*snapshot, sampleRate);
+        const auto& last = snapshot->measures.back();
+        const auto successor = stream.skipPosition({last.id, "0/1"}, SkipDirection::next, 1);
+        if (successor.revision != snapshot->revision)
             throw ScoreError("RevisionConflict", "score changed while preparing playback");
-        return {snapshot->revision, mode, std::move(plan), std::move(retimes)};
-    }
-    catch (const std::invalid_argument& error)
-    {
-        throw ScoreError("PlaybackScheduleConflict", error.what());
-    }
+        std::vector<TimedScoreNote> notes;
+        std::vector<VoiceRetime> retimes;
 
+        if (mode != PlanMode::continuation && mode != PlanMode::tempoChangeFromLedger)
+        {
+            const auto held = findHeldNotes(stream, position, maxEvents);
+            if (held.revision != snapshot->revision)
+                throw ScoreError("RevisionConflict", "held notes and snapshot differ");
+            for (const auto& note : held.notes)
+            {
+                validatePlannedNote(note.note, note.start, note.noteIndex, snapshot->revision,
+                                    converter.capabilities());
+                const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, position,
+                                                              note.remainingDuration, sampleRate);
+                if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
+                if (mode == PlanMode::startOrSeek)
+                    notes.push_back({note.note, preRollSamples, add(preRollSamples, duration)});
+                else
+                {
+                    const auto actions = converter.convert(note.note);
+                    const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
+                        return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
+                    });
+                    if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
+                    if (std::any_of(retimes.begin(), retimes.end(), [&](const VoiceRetime& r) {
+                        return r.channel == trigger->channel && r.note == trigger->number;
+                    })) throw ScoreError("PlaybackScheduleConflict", "held notes use the same MIDI key");
+                    if (retimes.size() == RealtimeVoices::capacity)
+                        throw ScoreError("PlaybackLimitReached", "active note limit reached");
+                    retimes.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(duration)});
+                }
+            }
+        }
+
+        for (const auto& measure : snapshot->measures)
+            for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
+            {
+                const auto& note = measure.data.notes[i];
+                if (!validPositionOffset(note.beatOffset, measure.data.timeSignature))
+                {
+                    ScoreError error("InvalidScore", "invalid saved score",
+                                     {{measure.id, i, "invalid beat offset"}});
+                    error.revision = snapshot->revision;
+                    throw error;
+                }
+                if (measure.id == position.measureId && compareOffsets(note.beatOffset, position.beatOffset) < 0)
+                    continue;
+                if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "note limit reached");
+                const ScorePosition start{measure.id, note.beatOffset};
+                validatePlannedNote(note, start, i, snapshot->revision, converter.capabilities());
+                const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
+                const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
+                                                              note.duration, sampleRate);
+                if (duration <= 0) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
+                notes.push_back({note, onset, add(onset, duration)});
+            }
+        try
+        {
+            MidiSchedule schedule(converter, notes, sampleRate, maxEvents);
+            auto plan = std::make_unique<MidiRenderPlan>(schedule);
+            if (stream.revision() != snapshot->revision)
+                throw ScoreError("RevisionConflict", "score changed while preparing playback");
+            return {snapshot->revision, mode, std::move(plan), std::move(retimes)};
+        }
+        catch (const std::invalid_argument& error)
+        {
+            throw ScoreError("PlaybackScheduleConflict", error.what());
+        }
+    }
+    catch (const ScoreError& error)
+    {
+        auto annotated = error;
+        if (!annotated.revision) annotated.revision = snapshot->revision;
+        throw annotated;
+    }
 }
 }

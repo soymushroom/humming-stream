@@ -5,6 +5,7 @@
 #include "score_playback_plan.h"
 #include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXNetSystem.h>
+#include <sqlite3.h>
 
 #include <array>
 #include <atomic>
@@ -547,6 +548,89 @@ void stopDuringPluginBlock(const HummingbirdProfile& profile)
     eventually([&] { return runtime.shutdownReady(); }, "processed cleanup completes shutdown");
 }
 
+void playbackCapacityFailure(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "1/1", "singleNote", "E1", "normal"},
+        {"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 1});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "capacity-limited playback request is accepted");
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackLimitReached" &&
+               static_cast<int>(status["lastError"]["revision"]) == 1;
+    }, "capacity failure is classified at the public boundary");
+}
+
+void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
+{
+    const auto file = juce::File::createTempFile(".sqlite");
+    const auto archive = juce::File(file.getFullPathName() + ".archive");
+    StorageOptions options;
+    options.archiveDirectory = archive.getFullPathName().toStdString();
+    {
+        HummingbirdMidi converter(profile);
+        ScoreStream stream(file.getFullPathName().toStdString(), converter.capabilities(), options);
+        const auto batch = stream.applyScoreBatch({AppendMeasures{{
+            {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+            {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        sqlite3* db = nullptr;
+        require(sqlite3_open(file.getFullPathName().toRawUTF8(), &db) == SQLITE_OK, "open isolated test database");
+        sqlite3_stmt* statement = nullptr;
+        require(sqlite3_prepare_v2(db, "UPDATE measures SET data=? WHERE id=?", -1, &statement, nullptr) == SQLITE_OK,
+                "prepare corrupt second measure");
+        std::string blob(1, '\0');
+        if (mode)
+        {
+            blob.clear();
+            const std::array<std::string, 6> fields{"4/4", mode == 1 ? "bad" : "0/1",
+                                                   mode == 2 ? "bad" : "1/1", "singleNote", "F1", "normal"};
+            for (const auto& value : fields)
+            {
+                const auto size = static_cast<std::uint64_t>(value.size());
+                for (int i = 0; i < 8; ++i) blob.push_back(static_cast<char>(size >> (8 * i)));
+                blob += value;
+            }
+        }
+        require(sqlite3_bind_blob(statement, 1, blob.data(), static_cast<int>(blob.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_bind_text(statement, 2, batch.inserted[1].id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) == 1, "inject isolated storage corruption");
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+        auto& commands = runtime.commands();
+        const auto startId = mode == 2 ? batch.inserted[1].id : batch.inserted[0].id;
+        const auto startOffset = mode == 2 ? "1/1" : "0/1";
+        require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                     startId + R"(","beatOffset":")" + startOffset + R"("}})")["error"].isVoid(),
+                "start before corrupt continuation");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        if (mode != 2)
+            eventually([&] { return processedRender(runtime, 96096, output, written, consumed); },
+                       "render valid first measure");
+        eventually([&] {
+            const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+            if (status["state"] != "Stopped") return false;
+            if (!mode)
+                return status["lastError"]["code"] == "StorageError" &&
+                       status["lastError"]["message"] == "playback storage read failed";
+            return status["lastError"]["code"] == "InvalidScore" &&
+                   static_cast<int>(status["lastError"]["revision"]) == 1 &&
+                   status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
+                   static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0;
+        }, "malformed stored continuation is classified at the public boundary");
+    }
+    require(file.deleteFile(), "remove isolated test database");
+    require(!archive.exists() || archive.deleteFile(), "remove empty test archive directory");
+}
+
 int main()
 {
     targetProfileScheduling();
@@ -630,4 +714,8 @@ int main()
     stopAfterWindowFailure(profile);
     releaseActiveVoiceAfterFailure(profile);
     stopDuringPluginBlock(profile);
+    playbackCapacityFailure(profile);
+    playbackStoredDataFailure(profile, 0);
+    playbackStoredDataFailure(profile, 1);
+    playbackStoredDataFailure(profile, 2);
 }
