@@ -156,14 +156,15 @@ private:
     void saveAndQuit()
     {
         if (!state_) { quit(); return; }
-        state_->saveAndClose([this](bool ok) {
-            if (!ok)
+        state_->saveAndClose([this](const std::string& code, const std::string& message) {
+            if (!code.empty())
             {
-                std::cerr << "cannot save plugin state\n";
+                std::cerr << code << ": " << message << '\n';
                 if (window_)
                 {
                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                                                           "Save failed", "The plugin state could not be saved.");
+                                                           "Save failed",
+                                                           juce::String(code) + ": " + juce::String(message));
                     return;
                 }
                 setApplicationReturnValue(1);

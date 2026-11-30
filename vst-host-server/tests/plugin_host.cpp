@@ -218,14 +218,40 @@ int main(int argc, char** argv)
         ok &= error == "PluginStateError" && file.loadFileAsData(after) &&
               original == after;
         failing.shutdown();
+        const auto recovery = humming::pluginStateRecoveryPath(file);
+        if (recovery.exists() || recovery.createDirectory().failed()) return 2;
+        humming::PluginStateCoordinator blocked(plugin, render, file);
+        done = false;
+        error.clear();
+        std::string recoveryMessage;
+        std::thread blockedSave([&] {
+            try { blocked.save(); }
+            catch (const humming::ScoreError& e) { error = e.code; recoveryMessage = e.what(); }
+            done = true;
+        });
+        ok &= waitFor([&] { return done.load(); });
+        blockedSave.join();
+        ok &= error == "PluginStateRecoveryRequired" &&
+              recoveryMessage.find(recovery.getFullPathName().toStdString()) != std::string::npos;
+        bool blockedClose = false;
+        std::string closeError, closeMessage;
+        blocked.saveAndClose([&](const std::string& code, const std::string& message) {
+            closeError = code; closeMessage = message; blockedClose = true;
+        });
+        ok &= waitFor([&] { return blockedClose; }) && closeError == "PluginStateRecoveryRequired" &&
+              closeMessage.find(recovery.getFullPathName().toStdString()) != std::string::npos;
+        after.reset();
+        ok &= file.loadFileAsData(after) && original == after;
+        blocked.shutdown();
+        ok &= recovery.deleteFile();
         int attempts = 0;
         bool closeDone = false, closeOk = true;
         humming::PluginStateCoordinator retry(plugin, render, file,
             [&](const juce::MemoryBlock&, const juce::File&) { return ++attempts > 1; });
-        retry.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        retry.saveAndClose([&](const std::string& code, const std::string&) { closeOk = code.empty(); closeDone = true; });
         ok &= waitFor([&] { return closeDone; }) && !closeOk && !retry.busy();
         closeDone = false;
-        retry.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        retry.saveAndClose([&](const std::string& code, const std::string&) { closeOk = code.empty(); closeDone = true; });
         ok &= waitFor([&] { return closeDone; }) && closeOk && attempts == 2;
         retry.shutdown();
         std::atomic<bool> slowEntered{false}, releaseSlow{false}, timedOut{false};
@@ -249,12 +275,42 @@ int main(int argc, char** argv)
         ok &= timeoutError == "PluginStateTimeout" && slow.busy();
         closeDone = false;
         closeOk = false;
-        slow.saveAndClose([&](bool success) { closeOk = success; closeDone = true; });
+        slow.saveAndClose([&](const std::string& code, const std::string&) { closeOk = code.empty(); closeDone = true; });
         juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
         ok &= !closeDone && slow.busy() && slowWrites == 1;
         releaseSlow = true;
         ok &= waitFor([&] { return closeDone; }, 5000) && closeOk && slowWrites == 2;
         slow.shutdown();
+        slowEntered = false;
+        releaseSlow = false;
+        timedOut = false;
+        slowWrites = 0;
+        timeoutError.clear();
+        humming::PluginStateCoordinator recoverySlow(plugin, render, file,
+            [&](const juce::MemoryBlock&, const juce::File&) -> humming::PluginStateWriteResult {
+                ++slowWrites;
+                slowEntered = true;
+                while (!releaseSlow) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return {false, "PluginStateRecoveryRequired", "preserve recovery files"};
+            });
+        std::thread recoverySave([&] {
+            try { recoverySlow.save(); }
+            catch (const humming::ScoreError& e) { timeoutError = e.code; }
+            timedOut = true;
+        });
+        ok &= waitFor([&] { return slowEntered.load(); });
+        ok &= waitFor([&] { return timedOut.load(); }, 17000);
+        recoverySave.join();
+        ok &= timeoutError == "PluginStateTimeout";
+        closeDone = false;
+        closeError.clear();
+        recoverySlow.saveAndClose([&](const std::string& code, const std::string&) {
+            closeError = code; closeDone = true;
+        });
+        releaseSlow = true;
+        ok &= waitFor([&] { return closeDone; }, 5000) &&
+              closeError == "PluginStateRecoveryRequired" && slowWrites == 1;
+        recoverySlow.shutdown();
         const auto lock = CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (lock == INVALID_HANDLE_VALUE) ok = false;

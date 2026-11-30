@@ -33,10 +33,10 @@ void PluginStateCoordinator::save()
         request->cancelled = true;
         throw ScoreError("PluginStateTimeout", "state save timed out; its outcome may be unknown");
     }
-    if (!request->error.empty()) throw ScoreError(request->error, "plugin state save failed");
+    if (!request->error.empty()) throw ScoreError(request->error, request->message);
 }
 
-void PluginStateCoordinator::saveAndClose(std::function<void(bool)> completion)
+void PluginStateCoordinator::saveAndClose(std::function<void(const std::string&, const std::string&)> completion)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     std::lock_guard lock(mutex_);
@@ -57,8 +57,10 @@ void PluginStateCoordinator::shutdown()
         if (request_)
         {
             request_->error = wasWriting
-                ? (writeSucceeded_.load(std::memory_order_relaxed) ? "" : "PluginStateError")
+                ? (writeResult_.success ? "" : (writeResult_.code.empty() ? "PluginStateError" : writeResult_.code))
                 : "PluginStateUnavailable";
+            request_->message = wasWriting && !writeResult_.message.empty()
+                ? writeResult_.message : "plugin state save failed";
             request_->done = true;
             request_.reset();
             changed_.notify_all();
@@ -68,17 +70,19 @@ void PluginStateCoordinator::shutdown()
     render_.resume();
 }
 
-void PluginStateCoordinator::finish(const std::shared_ptr<Request>& request, const std::string& error)
+void PluginStateCoordinator::finish(const std::shared_ptr<Request>& request, const std::string& error,
+                                    const std::string& message)
 {
-    std::function<void(bool)> completion;
+    std::function<void(const std::string&, const std::string&)> completion;
     {
         std::lock_guard lock(mutex_);
         request->error = error;
+        request->message = message;
         request->done = true;
         request_.reset();
         if (closing_ && onClose_)
         {
-            if (request->cancelled)
+            if (request->cancelled && error != "PluginStateRecoveryRequired")
                 request_ = std::make_shared<Request>();
             else
             {
@@ -89,7 +93,7 @@ void PluginStateCoordinator::finish(const std::shared_ptr<Request>& request, con
         changed_.notify_all();
     }
     render_.resume();
-    if (completion) completion(error.empty());
+    if (completion) completion(error, message);
 }
 
 void PluginStateCoordinator::timerCallback()
@@ -106,7 +110,8 @@ void PluginStateCoordinator::timerCallback()
     {
         if (!writeDone_.load(std::memory_order_acquire)) return;
         writer_.join();
-        finish(request, writeSucceeded_.load(std::memory_order_relaxed) ? "" : "PluginStateError");
+        finish(request, writeResult_.success ? "" : (writeResult_.code.empty() ? "PluginStateError" : writeResult_.code),
+               writeResult_.message.empty() ? "plugin state save failed" : writeResult_.message);
         return;
     }
     if (render_.failed()) { finish(request, "PluginStateUnavailable"); return; }
@@ -123,12 +128,10 @@ void PluginStateCoordinator::timerCallback()
         }
         render_.resume();
         writeDone_.store(false, std::memory_order_relaxed);
-        writeSucceeded_.store(false, std::memory_order_relaxed);
+        writeResult_ = PluginStateWriteResult(false);
         writer_ = std::thread([this, state = std::move(state)] {
-            bool saved = false;
-            try { saved = writeState_(state, file_); }
+            try { writeResult_ = writeState_(state, file_); }
             catch (...) {}
-            writeSucceeded_.store(saved, std::memory_order_relaxed);
             writeDone_.store(true, std::memory_order_release);
         });
     }

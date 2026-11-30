@@ -94,6 +94,40 @@ bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     return window && retryOk && process.succeeded();
 }
 
+bool guiRecoveryRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
+{
+    Process process;
+    if (!process.start(host, plugin, cwd, true)) return false;
+    HWND window = nullptr;
+    for (int i = 0; i < 300 && !process.exited() && !window; ++i)
+    {
+        window = windowFor(process.info.dwProcessId);
+        if (!window) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    const auto state = std::filesystem::path(cwd) / L"hummingbird_state.bin";
+    const auto recovery = std::filesystem::path(cwd) / L"hummingbird_state.bin.humming-stream.recovery";
+    const auto previous = read(state);
+    bool ok = window && std::filesystem::create_directory(recovery);
+    if (ok)
+    {
+        PostMessageW(window, WM_CLOSE, 0, 0);
+        HWND alert = nullptr;
+        for (int i = 0; i < 300 && !process.exited() && !alert; ++i)
+        {
+            alert = windowFor(process.info.dwProcessId, false, L"Save failed");
+            if (!alert) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        ok &= alert && !process.exited() && IsWindow(window) && read(state) == previous;
+        if (alert) PostMessageW(alert, WM_CLOSE, 0, 0);
+        for (int i = 0; i < 100 && alert && IsWindow(alert); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        ok &= std::filesystem::remove(recovery);
+    }
+    if (window) PostMessageW(window, WM_CLOSE, 0, 0);
+    if (!process.wait()) { process.terminate(); return false; }
+    return ok && process.succeeded();
+}
+
 bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
 {
     WSADATA data{};
@@ -183,6 +217,9 @@ int wmain(int argc, wchar_t** argv)
     const bool retryRun = guiRun(argv[1], argv[2], cwd.wstring(), true);
     if (!retryRun) std::cerr << "GUI save retry failed\n";
     ok &= retryRun;
+    const bool recoveryRun = guiRecoveryRun(argv[1], argv[2], cwd.wstring());
+    if (!recoveryRun) std::cerr << "GUI recovery guard failed\n";
+    ok &= recoveryRun;
     Process headless;
     if (headless.start(argv[1], argv[2], cwd.wstring(), false))
     {

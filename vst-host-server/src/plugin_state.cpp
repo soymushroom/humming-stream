@@ -41,10 +41,14 @@ bool capturePluginState(juce::AudioProcessor& plugin, const PluginRender& render
     return state.getSize() <= INT_MAX;
 }
 
-bool writePluginState(const juce::MemoryBlock& state, const juce::File& file)
+PluginStateWriteResult writePluginState(const juce::MemoryBlock& state, const juce::File& file)
 {
     unsigned long recoveryError = 0;
-    if (!pluginStateRecoveryClear(file, recoveryError)) return false;
+    if (!pluginStateRecoveryClear(file, recoveryError))
+        return {false, "PluginStateRecoveryRequired",
+                ("Preserve and inspect recovery path " + pluginStateRecoveryPath(file).getFullPathName() +
+                 " for " + file.getFullPathName() + " (Windows error " +
+                 juce::String(static_cast<juce::int64>(recoveryError)) + ")").toStdString()};
     if (state.getSize() > INT_MAX) return false;
     juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
     {

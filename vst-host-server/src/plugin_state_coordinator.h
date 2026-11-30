@@ -13,13 +13,13 @@ namespace humming
 class PluginStateCoordinator final : public PluginStateService, private juce::Timer
 {
 public:
-    using StateWriter = std::function<bool(const juce::MemoryBlock&, const juce::File&)>;
+    using StateWriter = std::function<PluginStateWriteResult(const juce::MemoryBlock&, const juce::File&)>;
     PluginStateCoordinator(juce::AudioProcessor& plugin, PluginRender& render, juce::File file,
                            StateWriter writer = writePluginState);
     ~PluginStateCoordinator() override;
     void save() override;
     bool busy() const;
-    void saveAndClose(std::function<void(bool)> completion);
+    void saveAndClose(std::function<void(const std::string&, const std::string&)> completion);
     void shutdown();
 
 private:
@@ -28,9 +28,11 @@ private:
         bool done = false;
         bool cancelled = false;
         std::string error;
+        std::string message;
     };
     void timerCallback() override;
-    void finish(const std::shared_ptr<Request>& request, const std::string& error);
+    void finish(const std::shared_ptr<Request>& request, const std::string& error,
+                const std::string& message = "plugin state save failed");
     juce::AudioProcessor& plugin_;
     PluginRender& render_;
     juce::File file_;
@@ -38,9 +40,10 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::shared_ptr<Request> request_;
-    std::function<void(bool)> onClose_;
+    std::function<void(const std::string&, const std::string&)> onClose_;
     bool closing_ = false;
     std::thread writer_;
-    std::atomic<bool> writeDone_{false}, writeSucceeded_{false};
+    std::atomic<bool> writeDone_{false};
+    PluginStateWriteResult writeResult_{false};
 };
 }
