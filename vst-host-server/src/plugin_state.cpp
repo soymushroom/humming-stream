@@ -1,10 +1,31 @@
 #include "plugin_state.h"
+#define NOMINMAX
+#include <windows.h>
 #include <climits>
 
 namespace humming
 {
+juce::File pluginStateRecoveryPath(const juce::File& file)
+{
+    return file.getSiblingFile(file.getFileName() + ".humming-stream.recovery");
+}
+
+bool pluginStateRecoveryClear(const juce::File& file, unsigned long& error)
+{
+    const auto path = pluginStateRecoveryPath(file);
+    if (GetFileAttributesW(path.getFullPathName().toWideCharPointer()) != INVALID_FILE_ATTRIBUTES)
+    {
+        error = ERROR_ALREADY_EXISTS;
+        return false;
+    }
+    error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
 bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file)
 {
+    unsigned long recoveryError = 0;
+    if (!pluginStateRecoveryClear(file, recoveryError)) return false;
     if (!file.exists()) return true;
     juce::MemoryBlock state;
     if (!file.existsAsFile() || file.getSize() > INT_MAX || !file.loadFileAsData(state) ||
@@ -22,6 +43,8 @@ bool capturePluginState(juce::AudioProcessor& plugin, const PluginRender& render
 
 bool writePluginState(const juce::MemoryBlock& state, const juce::File& file)
 {
+    unsigned long recoveryError = 0;
+    if (!pluginStateRecoveryClear(file, recoveryError)) return false;
     if (state.getSize() > INT_MAX) return false;
     juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
     {

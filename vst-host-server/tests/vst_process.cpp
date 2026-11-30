@@ -211,6 +211,21 @@ int wmain(int argc, wchar_t** argv)
     const bool mcpOk = mcpRun(argv[1], argv[2], cwd.wstring());
     if (!mcpOk) std::cerr << "MCP run failed\n";
     ok &= mcpOk;
+    const auto recovery = cwd / L"hummingbird_state.bin.humming-stream.recovery";
+    if (!std::filesystem::create_directory(recovery)) ok = false;
+    else
+    {
+        const auto marker = recovery / L"intent";
+        { std::ofstream out(marker, std::ios::binary); out << "unresolved"; }
+        const auto previous = read(state);
+        const auto intent = read(marker);
+        Process blocked;
+        if (!blocked.start(argv[1], argv[2], cwd.wstring(), false)) ok = false;
+        else if (!blocked.wait()) { blocked.terminate(); ok = false; }
+        else ok &= !blocked.succeeded() && read(state) == previous && read(marker) == intent;
+        ok &= std::filesystem::remove(marker);
+        ok &= std::filesystem::remove(recovery);
+    }
     std::filesystem::remove(state);
     std::filesystem::remove(cwd / L"score_stream.db");
     std::filesystem::remove(cwd / L"score_stream.db-wal");

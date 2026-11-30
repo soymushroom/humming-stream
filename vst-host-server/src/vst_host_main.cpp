@@ -71,6 +71,14 @@ public:
         stateFile_ = juce::File::getCurrentWorkingDirectory().getChildFile("hummingbird_state.bin");
         try { stateLock_ = std::make_unique<humming::PluginStateLock>(stateFile_); }
         catch (const std::exception& e) { fail(juce::String(e.what())); return; }
+        unsigned long recoveryError = 0;
+        if (!humming::pluginStateRecoveryClear(stateFile_, recoveryError))
+        {
+            fail("PluginStateRecoveryRequired: inspect and preserve " +
+                 humming::pluginStateRecoveryPath(stateFile_).getFullPathName() +
+                 " (Windows error " + juce::String(static_cast<juce::int64>(recoveryError)) + ")");
+            return;
+        }
         formats_.addFormat(new juce::VST3PluginFormat());
         juce::OwnedArray<juce::PluginDescription> types;
         formats_.getFormat(0)->findAllTypesForFile(types, path);

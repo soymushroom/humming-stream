@@ -3,6 +3,8 @@
 
 namespace humming
 {
+juce::File pluginStateRecoveryPath(const juce::File& file);
+bool pluginStateRecoveryClear(const juce::File& file, unsigned long& error);
 bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file);
 bool capturePluginState(juce::AudioProcessor& plugin, const PluginRender& render,
                         juce::MemoryBlock& state);

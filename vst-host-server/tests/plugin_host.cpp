@@ -350,6 +350,17 @@ int main(int argc, char** argv)
     }
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-plugin-state-test.bin");
     if (file.exists() || !humming::restorePluginState(plugin, file)) return 1;
+    const auto recovery = humming::pluginStateRecoveryPath(file);
+    if (recovery.exists() || recovery.createDirectory().failed()) return 1;
+    const auto marker = recovery.getChildFile("preserve");
+    if (!marker.replaceWithText("unresolved")) return 1;
+    unsigned long recoveryError = 0;
+    juce::MemoryBlock candidate("new", 3);
+    const bool guarded = !humming::pluginStateRecoveryClear(file, recoveryError) &&
+                         !humming::restorePluginState(plugin, file) &&
+                         !humming::writePluginState(candidate, file) &&
+                         !file.exists() && marker.loadFileAsString() == "unresolved";
+    if (!marker.deleteFile() || !recovery.deleteFile() || !guarded) return 1;
     render.start();
     bool ok = waitFor([&] { return render.blocks() >= 3; }) && plugin.validSetup && plugin.onRenderThread;
     const auto beforeBusyMessageThread = render.blocks();
@@ -370,6 +381,14 @@ int main(int argc, char** argv)
     ok &= humming::savePluginState(plugin, file, render) && !plugin.raced;
     plugin.value = 99;
     ok &= humming::restorePluginState(plugin, file) && plugin.value == 17;
+    juce::MemoryBlock beforeRecovery, afterRecovery;
+    ok &= file.loadFileAsData(beforeRecovery);
+    ok &= recovery.replaceWithText("incomplete record");
+    ok &= !humming::writePluginState(candidate, file) &&
+          !humming::restorePluginState(plugin, file) &&
+          file.loadFileAsData(afterRecovery) && beforeRecovery == afterRecovery &&
+          recovery.loadFileAsString() == "incomplete record";
+    ok &= recovery.deleteFile();
     plugin.emptyState = true;
     ok &= humming::savePluginState(plugin, file, render) && file.existsAsFile() && file.getSize() == 0;
     ok &= humming::restorePluginState(plugin, file) && plugin.restoredEmpty;
