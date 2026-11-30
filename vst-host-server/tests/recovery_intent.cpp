@@ -616,6 +616,15 @@ int wmain(int argc, wchar_t** argv)
         ok &= std::filesystem::remove(target);
     }
     {
+        const auto target = root / L"transaction-empty-state.bin";
+        { std::ofstream out(target, std::ios::binary); out << "old-state"; }
+        const auto result = humming::writeRecoveryTransaction(target, {});
+        ok &= result.outcome == humming::RecoveryWriteOutcome::saved && result.detail.cleanupComplete &&
+              std::filesystem::is_regular_file(target) && std::filesystem::file_size(target) == 0 &&
+              result.paths[6].presence == humming::RecoveryPathPresence::missing;
+        ok &= std::filesystem::remove(target);
+    }
+    {
         const auto target = root / L"transaction-unresolved.bin";
         auto directory = target;
         directory += L".humming-stream.recovery";
