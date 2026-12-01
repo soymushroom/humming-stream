@@ -43,6 +43,7 @@ public:
     ScorePosition nextUnrenderedPosition() override;
     void beforeScoreChange() override;
     void scoreChanged() noexcept override;
+    void scoreAppended(ScorePosition) noexcept override;
 
     void acknowledgeNextUnrendered(const ScorePosition& position);
     void reachedEnd();
@@ -85,6 +86,7 @@ private:
     ScorePosition retiredClockOrigin_;
     std::string clockLastMeasure_;
     std::optional<std::string> waitingTail_;
+    std::optional<ScorePosition> initialAppend_;
     std::function<void()> beforeChange_;
     std::function<void()> enqueueStop_;
     CaptureGate* captureGate_ = nullptr;

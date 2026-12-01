@@ -135,6 +135,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
     waitingTail_.reset();
+    initialAppend_.reset();
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }
@@ -160,6 +161,7 @@ void ScorePlaybackBoundary::stop()
     const auto effects = control_.stop();
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
+    initialAppend_.reset();
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     stopSettled_.store(false, std::memory_order_release);
     publish(effects);
@@ -198,6 +200,12 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
     if (fence_) fence_->suspend();
     changed_.store(true, std::memory_order_release);
     generation_.fetch_add(1, std::memory_order_release);
+}
+void ScorePlaybackBoundary::scoreAppended(ScorePosition first) noexcept
+{
+    if (fence_ && !control_.position() && !waitingTail_ && !initialAppend_ &&
+        (control_.state() == PlaybackState::WaitingForData || control_.state() == PlaybackState::Paused))
+        initialAppend_ = std::move(first);
 }
 void ScorePlaybackBoundary::beforeScoreChange()
 {

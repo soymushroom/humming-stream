@@ -13,7 +13,7 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     auto candidate = renderer;
     std::array<RenderMidiEvent, 16 * 128> events{};
     std::size_t count = 0;
-    if (prepared.mode == PlanMode::startOrSeek)
+    if (prepared.mode == PlanMode::startOrSeek || prepared.mode == PlanMode::initialAppend)
     {
         if (!candidate.render(PlaybackState::Stopped, 1, events, count)) return false;
     }

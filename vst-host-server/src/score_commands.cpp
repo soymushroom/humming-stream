@@ -192,6 +192,20 @@ juce::var ScoreCommands::execute(const juce::var& command)
             playback.beforeScoreChange();
             auto batch = stream.applyScoreBatch(ops, revision, lease->guard);
             playback.scoreChanged();
+            std::size_t insertedIndex = 0;
+            for (const auto& operation : ops)
+            {
+                if (const auto* append = std::get_if<AppendMeasures>(&operation))
+                {
+                    if (!append->measures.empty())
+                    {
+                        playback.scoreAppended({batch.inserted[insertedIndex].id, "0/1"});
+                        break;
+                    }
+                }
+                else if (const auto* insert = std::get_if<InsertMeasuresBefore>(&operation))
+                    insertedIndex += insert->measures.size();
+            }
             put(result, "revision", integer(batch.revision));
             A inserted; for (const auto& m : batch.inserted) inserted.add(measureJson(m));
             put(result, "inserted", V(inserted));

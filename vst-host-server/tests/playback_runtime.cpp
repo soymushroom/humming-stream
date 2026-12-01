@@ -154,6 +154,91 @@ void serverInjection(const HummingbirdProfile& profile)
             "ordinary server composition has no playback profile");
 }
 
+void initialAppendPlayback(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
+    auto& commands = runtime.commands();
+    const auto initial = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(initial["state"] == "WaitingForData" && initial["position"].isVoid() &&
+            initial["lastError"].isVoid(), "initial empty score waits without an error");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 1, "initial append is accepted");
+    juce::var status;
+    eventually([&] {
+        status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Playing" || !status["lastError"].isVoid();
+    }, "initial append leaves the waiting state");
+    if (!status["lastError"].isVoid()) std::cerr << juce::JSON::toString(status, false) << '\n';
+    require(status["lastError"].isVoid(), "initial append must not fail with InvalidPosition");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed; },
+               "initial append renders without an explicit start command");
+    require(written == 3 && output[2].message == MidiMessage::noteOn &&
+            output[2].number == 40 && output[2].sampleOffset == 96,
+            "initial append starts the new score with its preparation margin");
+}
+
+void initialAppendSkipsStoredScore(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto stored = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "12/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
+    auto& commands = runtime.commands();
+    const auto tempo = commands.executeJson(
+        R"({"type":"updateTempoMap","defaultBpm":90,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
+    require(static_cast<int>(tempo["revision"]) == 2, "initial tempo edit is accepted without a playback position");
+    std::this_thread::sleep_for(30ms);
+    const auto waiting = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(waiting["state"] == "WaitingForData" && waiting["position"].isVoid() &&
+            waiting["lastError"].isVoid(), "tempo edit does not start stored score or fail without a position");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+        stored + R"(","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]},{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"G1","articulation":"normal"}]}]},{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"A1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 3, "mixed initial batch is accepted");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && written; },
+               "initial append after stored score renders");
+    require(runtime.lastError().empty() && written == 3 && output[2].number == 43 &&
+            output[2].sampleOffset == 96,
+            "initial playback starts at the first appended note, not stored or inserted notes");
+}
+
+void initialPausedAppend(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
+            "pause initial waiting state");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 1, "append while initially paused");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed; },
+               "paused initial append prepares its plan");
+    require(written == 0 &&
+            commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Paused" &&
+            runtime.lastError().empty(), "initial append does not sound while paused");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(),
+            "resume initial appended plan");
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && written; },
+               "initial appended plan sounds on resume");
+    require(written == 3 && output[2].number == 40 && output[2].sampleOffset == 96 &&
+            runtime.lastError().empty(), "paused initial append retains the new note and preparation margin");
+}
+
 void targetProfileScheduling()
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
@@ -1044,6 +1129,13 @@ int main(int argc, char** argv)
         pausedSkipReportsTarget(profile);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--initial-append")
+    {
+        initialAppendPlayback(profile);
+        initialAppendSkipsStoredScore(profile);
+        initialPausedAppend(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--capture-stop")
     {
         captureStopOrdering(profile);
@@ -1051,6 +1143,9 @@ int main(int argc, char** argv)
         return 0;
     }
     pausedSkipReportsTarget(profile);
+    initialAppendPlayback(profile);
+    initialAppendSkipsStoredScore(profile);
+    initialPausedAppend(profile);
     targetProfileScheduling();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
