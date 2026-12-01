@@ -52,8 +52,8 @@ position, but never below the old rendered position (`position` is a decimal
 frame-index string). Earlier samples are discarded, so already-consumed
 positions cannot be played again. In contrast, if a later block is already
 queued, its known gap is filled in full with silence, however long, and does not
-trigger recovery. An empty ring cannot distinguish a delayed packet from host
-render suspension; the bounded recovery and final error are intentional in both
+trigger recovery. An empty ring cannot distinguish a delayed packet from
+interrupted PCM production; the bounded recovery and final error are intentional in both
 cases. A subscription acknowledgement reports `playing` even if no PCM has
 arrived yet; it does not assert audible recovery.
 
@@ -73,5 +73,7 @@ inside this directory, a synthetic localhost WebSocket server and an
 to select a Chrome executable. It tests the real browser WebSocket decoder and
 AudioWorklet together, including same-rate delayed data and a new recovery
 baseline; the client's bounded reconnect lifecycle is covered separately with mocks.
-Real output devices and real VST plugins are not tested. The existing #8
-state-save render suspension remains unresolved.
+Real output devices and real VST plugins are not tested. During safe stopped-state
+acquisition, the host continues to publish silent PCM and advance its sample
+position, then resumes plugin rendering before the state writer finishes.
+The synthetic browser test does not verify this actual-host save integration.
