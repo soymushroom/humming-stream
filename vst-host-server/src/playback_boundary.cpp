@@ -92,7 +92,7 @@ PlaybackStatus ScorePlaybackBoundary::status()
         return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
                 ScoreError("InternalError", "plugin processing failed; restart required")};
     const bool selectedPosition = !lastError_ && (control_.state() == PlaybackState::Stopped ||
-                                  (control_.state() == PlaybackState::Paused && !clock_));
+                                  (control_.state() == PlaybackState::Paused && pausedSeekPosition_));
     return {name(control_.state()), confirmedPositionEnabled_ && !selectedPosition ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
@@ -107,6 +107,7 @@ void ScorePlaybackBoundary::failLocked(const ScoreError& error)
     lastError_ = error;
     clearErrorOnStop_ = false;
     control_.failStop(confirmedPositionEnabled_ ? confirmedPosition_ : control_.position());
+    pausedSeekPosition_ = false;
     waitingTail_.reset();
     clock_.reset();
     if (fence_) fence_->suspend();
@@ -134,6 +135,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
         throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
+    pausedSeekPosition_ = false;
     waitingTail_.reset();
     initialAppend_.reset();
     if (fence_) { fence_->suspend(); retireClockLocked(); }
@@ -143,6 +145,7 @@ void ScorePlaybackBoundary::pause()
 {
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     if (!control_.pause()) throw ScoreError("InvalidPlaybackState", "cannot pause");
+    pausedSeekPosition_ = false;
     publish({});
 }
 void ScorePlaybackBoundary::resume()
@@ -152,6 +155,7 @@ void ScorePlaybackBoundary::resume()
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     PlaybackEffects effects;
     if (!control_.resume(effects)) throw ScoreError("InvalidPlaybackState", "cannot resume");
+    pausedSeekPosition_ = false;
     publish(effects);
 }
 void ScorePlaybackBoundary::stop()
@@ -159,6 +163,7 @@ void ScorePlaybackBoundary::stop()
     if (failureGate_.failureReported()) return;
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
+    pausedSeekPosition_ = false;
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
     initialAppend_.reset();
@@ -177,6 +182,7 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
         throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
+    pausedSeekPosition_ = control_.state() == PlaybackState::Paused;
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }

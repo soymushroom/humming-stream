@@ -93,6 +93,7 @@ private:
     std::optional<ScoreError> lastError_;
     bool clearErrorOnStop_ = false;
     bool confirmedPositionEnabled_ = false;
+    bool pausedSeekPosition_ = false;
     std::optional<ScorePosition> confirmedPosition_;
     std::uint64_t preRoll_ = 0;
     std::uint64_t clockEpoch_ = 0, clockSyncedSamples_ = 0, clockConfirmedSamples_ = 0;

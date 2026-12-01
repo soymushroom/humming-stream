@@ -796,6 +796,36 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
             failed["position"]["beatOffset"] == "1/750", "failed resume retains last processed position");
 }
 
+void waitingPauseKeepsPosition(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before waiting pause");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 1000000, output, written, consumed) && consumed; },
+               "render to score end");
+    juce::var waiting;
+    eventually([&] {
+        waiting = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return waiting["state"] == "WaitingForData";
+    }, "reach waiting state before pause");
+    const auto position = juce::JSON::toString(waiting["position"]);
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause waiting state");
+    const auto paused = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(paused["state"] == "Paused" && juce::JSON::toString(paused["position"]) == position,
+            "pausing at the tail does not rewind the reported position");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume waiting state");
+    const auto resumed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(resumed["state"] == "WaitingForData" && juce::JSON::toString(resumed["position"]) == position,
+            "resuming at the tail preserves the reported position");
+}
+
 void failedAppendedWindowKeepsTail(HummingbirdProfile profile)
 {
     HummingbirdMidi converter(profile);
@@ -1127,6 +1157,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--paused-skip")
     {
         pausedSkipReportsTarget(profile);
+        waitingPauseKeepsPosition(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--initial-append")
@@ -1143,6 +1174,7 @@ int main(int argc, char** argv)
         return 0;
     }
     pausedSkipReportsTarget(profile);
+    waitingPauseKeepsPosition(profile);
     initialAppendPlayback(profile);
     initialAppendSkipsStoredScore(profile);
     initialPausedAppend(profile);
