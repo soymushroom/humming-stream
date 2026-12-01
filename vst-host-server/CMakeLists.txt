@@ -89,6 +89,11 @@ target_link_libraries(humming_restoration_schedule PUBLIC humming_midi_schedule 
 add_library(humming_score_playback_control STATIC src/score_playback_control.cpp)
 target_link_libraries(humming_score_playback_control PUBLIC humming_held_notes humming_playback_state)
 
+add_library(humming_pcm STATIC src/pcm_stream.cpp)
+target_include_directories(humming_pcm PUBLIC src)
+target_link_libraries(humming_pcm PUBLIC juce::juce_audio_basics)
+target_compile_definitions(humming_pcm PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
 add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter.cpp src/local_api.cpp)
 target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
@@ -104,6 +109,7 @@ target_link_libraries(humming_score_playback_plan PUBLIC humming_held_notes humm
 
 add_library(humming_playback_runtime STATIC src/playback_runtime.cpp)
 target_link_libraries(humming_playback_runtime PUBLIC humming_playback_boundary humming_score_playback_plan humming_playback_install)
+target_link_libraries(humming_score_commands PUBLIC humming_pcm)
 
 add_library(humming_server_composition STATIC src/server_composition.cpp)
 target_link_libraries(humming_server_composition PUBLIC humming_playback_runtime)
@@ -140,6 +146,18 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_recovery_intent_test PRIVATE HUMMING_RECOVERY_TESTING=1)
   target_link_libraries(humming_recovery_intent_test PRIVATE bcrypt)
   add_test(NAME humming_recovery_intent COMMAND humming_recovery_intent_test)
+  add_executable(humming_pcm_stream_test tests/pcm_stream.cpp)
+  target_link_libraries(humming_pcm_stream_test PRIVATE humming_pcm)
+  add_test(NAME humming_pcm_stream COMMAND humming_pcm_stream_test)
+  set_tests_properties(humming_pcm_stream PROPERTIES TIMEOUT 60)
+  add_executable(humming_pcm_websocket_test tests/pcm_websocket.cpp)
+  target_link_libraries(humming_pcm_websocket_test PRIVATE humming_score_commands)
+  add_test(NAME humming_pcm_websocket COMMAND humming_pcm_websocket_test)
+  set_tests_properties(humming_pcm_websocket PROPERTIES TIMEOUT 60)
+  add_executable(humming_pcm_backpressure_test tests/pcm_backpressure.cpp)
+  target_link_libraries(humming_pcm_backpressure_test PRIVATE humming_score_commands ws2_32)
+  add_test(NAME humming_pcm_backpressure COMMAND humming_pcm_backpressure_test)
+  set_tests_properties(humming_pcm_backpressure PROPERTIES TIMEOUT 90)
   juce_add_plugin(humming_synthetic_vst
     COMPANY_NAME HummingSynthetic
     PLUGIN_MANUFACTURER_CODE Hsyn
@@ -170,6 +188,15 @@ if(BUILD_TESTING)
   add_test(NAME humming_vst_safe_transport COMMAND humming_vst_safe_transport_test
     "$<TARGET_FILE:humming_vst_test_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_pcm_save_test tests/vst_pcm_save.cpp)
+  target_link_libraries(humming_vst_pcm_save_test PRIVATE humming_score_commands)
+  target_compile_definitions(humming_vst_pcm_save_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_dependencies(humming_vst_pcm_save_test humming_vst_test_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_pcm_save COMMAND humming_vst_pcm_save_test
+    "$<TARGET_FILE:humming_vst_test_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  set_tests_properties(humming_vst_pcm_save PROPERTIES TIMEOUT 90)
   add_test(NAME humming_vst_process COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
@@ -209,6 +236,8 @@ if(BUILD_TESTING)
   add_test(NAME humming_plugin_receipt COMMAND humming_plugin_host_test --receipt)
   add_test(NAME humming_plugin_stop_silence COMMAND humming_plugin_host_test --stop-silence)
   add_test(NAME humming_plugin_safe_capture COMMAND humming_plugin_host_test --safe-capture)
+  add_test(NAME humming_plugin_pcm_save COMMAND humming_plugin_host_test --pcm-save)
+  set_tests_properties(humming_plugin_pcm_save PROPERTIES TIMEOUT 90)
   add_test(NAME humming_plugin_close_receipt COMMAND humming_plugin_host_test --close-receipt)
   add_test(NAME humming_plugin_state_lock COMMAND humming_plugin_host_test --state-lock)
   add_test(NAME humming_plugin_capture_silent_pcm COMMAND humming_plugin_host_test --require-continuous)
