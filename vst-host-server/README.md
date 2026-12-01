@@ -197,25 +197,28 @@ and issues #3, #4 and integrated hardware validation remain outstanding.
 
 ## Experimental VST3 host
 
-`humming_vst_host` is an experimental host. It requires an explicit `--plugin`
-VST3 path; it does not scan plugin
-directories. Run it from a project-owned working directory. `--gui` opens the
-plugin editor for manual patch selection; closing that window saves
-`hummingbird_state.bin` in the working directory. Without `--gui`, startup is
-headless and restores that file if present. No audio or MIDI device is opened.
+`humming_vst_host` is an experimental host. Run it from the repository root.
+By default it uses `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` and
+`vst-host-server\instruments\hummingbird.yaml`; `--plugin` and `--profile`
+override these paths. It does not scan plugin directories. `--gui` opens the
+plugin editor for manual patch selection. Use Stop and wait for the save-ready
+status before closing; the state file is `hummingbird_state.bin` in the working
+directory. Without `--gui`, startup is headless and restores that file if
+present, after the recovery check. No audio or MIDI device is opened.
 The host processes 48 kHz / 512-sample blocks on a separate thread and
 discards the output. State capture suspends processing at a block boundary.
 
-For example, after building, explicitly supply the target path (do not run this
-until the operator is ready to load the real plugin):
+For example, after building (do not run until the operator is ready to load
+the real plugin):
 
 ```powershell
-Set-Location vst-host-server
-& ..\build\Debug\humming_vst_host.exe --plugin 'C:\Program Files\Common Files\VST3\Kontakt 8.vst3' --gui
-# Close the editor to save; later, omit --gui for headless restoration.
+& .\build\Debug\humming_vst_host.exe --gui
+# Stop, wait for save readiness and close the editor; later start without arguments.
+& .\build\Debug\humming_vst_host.exe
 ```
 
-Add `--serve` to start the local score WebSocket API, or `--mcp` for that API
+Starting without arguments enables the local score WebSocket API. With other
+options, add `--serve` to enable it, or `--mcp` for that API
 plus newline-delimited MCP on stdin/stdout. `--port N` optionally changes the
 loopback port (default 8765). The WebSocket `{"type":"saveState"}` and MCP
 `savePluginState` commands use the same host state service. An ordinary
@@ -231,24 +234,24 @@ it sends profile initialization and sample-offset MIDI to the plugin. A refused 
 partially consumed block still processes 512 plugin samples, while the
 unconsumed score does not advance. This can cause an audible gap or timing
 discontinuity; gap-free playback is not yet implemented. PCM is discarded,
-not streamed (#9). The executable supplies no profile, so both it and the
-regular score-only server report playback unavailable; no unverified target
-settings are implied. The C++ injection boundary is exercised with a synthetic
-profile only.
+not streamed (#9). The host loads the specified profile, but its bundled
+profile does not claim unverified single-note or chord mappings. The regular
+score-only server has no playback engine.
 
 Synthetic tests cover MIDI offsets and generated audio through a project-built
 VST3, save failures/concurrency, WebSocket and MCP saves, state restore,
-headless startup, and shutdown. None is a Kontakt integration result. No Kontakt,
-Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
-quality has been verified. A plugin may itself block inside `processBlock` or
-state capture; this host cannot guarantee third-party internals are nonblocking.
+headless startup, and shutdown. A verification-only Kontakt/Hummingbird state
+copy was saved, restored and saved again; score playback, pitch mappings and
+audio quality remain unverified. A plugin may itself block inside `processBlock`
+or state capture; this host cannot guarantee third-party internals are nonblocking.
 
 ### State-save rendering and earlier interruption
 
 The render thread emits silent PCM while plugin processing is suspended, and
-state-file replacement runs on a separate thread after capture. The stopped
-and silence acceptance gate, command exclusion, and GUI retry are not yet
-implemented, so this experimental save path is not safe to release.
+state-file replacement runs on a separate thread after capture. Admission requires
+the processed stop receipt and 94 consecutive silent plugin blocks; capture and
+playback mutations are mutually excluded. GUI save failures can be retried.
+Do not apply the experimental path to original instruments or patches.
 
 The synthetic `AudioProcessor` diagnostic below checks for silent PCM during
 the render fence and a slow capture; it does not prove per-block deadlines:

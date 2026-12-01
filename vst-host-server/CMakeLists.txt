@@ -141,6 +141,8 @@ if(BUILD_TESTING)
   add_executable(humming_vst_test_host WIN32 src/vst_host_main.cpp src/plugin_state_coordinator.cpp)
   target_link_libraries(humming_vst_test_host PRIVATE humming_plugin_render humming_server_composition juce::juce_gui_extra)
   target_compile_definitions(humming_vst_test_host PRIVATE HUMMING_HOST_TESTING=1 HUMMING_STATE_TESTING=1)
+  target_compile_definitions(humming_vst_test_host PRIVATE
+    HUMMING_TEST_DEFAULT_PLUGIN="${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
   add_executable(humming_recovery_intent_test tests/recovery_intent.cpp src/recovery_intent.cpp)
   target_include_directories(humming_recovery_intent_test PRIVATE src)
   target_compile_definitions(humming_recovery_intent_test PRIVATE HUMMING_RECOVERY_TESTING=1)
@@ -179,6 +181,14 @@ if(BUILD_TESTING)
   add_dependencies(humming_vst_profile_process_test humming_vst_host humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_profile_process COMMAND humming_vst_profile_process_test
     "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_default_startup_test tests/vst_default_startup.cpp)
+  target_link_libraries(humming_vst_default_startup_test PRIVATE juce::juce_audio_processors ws2_32)
+  target_compile_definitions(humming_vst_default_startup_test PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+  add_dependencies(humming_vst_default_startup_test humming_vst_test_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_default_startup COMMAND humming_vst_default_startup_test
+    "$<TARGET_FILE:humming_vst_test_host>" "${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
   add_executable(humming_vst_safe_transport_test tests/vst_safe_transport.cpp)
   target_link_libraries(humming_vst_safe_transport_test PRIVATE humming_score_commands)
