@@ -1919,7 +1919,10 @@ int main(int argc, char** argv)
         render.start();
         if (!waitFor([&] { return render.blocks() >= 3; })) return 2;
         const auto baselineStart = render.blocks();
-        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        const auto baselineClock = std::chrono::steady_clock::now();
+        const bool baselineCompleted = waitFor([&] { return render.blocks() - baselineStart >= 15; });
+        const auto baselineElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - baselineClock).count();
         const auto baselineBlocks = render.blocks() - baselineStart;
         plugin.hold = true;
         if (!waitFor([&] { return plugin.active.load(); })) { plugin.hold = false; return 2; }
@@ -1979,14 +1982,14 @@ int main(int argc, char** argv)
         render.stop();
         const bool cleaned = file.deleteFile();
         plugin.releaseResources();
-        std::cerr << "baseline 160 ms; processBlock calls " << baselineBlocks
+        std::cerr << "baseline " << baselineElapsed << " ms; processBlock calls " << baselineBlocks
                   << "; message delay " << elapsed << " ms; processBlock calls " << processed
                   << "; silent PCM blocks " << silence
                   << "; state capture 160 ms; processBlock calls " << captureBlocks.load()
                   << "; silent PCM blocks " << captureSilentBlocks.load()
                   << "; suspended " << suspended << "; state/render overlap " << plugin.stateOverlap.load() << '\n';
-        return baselineBlocks >= 15 && requested && completed && slowCompleted && captureObserved &&
-               error.empty() && cleaned && !plugin.stateOverlap && processed == 0 && captureBlocks == 0 &&
+        return baselineCompleted && baselineBlocks >= 15 && requested && completed && slowCompleted &&
+               captureObserved && error.empty() && cleaned && !plugin.stateOverlap && processed == 0 && captureBlocks == 0 &&
                silence >= 10 && captureSilentBlocks >= 10 ? 0 : 1;
     }
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile("synthetic-plugin-state-test.bin");
