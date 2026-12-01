@@ -56,6 +56,7 @@ bool PlaybackRuntime::shutdownReady()
 {
     auto lease = boundary_.acquireWorkerLease();
     return boundary_.control_.state() == PlaybackState::Stopped &&
+           !boundary_.lastError_ &&
            boundary_.stopSettled_.load(std::memory_order_acquire) && cleanupCount_ == 0 &&
            inFlight_.load(std::memory_order_acquire) == 0;
 }
@@ -95,6 +96,7 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
     if (!frames || nextReceipt_ == std::numeric_limits<std::uint64_t>::max() ||
         inFlight_.load(std::memory_order_acquire) != 0 || !fence_.tryBeginMaintenance()) return false;
     if (inFlight_.load(std::memory_order_acquire) != 0) { fence_.finishMaintenance(); return false; }
+    pendingStop_ = 0;
     if (cleanupCount_)
     {
         if (output.size() < cleanupCount_) { fence_.finishMaintenance(); return false; }
@@ -102,6 +104,7 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
         written = cleanupCount_;
         cleanupCount_ = 0;
         receipt = nextReceipt_++;
+        pendingStop_ = stopBarrier_.load(std::memory_order_acquire);
         wakeAfterAck_.store(true, std::memory_order_relaxed);
         inFlight_.store(receipt, std::memory_order_release);
         fence_.finishMaintenance();
@@ -115,6 +118,7 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
         {
             consumed = frames;
             receipt = nextReceipt_++;
+            pendingStop_ = stopBarrier_.load(std::memory_order_acquire);
             inFlight_.store(receipt, std::memory_order_release);
         }
         fence_.finishMaintenance();
@@ -156,7 +160,9 @@ void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
 {
     if (receipt && inFlight_.load(std::memory_order_acquire) == receipt)
     {
-        const bool wake = wakeAfterAck_.exchange(false, std::memory_order_relaxed);
+        const bool wake = wakeAfterAck_.exchange(false, std::memory_order_relaxed) || pendingStop_ != 0;
+        if (pendingStop_) confirmedStop_.store(pendingStop_, std::memory_order_release);
+        pendingStop_ = 0;
         if (clockAfterAck_.exchange(false, std::memory_order_acq_rel))
         {
             progressSequence_.fetch_add(1);
@@ -283,11 +289,14 @@ bool PlaybackRuntime::service()
         active_.reset();
         captured_ = false;
         boundary_.stopSettled_.store(true, std::memory_order_release);
-        if (boundary_.clearErrorOnStop_ && cleanupCount_ == 0)
+        const auto generation = boundary_.generation_.load(std::memory_order_acquire);
+        if (boundary_.clearErrorOnStop_ && cleanupCount_ == 0 &&
+            confirmedStop_.load(std::memory_order_acquire) == generation)
         {
             boundary_.lastError_.reset();
             boundary_.clearErrorOnStop_ = false;
         }
+        stopBarrier_.store(boundary_.clearErrorOnStop_ ? generation : 0, std::memory_order_release);
         serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         return true;
     }

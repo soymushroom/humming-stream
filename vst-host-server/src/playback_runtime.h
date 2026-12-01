@@ -70,6 +70,8 @@ private:
     std::atomic<std::uint64_t> inFlight_{0};
     std::atomic<bool> wakeAfterAck_{false};
     std::atomic<bool> clockAfterAck_{false}, clockDirty_{false};
+    std::atomic<std::uint64_t> stopBarrier_{0}, confirmedStop_{0};
+    std::uint64_t pendingStop_ = 0;
     std::uint64_t pendingEpoch_ = 0, pendingGeneration_ = 0, pendingSamples_ = 0;
     std::atomic<std::uint64_t> progressSequence_{0}, progressEpoch_{0},
         progressGeneration_{0}, progressSamples_{0};

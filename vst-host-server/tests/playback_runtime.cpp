@@ -413,6 +413,20 @@ void stopAfterWindowFailure(const HummingbirdProfile& profile)
     eventually([&] { return !runtime.lastError().empty(); }, "continuation failure surfaced");
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "stop works after a failed exhausted window");
+    std::uint64_t oldReceipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, oldReceipt); },
+               "emit a post-stop block even without cleanup");
+    require(written == 0 && !runtime.lastError().empty() && !runtime.shutdownReady(),
+            "an unconfirmed empty stop block cannot clear the failure");
+    require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "another stop supersedes the pending proof");
+    runtime.acknowledgeProcessed(oldReceipt);
+    std::uint64_t currentReceipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, currentReceipt); },
+               "emit a fresh block after the later stop");
+    require(written == 0 && !runtime.lastError().empty() && !runtime.shutdownReady(),
+            "the earlier stop receipt cannot clear the later stop");
+    runtime.acknowledgeProcessed(currentReceipt);
     eventually([&] { return runtime.shutdownReady() && runtime.lastError().empty(); },
                "failed window can shut down cleanly");
 }
@@ -510,7 +524,10 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     require(!runtime.render(128, output, written, consumed, blockedReceipt),
             "unprocessed cleanup blocks later plugin blocks");
     runtime.acknowledgeProcessed(cleanupReceipt);
-    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(); },
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+    },
                "failure clears after cleanup");
     require(processedRender(runtime, 128, output, written, consumed) && written == 0 && consumed == 128,
             "PCM timeline continues after failure cleanup");
