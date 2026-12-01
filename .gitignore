@@ -1,2 +1,6 @@
 /todo.md
+web-ui/node_modules/
+web-ui/dist/
+web-ui/.browser-profile/
+web-ui/*.tsbuildinfo
 /build/

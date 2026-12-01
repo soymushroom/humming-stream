@@ -1,0 +1,41 @@
+# Score UI
+
+React/Vite score visualizer and playback controls for the local WebSocket API.
+Run `npm install` once, then `npm run dev`. The default endpoint is
+`ws://127.0.0.1:8765`; it can be overridden with `window.__SCORE_WS_URL__`
+before the app loads. The UI only reads measures and sends playback/tempo
+commands; it does not edit the score, send MIDI, or play PCM.
+
+The VST host provides playback status and control when started with `--serve`.
+The separate score-only server reports `PlaybackUnavailable` instead. In that
+case the UI shows that playback is unavailable and disables the transport rather
+than implying that hardware playback works.
+
+The API has no response IDs, so requests are serialized on one WebSocket. A
+timeout discards that connection, fails unsent queued requests, and reports
+that the sent operation's result is unknown; it is never automatically
+replayed. Reconnection reloads the score, tempo and playback status before
+enabling controls. Check the refreshed state before deliberately trying an
+operation again. If a continuously changing score cannot be reloaded after
+three attempts, reload the page.
+
+An acknowledged operation followed by a failed status read is reported as
+successful with its subsequent state unconfirmed, not as an unknown operation
+result. Controls remain disabled until a fresh snapshot is loaded; the
+acknowledged operation is never replayed.
+
+Playback status must include `lastError`. An asynchronous failure remains
+visible and blocks play, resume and skip until an explicit stop has completed
+and a fresh status confirms the error is cleared. A failed status read is not
+treated as confirmation that playback succeeded or that an error was cleared.
+
+The score wraps at 75% zoom or below. This threshold was checked in a local
+1280 × 800 browser viewport: at 75% (171 px per measure), five complete
+measures fit in the 78% of the row after the playhead gutter. At that width,
+note names, beat lanes, and measure boundaries remain legible; the transition
+keeps every bar intact while moving navigation into vertical rows.
+
+`npm run test` runs the real-WebSocket timeout correlation regression and
+launches headless Chrome with a dedicated profile under `.browser-profile`
+and an in-process WebSocket mock. It never connects to a Kontakt instance or
+produces audio.
