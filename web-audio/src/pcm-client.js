@@ -153,12 +153,13 @@ export class PcmClient {
   }
 
   async stop() {
-    ++this.sequence;
+    const sequence = ++this.sequence;
     const session = this.session;
     const recovering = this.recovering;
     this.recovering = false;
     if (!session && !recovering) return;
     if (session) await this.closeSession(session);
+    if (sequence !== this.sequence) return;
     this.onState({ state: "stopped" });
   }
 }

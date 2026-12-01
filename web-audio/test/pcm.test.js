@@ -123,6 +123,58 @@ test("subscription, bounded delivery, disconnect and fresh reconnect", async () 
   }
 });
 
+test("a delayed stop cannot overwrite a restarted session's playing state", async () => {
+  const sockets = [], contexts = [], states = [];
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  let finishClose;
+  const closing = new Promise((resolve) => { finishClose = resolve; });
+  globalThis.AudioContext = class {
+    constructor() { this.sampleRate = 48000; this.state = "suspended"; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; contexts.push(this); }
+    async resume() { this.state = "running"; }
+    async close() {
+      if (this === contexts[0]) await closing;
+      this.state = "closed";
+    }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, close() {} }; }
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    send() {}
+    close() { this.closed = true; }
+  };
+  const client = new PcmClient({ onState: ({ state }) => states.push(state) });
+  try {
+    await client.start();
+    sockets[0].onopen();
+    sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+
+    const stopping = client.stop();
+    await client.start();
+    sockets[1].onopen();
+    sockets[1].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    assert.equal(contexts[0].state, "running");
+    assert.equal(states.at(-1), "playing");
+
+    finishClose();
+    await stopping;
+    assert.equal(contexts[0].state, "closed");
+    assert.equal(contexts[1].state, "running");
+    assert.notEqual(sockets[1].closed, true);
+    assert.deepEqual(states, ["connecting", "playing", "connecting", "playing"]);
+
+    await client.stop();
+    assert.equal(states.at(-1), "stopped");
+  } finally {
+    finishClose();
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
 test("rejects a browser output rate other than 48 kHz", async () => {
   const previous = globalThis.AudioContext;
   let context;
