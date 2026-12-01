@@ -210,6 +210,8 @@ void run(const wchar_t* host, const wchar_t* plugin, bool writeFailure)
         L"\" --profile \"" + profile + L"\" --serve --port " + std::to_wstring(port);
     // Keep clients alive until child cleanup has released every held phase.
     std::unique_ptr<Client> saving, control, pcm;
+    // JUCE can query initial plugin state before the host reaches stop readiness.
+    captureRelease.signal();
     Child child(host, command, directory.path, captureRelease, writerRelease, exit);
     for (const auto* name : {L"HUMMING_SYNTHETIC_SILENT", L"HUMMING_SYNTHETIC_REENTRY",
                              L"HUMMING_TEST_PREFIX", L"HUMMING_TEST_WRITE_FAILURE",
@@ -232,6 +234,10 @@ void run(const wchar_t* host, const wchar_t* plugin, bool writeFailure)
     };
     stopped();
     const auto droppedBefore = dropped();
+    begin.reset();
+    end.reset();
+    overlap.reset();
+    captureRelease.reset();
     saving->send(R"({"type":"saveState"})");
     require(begin.wait(), "state capture did not begin");
     rendered.reset();
