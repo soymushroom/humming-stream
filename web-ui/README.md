@@ -23,6 +23,11 @@ successful with its subsequent state unconfirmed, not as an unknown operation
 result. Controls remain disabled until a fresh snapshot is loaded; the
 acknowledged operation is never replayed.
 
+Playback status must include `lastError`. An asynchronous failure remains
+visible and blocks play, resume and skip until an explicit stop has completed
+and a fresh status confirms the error is cleared. A failed status read is not
+treated as confirmation that playback succeeded or that an error was cleared.
+
 The score wraps at 75% zoom or below. This threshold was checked in a local
 1280 × 800 browser viewport: at 75% (171 px per measure), five complete
 measures fit in the 78% of the row after the playhead gutter. At that width,

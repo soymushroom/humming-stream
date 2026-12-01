@@ -9,6 +9,14 @@ export type PlaybackPosition = {
   beatOffset: string;
 };
 
+export type PlaybackError = {
+  code: string;
+  message: string;
+  revision: number | null;
+  position: PlaybackPosition | null;
+  details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
+};
+
 export type MeasureNote = {
   beatOffset: string;
   duration: string;
@@ -28,6 +36,7 @@ export type PlaybackStatus = {
   state: PlaybackState;
   position: PlaybackPosition | null;
   revision: number;
+  lastError: PlaybackError | null;
 };
 
 export type Fraction = {

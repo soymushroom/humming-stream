@@ -45,6 +45,7 @@ const state = {
     state: "Stopped",
     position: null,
     revision: 0,
+    lastError: null,
   },
   defaultBpm: 96,
   tempoPoints: [],
@@ -285,6 +286,33 @@ try {
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await page.getByText("停止中").waitFor();
 
+  state.playback = {
+    ...state.playback,
+    lastError: {
+      code: "UnsupportedNotation",
+      message: "unsupported pitch",
+      revision: 0,
+      position: { measureId: "m-02", beatOffset: "1/2" },
+      details: [{ measureId: "m-02", noteIndex: 1, reason: "unmapped pitch" }],
+    },
+  };
+  await page.getByText(/UnsupportedNotation/).waitFor({ timeout: 3000 });
+  assert.match(await page.getByRole("alert").innerText(), /unsupported pitch/);
+  assert.match(await page.getByRole("alert").innerText(), /m-02.*1\/2/);
+  assert.match(await page.getByRole("alert").innerText(), /unmapped pitch/);
+  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "停止", exact: true }).isEnabled(), true);
+  const startsBeforeErrorKey = state.commands.filter((command) => command.type === "startPlayback").length;
+  await page.evaluate(() => { document.body.tabIndex = -1; document.body.focus(); });
+  await page.keyboard.press("Space");
+  assert.equal(state.commands.filter((command) => command.type === "startPlayback").length, startsBeforeErrorKey);
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true,
+    "stop acknowledgement alone must not clear the error");
+  state.playback = { ...state.playback, lastError: null };
+  await page.waitForFunction(() => !document.querySelector('[aria-label="再生"]').disabled);
+
   for (const [label, direction, count] of [
     ["1小節戻る", "previous", 1],
     ["4小節戻る", "previous", 4],
@@ -393,6 +421,7 @@ try {
     state: "WaitingForData",
     position: { measureId: "m-06", beatOffset: "2/1" },
     revision: state.playback.revision,
+    lastError: null,
   };
   await page.getByText("データ待機中").waitFor();
   await page.getByRole("button", { name: "再生", exact: true }).focus();
@@ -460,6 +489,15 @@ try {
   assert.equal(state.commands.slice(beforeStatusError).filter((command) =>
     command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
   ).length, 1, "a status error does not replay a successful skip");
+  const lastError = state.playback.lastError;
+  delete state.playback.lastError;
+  await page.getByText("API 未接続").waitFor();
+  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true,
+    "a server without lastError cannot enable transport");
+  assert.match(await page.getByRole("alert").innerText(), /再生状態を確認できません/);
+  state.playback.lastError = lastError;
+  await page.getByText("API 接続中").waitFor();
+  await page.waitForFunction(() => !document.querySelector('[aria-label="1小節進む"]').disabled);
   state.playbackUnavailable = true;
   await page.getByText("再生エンジン未提供").waitFor();
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);

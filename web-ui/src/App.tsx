@@ -121,7 +121,8 @@ function App() {
         current?.state === response.state &&
         current.revision === response.revision &&
         current.position?.measureId === response.position?.measureId &&
-        current.position?.beatOffset === response.position?.beatOffset
+        current.position?.beatOffset === response.position?.beatOffset &&
+        JSON.stringify(current.lastError) === JSON.stringify(response.lastError)
       ) {
         return current;
       }
@@ -227,7 +228,10 @@ function App() {
           setStatus(null);
           setPlaybackNotice("再生エンジン未提供");
         } else if (!(cause instanceof ScoreApiError && ["Timeout", "ConnectionClosed"].includes(cause.code))) {
-          setError(cause instanceof Error ? cause.message : "再生状態を取得できません");
+          setReady(false);
+          setStatus(null);
+          setError("再生状態を確認できません。再接続後に状態を確認してください。");
+          apiRef.current?.reconnect();
         }
       });
     }, 750);
@@ -379,10 +383,10 @@ function App() {
       if (editing || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === "Space") {
         event.preventDefault();
-        if (!connected || !ready || busy || !status) return;
+        if (!connected || !ready || busy || !status || status.lastError) return;
         if (status?.state === "Playing") void pause();
         else void startOrResume();
-      } else if (event.key === "Escape" && status?.state !== "Stopped") {
+      } else if (event.key === "Escape" && (status?.state !== "Stopped" || status?.lastError)) {
         event.preventDefault();
         if (!connected || !ready || busy || !status) return;
         void stop();
@@ -402,8 +406,9 @@ function App() {
     if (!programmaticScroll.current) setFollowing(false);
   };
 
-  const playEnabled = connected && ready && !busy && status !== null && measures.length > 0;
+  const playEnabled = connected && ready && !busy && status !== null && !status.lastError && measures.length > 0;
   const controlsEnabled = connected && ready && !busy && status !== null;
+  const navigationEnabled = controlsEnabled && !status?.lastError;
 
   return (
     <main className="app-shell">
@@ -609,7 +614,7 @@ function App() {
               <button
                 type="button"
                 aria-label={`${count}小節戻る`}
-                disabled={!controlsEnabled}
+                disabled={!navigationEnabled}
                 key={`previous-${count}`}
                 onClick={() => skip("previous", count)}
               >
@@ -641,7 +646,7 @@ function App() {
               type="button"
               aria-label="停止"
               title="停止 (Esc)"
-              disabled={!controlsEnabled || status?.state === "Stopped"}
+              disabled={!controlsEnabled || (status?.state === "Stopped" && !status.lastError)}
               onClick={() => void stop()}
             >
               ■
@@ -652,7 +657,7 @@ function App() {
               <button
                 type="button"
                 aria-label={`${count}小節進む`}
-                disabled={!controlsEnabled}
+                disabled={!navigationEnabled}
                 key={`next-${count}`}
                 onClick={() => skip("next", count)}
               >
@@ -690,7 +695,22 @@ function App() {
           {status && <span className="revision">revision {status.revision}</span>}
         </div>
       </section>
-      <p className="live-error" role="alert" aria-live="assertive">{error}</p>
+      <p className="live-error" role="alert" aria-live="assertive">
+        {error}
+        {status?.lastError && (
+          <span>
+            {` ${status.lastError.code}: ${status.lastError.message} `}
+            {status.lastError.position && `失敗位置 ${positionLabel(status.lastError.position)} `}
+            {status.lastError.revision !== null && `失敗時 revision ${status.lastError.revision} `}
+            {status.lastError.details.map((detail, index) => (
+              <span key={index}>
+                {`${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason} `}
+              </span>
+            ))}
+            停止で確認し、原因を修正してください。
+          </span>
+        )}
+      </p>
     </main>
   );
 }

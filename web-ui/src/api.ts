@@ -216,15 +216,31 @@ export class ScoreApi {
 }
 
 export function isPlaybackStatus(value: Record<string, unknown>): value is PlaybackStatus {
-  const position = value.position;
-  const validPosition = position === null || (
-    typeof position === "object" &&
+  const validPosition = (position: unknown) => position === null || (
+    typeof position === "object" && position !== null &&
     typeof (position as Record<string, unknown>).measureId === "string" &&
     typeof (position as Record<string, unknown>).beatOffset === "string"
   );
+  const failure = value.lastError;
+  const validFailure = failure === null || (
+    typeof failure === "object" && failure !== null &&
+    typeof (failure as Record<string, unknown>).code === "string" &&
+    typeof (failure as Record<string, unknown>).message === "string" &&
+    ((failure as Record<string, unknown>).revision === null ||
+      Number.isInteger((failure as Record<string, unknown>).revision)) &&
+    validPosition((failure as Record<string, unknown>).position) &&
+    Array.isArray((failure as Record<string, unknown>).details) &&
+    ((failure as Record<string, unknown>).details as unknown[]).every((item) => {
+      if (typeof item !== "object" || item === null) return false;
+      const detail = item as Record<string, unknown>;
+      return typeof detail.measureId === "string" && typeof detail.reason === "string" &&
+        (detail.noteIndex === undefined || (Number.isInteger(detail.noteIndex) && (detail.noteIndex as number) >= 0));
+    })
+  );
   return (
     ["Playing", "Paused", "Stopped", "WaitingForData"].includes(String(value.state)) &&
-    validPosition &&
-    Number.isInteger(value.revision)
+    validPosition(value.position) &&
+    Number.isInteger(value.revision) &&
+    validFailure
   );
 }

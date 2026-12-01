@@ -37,7 +37,11 @@ server.on("connection", (socket) => {
 const vite = await createServer({ server: { middlewareMode: true }, logLevel: "error" });
 let api;
 try {
-  const { ScoreApi } = await vite.ssrLoadModule("/src/api.ts");
+  const { ScoreApi, isPlaybackStatus } = await vite.ssrLoadModule("/src/api.ts");
+  const playback = { state: "Stopped", position: null, revision: 3 };
+  assert.equal(isPlaybackStatus(playback), false, "missing lastError is not a successful status");
+  assert.equal(isPlaybackStatus({ ...playback, lastError: null }), true);
+  assert.equal(isPlaybackStatus({ ...playback, lastError: { code: "Bad" } }), false);
   api = new ScoreApi(`ws://127.0.0.1:${server.address().port}`);
   const connections = [];
   api.subscribe((connected) => connections.push(connected));
