@@ -31,6 +31,7 @@ public:
     std::unique_ptr<PlaybackLease> acquireStatusLease() override;
     PlaybackStatus status() override;
     std::string errorMessage() const;
+    void notifyHostFailure() noexcept { hostFailed_.store(true, std::memory_order_release); }
     void start(const ScorePosition&) override;
     void pause() override;
     void resume() override;
@@ -84,7 +85,6 @@ private:
     std::function<void()> beforeChange_;
     std::optional<ScoreError> lastError_;
     bool clearErrorOnStop_ = false;
-    bool terminalHostFailure_ = false;
     bool confirmedPositionEnabled_ = false;
     std::optional<ScorePosition> confirmedPosition_;
     std::uint64_t preRoll_ = 0;
@@ -95,6 +95,7 @@ private:
     std::array<PlaybackNotice, capacity> notices_{};
     std::atomic<std::uint32_t> write_{0}, read_{0};
     std::atomic<bool> changed_{false};
+    std::atomic<bool> hostFailed_{false};
     std::atomic<std::uint64_t> generation_{0};
     std::atomic<PlaybackState> renderState_{PlaybackState::Stopped};
     std::atomic<bool> stopSettled_{true};

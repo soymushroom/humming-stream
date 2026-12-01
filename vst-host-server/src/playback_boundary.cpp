@@ -36,7 +36,7 @@ ScorePlaybackBoundary::ScorePlaybackBoundary(ScoreStream& stream, RenderFence& f
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
 {
     auto lease = std::make_unique<LockedLease>(mutex_, fence_);
-    synchronizeClock();
+    if (!hostFailed_.load(std::memory_order_acquire)) synchronizeClock();
     lease->guard = control_.editGuard();
     return lease;
 }
@@ -82,11 +82,15 @@ void ScorePlaybackBoundary::retireClockLocked()
 }
 PlaybackStatus ScorePlaybackBoundary::status()
 {
+    if (hostFailed_.load(std::memory_order_acquire))
+        return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
+                ScoreError("InternalError", "plugin processing failed; restart required")};
     const bool reportedStop = control_.state() == PlaybackState::Stopped && !lastError_;
     return {name(control_.state()), confirmedPositionEnabled_ && !reportedStop ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
 {
+    if (hostFailed_.load(std::memory_order_acquire)) return "plugin processing failed; restart required";
     std::lock_guard lock(mutex_);
     return lastError_ ? lastError_->what() : "";
 }
@@ -117,7 +121,8 @@ void ScorePlaybackBoundary::publish(PlaybackEffects effects) noexcept
 }
 void ScorePlaybackBoundary::start(const ScorePosition& position)
 {
-    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
     waitingTail_.reset();
@@ -132,7 +137,8 @@ void ScorePlaybackBoundary::pause()
 }
 void ScorePlaybackBoundary::resume()
 {
-    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     PlaybackEffects effects;
     if (!control_.resume(effects)) throw ScoreError("InvalidPlaybackState", "cannot resume");
@@ -140,7 +146,7 @@ void ScorePlaybackBoundary::resume()
 }
 void ScorePlaybackBoundary::stop()
 {
-    if (terminalHostFailure_) return;
+    if (hostFailed_.load(std::memory_order_acquire)) return;
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
     clearErrorOnStop_ = lastError_.has_value();
@@ -151,7 +157,8 @@ void ScorePlaybackBoundary::stop()
 }
 void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
 {
-    if (lastError_) throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
     if (fence_) { fence_->suspend(); retireClockLocked(); }

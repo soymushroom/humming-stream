@@ -78,7 +78,6 @@ private:
     std::atomic<std::uint64_t> progressSequence_{0}, progressEpoch_{0},
         progressGeneration_{0}, progressSamples_{0};
     std::atomic<bool> wake_{false}, closing_{false};
-    std::atomic<bool> hostFailed_{false};
     bool hostFailurePublished_ = false;
     std::thread worker_;
 };
