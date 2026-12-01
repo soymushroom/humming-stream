@@ -59,6 +59,7 @@ bool PlaybackRuntime::shutdownReady()
            boundary_.control_.state() == PlaybackState::Stopped &&
            !boundary_.lastError_ &&
            boundary_.stopSettled_.load(std::memory_order_acquire) && cleanupCount_ == 0 &&
+           confirmedStop_.load(std::memory_order_acquire) == boundary_.generation_.load(std::memory_order_acquire) &&
            inFlight_.load(std::memory_order_acquire) == 0;
 }
 
@@ -316,7 +317,8 @@ bool PlaybackRuntime::service()
             boundary_.lastError_.reset();
             boundary_.clearErrorOnStop_ = false;
         }
-        stopBarrier_.store(boundary_.clearErrorOnStop_ ? generation : 0, std::memory_order_release);
+        stopBarrier_.store(confirmedStop_.load(std::memory_order_acquire) == generation ? 0 : generation,
+                           std::memory_order_release);
         serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         return true;
     }

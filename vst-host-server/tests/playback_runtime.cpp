@@ -261,7 +261,40 @@ void readAheadWindows(const HummingbirdProfile& profile)
             output[0].sampleOffset == 23900, "resume preserves paused duration");
     require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
             "stop window test");
-    eventually([&] { return runtime.shutdownReady(); }, "settle stopped window test");
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return runtime.shutdownReady();
+    }, "settle stopped window test");
+}
+
+void stopRequiresConfirmedBlock(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop without active notes");
+    for (int i = 0; i < 50; ++i)
+    {
+        std::this_thread::sleep_for(2ms);
+        require(!runtime.shutdownReady(), "empty stop requires a processed block");
+    }
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); },
+               "emit empty stopped block");
+    require(written == 0 && !runtime.shutdownReady(), "unconfirmed empty block does not settle stop");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "repeat stop before acknowledgement");
+    runtime.acknowledgeProcessed(receipt);
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); },
+               "emit block for repeated stop");
+    require(written == 0 && !runtime.shutdownReady(), "prior stop proof does not settle repeated stop");
+    runtime.acknowledgeProcessed(receipt);
+    eventually([&] { return runtime.shutdownReady(); }, "processed empty block settles latest stop");
 }
 
 void spanningReadAhead(const HummingbirdProfile& profile)
@@ -957,6 +990,7 @@ int main()
     serverInjection(profile);
     readAheadWindows(profile);
     stopAfterWindowFailure(profile);
+    stopRequiresConfirmedBlock(profile);
     releaseActiveVoiceAfterFailure(profile);
     stopDuringPluginBlock(profile, false);
     stopDuringPluginBlock(profile, true);
