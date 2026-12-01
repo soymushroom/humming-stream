@@ -33,6 +33,52 @@ juce::String pluginStateRecoveryMessage(const juce::File& file, unsigned long er
            juce::String(describeRecoveryPaths(inspectRecoveryPaths(paths)).c_str());
 }
 
+namespace
+{
+bool validJuceStateEncoding(const juce::XmlElement& element)
+{
+    const auto text = element.getAllSubText();
+    const auto dot = text.indexOfChar('.');
+    if (dot <= 0) return false;
+    const auto lengthText = text.substring(0, dot);
+    if (!lengthText.containsOnly("0123456789") || lengthText.length() > 10) return false;
+    const auto length = lengthText.getLargeIntValue();
+    if (length < 0 || length > INT_MAX) return false;
+    const auto encoded = text.substring(dot + 1);
+    if (!encoded.containsOnly(".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+") ||
+        static_cast<juce::int64>(encoded.length()) != (length * 8 + 5) / 6) return false;
+    juce::MemoryBlock decoded;
+    return decoded.fromBase64Encoding(text) && decoded.getSize() == static_cast<size_t>(length);
+}
+bool validVst3HostState(const juce::MemoryBlock& state)
+{
+    if (state.getSize() < 10 || state.getSize() > INT_MAX) return false;
+    const auto* bytes = static_cast<const unsigned char*>(state.getData());
+    if (juce::ByteOrder::littleEndianInt(bytes) != 0x21324356 ||
+        juce::ByteOrder::littleEndianInt(bytes + 4) != state.getSize() - 9 ||
+        bytes[state.getSize() - 1] != 0) return false;
+    const auto xml = juce::AudioProcessor::getXmlFromBinary(bytes, static_cast<int>(state.getSize()));
+    if (!xml || !xml->hasTagName("VST3PluginState")) return false;
+    const auto* component = xml->getChildByName("IComponent");
+    if (!component || !validJuceStateEncoding(*component)) return false;
+    const auto* controller = xml->getChildByName("IEditController");
+    return !controller || validJuceStateEncoding(*controller);
+}
+}
+
+bool validVst3HostStateFile(const juce::File& file)
+{
+    const auto attributes = GetFileAttributesW(file.getFullPathName().toWideCharPointer());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+    {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || file.getSize() > INT_MAX) return false;
+    juce::MemoryBlock state;
+    return file.loadFileAsData(state) && validVst3HostState(state);
+}
+
 bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file)
 {
     unsigned long recoveryError = 0;
@@ -66,6 +112,16 @@ PluginStateWriteResult writePluginState(const juce::MemoryBlock& state, const ju
     if (result.outcome == RecoveryWriteOutcome::failed) return false;
     return {false, "PluginStateRecoveryRequired",
             juce::String(describeRecoveryWriteResult(result).c_str()).toStdString()};
+}
+
+PluginStateWriteResult writeVst3HostState(const juce::MemoryBlock& state, const juce::File& file)
+{
+    unsigned long recoveryError = 0;
+    if (!pluginStateRecoveryClear(file, recoveryError))
+        return {false, "PluginStateRecoveryRequired", pluginStateRecoveryMessage(file, recoveryError).toStdString()};
+    if (!validVst3HostState(state))
+        return {false, "PluginStateError", "The plugin returned an invalid VST3 state."};
+    return writePluginState(state, file);
 }
 
 bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,

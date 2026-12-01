@@ -94,7 +94,7 @@ public:
     {
         auto args = juce::JUCEApplicationBase::getCommandLineParameterArray();
         bool gui = false;
-        bool serve = false, mcp = false;
+        bool serve = args.isEmpty(), mcp = false;
         int port = 8765;
         bool portSet = false;
         juce::String path, profilePath;
@@ -111,16 +111,29 @@ public:
                 { fail("invalid port"); return; }
                 portSet = true;
             }
-            else if (args[i] == "--plugin" && i + 1 < args.size()) path = args[++i];
+            else if (args[i] == "--plugin" && i + 1 < args.size())
+            {
+                if (path.isNotEmpty() || args[i + 1].isEmpty()) { fail("invalid plugin path"); return; }
+                path = args[++i];
+            }
             else if (args[i] == "--profile" && i + 1 < args.size())
             {
                 if (profilePath.isNotEmpty() || args[i + 1].isEmpty()) { fail("invalid profile path"); return; }
                 profilePath = args[++i];
             }
-            else { fail("usage: humming_vst_host --plugin <VST3 path> --profile <path> [--gui] [--serve|--mcp] [--port N]"); return; }
+            else { fail("usage: humming_vst_host [--plugin <VST3 path>] [--profile <path>] [--gui] [--serve|--mcp] [--port N]"); return; }
         }
-        if (path.isEmpty()) { fail("an explicit --plugin path is required"); return; }
-        if (profilePath.isEmpty()) { fail("an explicit --profile path is required"); return; }
+        if (path.isEmpty())
+        {
+#ifdef HUMMING_TEST_DEFAULT_PLUGIN
+            path = HUMMING_TEST_DEFAULT_PLUGIN;
+#else
+            path = "C:\\Program Files\\Common Files\\VST3\\Kontakt 8.vst3";
+#endif
+        }
+        if (profilePath.isEmpty())
+            profilePath = juce::File::getCurrentWorkingDirectory().getChildFile("vst-host-server")
+                              .getChildFile("instruments").getChildFile("hummingbird.yaml").getFullPathName();
         if (portSet && !serve) { fail("--port requires --serve or --mcp"); return; }
         try
         {
@@ -143,6 +156,13 @@ public:
             fail("PluginStateRecoveryRequired: " + humming::pluginStateRecoveryMessage(stateFile_, recoveryError));
             return;
         }
+        try
+        {
+            if (!humming::validVst3HostStateFile(stateFile_))
+            { fail("PluginStateError: invalid or unreadable VST3 host state; existing file preserved"); return; }
+        }
+        catch (const std::exception&)
+        { fail("PluginStateError: cannot validate VST3 host state; existing file preserved"); return; }
         formats_.addFormat(new juce::VST3PluginFormat());
         juce::OwnedArray<juce::PluginDescription> types;
         formats_.getFormat(0)->findAllTypesForFile(types, path);
@@ -214,7 +234,7 @@ public:
                                     (GetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", failure, 2) == 1 &&
                                      failure[0] == L'1'))
                                     return humming::PluginStateWriteResult(false);
-                                return humming::writePluginState(block, file);
+                                return humming::writeVst3HostState(block, file);
                             }, server_->playback(), captureGate_.get());
                     }
                     else if (wchar_t semaphore[256]{};
@@ -240,13 +260,13 @@ public:
                                     return humming::PluginStateWriteResult{
                                         false, "PluginStateRecoveryRequired", "synthetic recovery"};
                                 }
-                                return humming::writePluginState(block, file);
+                                return humming::writeVst3HostState(block, file);
                             }, server_->playback(), captureGate_.get());
                     }
                     else
 #endif
                         state_ = std::make_unique<humming::PluginStateCoordinator>(
-                            *plugin_, *render_, stateFile_, humming::writePluginState,
+                            *plugin_, *render_, stateFile_, humming::writeVst3HostState,
                             server_->playback(), captureGate_.get());
                     if (serve_)
                     {
