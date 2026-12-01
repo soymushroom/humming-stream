@@ -670,6 +670,47 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
             status["position"]["beatOffset"] == "1/750", "failed skip preserves processed position");
 }
 
+void pausedSkipReportsTarget(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before paused skip");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
+               "process first note before paused skip");
+    eventually([&] {
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
+    }, "position before paused skip is confirmed");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before skip");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "paused skip is accepted");
+    const auto paused = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(paused["state"] == "Paused" && paused["lastError"].isVoid() &&
+            paused["position"]["measureId"] == juce::String(measures.inserted[1].id) &&
+            paused["position"]["beatOffset"] == "0/1", "paused skip reports selected target without resuming");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume skipped target");
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        for (std::size_t i = 0; i < written; ++i)
+            require(output[i].message != MidiMessage::noteOn, "failed resume emits no new notes");
+        return !runtime.lastError().empty();
+    }, "unsupported paused target fails on resume");
+    const auto failed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
+            failed["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
+            failed["position"]["beatOffset"] == "1/750", "failed resume retains last processed position");
+}
+
 void failedAppendedWindowKeepsTail(HummingbirdProfile profile)
 {
     HummingbirdMidi converter(profile);
@@ -998,12 +1039,18 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv)
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--paused-skip")
+    {
+        pausedSkipReportsTarget(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--capture-stop")
     {
         captureStopOrdering(profile);
         captureStopCancellationAndFailure(profile);
         return 0;
     }
+    pausedSkipReportsTarget(profile);
     targetProfileScheduling();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);

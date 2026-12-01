@@ -91,8 +91,9 @@ PlaybackStatus ScorePlaybackBoundary::status()
     if (failureGate_.failureReported())
         return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
                 ScoreError("InternalError", "plugin processing failed; restart required")};
-    const bool reportedStop = control_.state() == PlaybackState::Stopped && !lastError_;
-    return {name(control_.state()), confirmedPositionEnabled_ && !reportedStop ? confirmedPosition_ : control_.position(), lastError_};
+    const bool selectedPosition = !lastError_ && (control_.state() == PlaybackState::Stopped ||
+                                  (control_.state() == PlaybackState::Paused && !clock_));
+    return {name(control_.state()), confirmedPositionEnabled_ && !selectedPosition ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
 {
