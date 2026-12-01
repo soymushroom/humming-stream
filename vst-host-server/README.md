@@ -34,11 +34,18 @@ the time signature exactly, without requiring the note end to fit inside the mea
 Supported notation is supplied explicitly via `NotationCapabilities`. The
 bundled Hummingbird profile and the ordinary server currently expose no single
 notes or chords: Normal Key labels alone do not establish score pitch.
-Profile schema version 2 requires an empty `singleNoteMappings` until explicit
-score-pitch mapping and legacy-score handling are implemented. Version 1
-profiles are rejected rather than interpreting their key ranges as pitches.
-Existing scores remain readable, but unverified single notes cannot be played
-with the bundled profile. Programmatically supplied synthetic test profiles
+Profile schema version 2 accepts explicit scientific-pitch strings in
+`singleNoteMappings`, mapped to measured MIDI input keys. Only listed spellings
+are accepted; no octave correction, continuous range or enharmonic alias is
+inferred. The bundled map remains empty pending a separately reviewed release.
+Version 1 profiles are rejected rather than interpreting their key ranges as pitches.
+New databases atomically record the internal `scientific-pitch-v1` convention.
+Existing databases with no recognized convention remain readable, but their
+single-note edits and playback are rejected without changing stored notes or
+revision. Create new single-note scores in a separate new project, preserving
+the old database and archives; do not retag or automatically convert old data.
+Older binaries are not supported readers of the new database schema.
+Programmatically supplied synthetic test profiles
 still use the old key-label conversion and must not be used as verified mappings.
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
