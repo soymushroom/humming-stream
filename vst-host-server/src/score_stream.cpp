@@ -222,13 +222,32 @@ public:
         try
         {
             sqlite3_busy_timeout(db, 5000);
-            exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
-                     "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
-                     "INSERT OR IGNORE INTO metadata VALUES(1,0);"
+            exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+            Transaction transaction(db);
+            bool newDatabase = false;
+            {
+                Statement tables(db, "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1");
+                newDatabase = !tables.step();
+            }
+            exec(db, "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, single_note_notation TEXT);"
+                     "INSERT OR IGNORE INTO metadata(id,revision) VALUES(1,0);"
                      "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
                      "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
                      "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
                      "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
+            bool hasNotation = false;
+            {
+                Statement columns(db, "PRAGMA table_info(metadata)");
+                while (columns.step()) if (columns.text(1) == "single_note_notation") hasNotation = true;
+            }
+            if (newDatabase)
+                exec(db, "UPDATE metadata SET single_note_notation='scientific-pitch-v1' WHERE id=1");
+            if (hasNotation)
+            {
+                Statement notation(db, "SELECT single_note_notation FROM metadata WHERE id=1");
+                scientificPitches = notation.step() && notation.text(0) == "scientific-pitch-v1";
+            }
+            capabilities = compatibleCapabilities(std::move(capabilities));
             bool hasArchive = false;
             {
                 Statement columns(db, "PRAGMA table_info(measures)");
@@ -237,16 +256,26 @@ public:
             if (!hasArchive)
             {
                 // Earlier versions stored only hot blobs and declared data NOT NULL.
-                exec(db, "BEGIN IMMEDIATE;"
-                         "ALTER TABLE measures RENAME TO measures_old;"
+                exec(db, "ALTER TABLE measures RENAME TO measures_old;"
                          "CREATE TABLE measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
                          "INSERT INTO measures(id,order_key,data) SELECT id,order_key,data FROM measures_old;"
-                         "DROP TABLE measures_old; COMMIT;");
+                         "DROP TABLE measures_old;");
             }
+            transaction.commit();
         }
         catch (...) { sqlite3_close(db); db = nullptr; throw; }
     }
     ~Impl() { if (db) sqlite3_close(db); }
+
+    NotationCapabilities compatibleCapabilities(NotationCapabilities candidate) const
+    {
+        if (!scientificPitches)
+        {
+            candidate.singleNotes.clear();
+            candidate.singleNoteArticulations.clear();
+        }
+        return candidate;
+    }
 
     std::uint64_t availableSpace(std::filesystem::path path)
     {
@@ -460,12 +489,18 @@ public:
     sqlite3* db = nullptr;
     std::mutex mutex;
     NotationCapabilities capabilities;
+    bool scientificPitches = false;
     StorageOptions options;
 };
 
 ScoreStream::ScoreStream(const std::string& path, NotationCapabilities c, StorageOptions options)
     : impl(std::make_unique<Impl>(path, std::move(c), std::move(options))) {}
 ScoreStream::~ScoreStream() = default;
+
+NotationCapabilities ScoreStream::compatibleCapabilities(NotationCapabilities capabilities) const
+{
+    return impl->compatibleCapabilities(std::move(capabilities));
+}
 
 std::int64_t ScoreStream::revision()
 {

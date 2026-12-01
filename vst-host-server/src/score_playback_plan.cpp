@@ -54,6 +54,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
         mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
     const auto snapshot = stream.readAhead(position.measureId, maxMeasures);
+    const auto capabilities = stream.compatibleCapabilities(converter.capabilities());
     try
     {
         if (!validPositionOffset(position.beatOffset, snapshot->measures.front().data.timeSignature))
@@ -74,7 +75,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             for (const auto& note : held.notes)
             {
                 validatePlannedNote(note.note, note.start, note.noteIndex, snapshot->revision,
-                                    converter.capabilities());
+                                    capabilities);
                 const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, position,
                                                               note.remainingDuration, sampleRate);
                 if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
@@ -112,7 +113,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                     continue;
                 if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "note limit reached");
                 const ScorePosition start{measure.id, note.beatOffset};
-                validatePlannedNote(note, start, i, snapshot->revision, converter.capabilities());
+                validatePlannedNote(note, start, i, snapshot->revision, capabilities);
                 const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
                 const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
                                                               note.duration, sampleRate);

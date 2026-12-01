@@ -1,4 +1,5 @@
 #include "score_stream.h"
+#include <sqlite3.h>
 
 #include <atomic>
 #include <cstdio>
@@ -26,8 +27,48 @@ void expect(const char* code, F action)
     require(false, "expected error");
 }
 
-int main()
+void legacySingleNotesStayUnsupported()
 {
+    const std::string path = "legacy_pitch_score_test.sqlite";
+    std::remove(path.c_str());
+    const NotationCapabilities capabilities{{{"C", {"normal"}}}, {"C4"}, {"normal"}};
+    const MeasureData single{"4/4", {{"0/1", "1/1", "singleNote", "C4", "normal"}}};
+    Measure saved;
+    {
+        ScoreStream stream(path, capabilities);
+        saved = stream.applyScoreBatch({AppendMeasures{{single}}}, 0).inserted[0];
+    }
+    sqlite3* db = nullptr;
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy fixture");
+    require(sqlite3_exec(db,
+        "ALTER TABLE metadata RENAME TO previous_metadata;"
+        "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+        "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
+        "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK, "create legacy metadata");
+    sqlite3_close(db);
+    for (int reopen = 0; reopen < 2; ++reopen)
+    {
+        ScoreStream stream(path, capabilities);
+        const auto loaded = stream.getMeasure(saved.id);
+        require(stream.revision() == 1 && loaded.id == saved.id && loaded.orderKey == saved.orderKey &&
+                loaded.data.timeSignature == "4/4" && loaded.data.notes.size() == 1 &&
+                loaded.data.notes[0].beatOffset == "0/1" && loaded.data.notes[0].duration == "1/1" &&
+                loaded.data.notes[0].kind == "singleNote" && loaded.data.notes[0].notation == "C4" &&
+                loaded.data.notes[0].articulation == "normal", "legacy score remains readable and unchanged");
+        expect("InvalidScore", [&] { stream.applyScoreBatch({AppendMeasures{{single}}}, 1); });
+        expect("InvalidScore", [&] { stream.applyScoreBatch({ReplaceMeasureRange{saved.id, 1, {single}}}, 1); });
+        require(stream.revision() == 1 && stream.listMeasures({}, 10).measures.size() == 1 &&
+                stream.readAhead(saved.id, 1)->measures[0].data.notes[0].notation == "C4",
+                "rejected legacy single-note writes preserve score and revision");
+    }
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}
+
+int main() try
+{
+    legacySingleNotesStayUnsupported();
     const std::string path = "score_stream_test.sqlite";
     std::remove(path.c_str());
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
@@ -124,4 +165,9 @@ int main()
     std::remove(path.c_str());
     std::remove((path + "-wal").c_str());
     std::remove((path + "-shm").c_str());
+}
+catch (const std::exception& error)
+{
+    std::cerr << "unexpected exception: " << error.what() << '\n';
+    return 1;
 }
