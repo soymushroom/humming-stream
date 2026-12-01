@@ -280,6 +280,10 @@ try {
   assert.ok(state.commands.every((command) => !("requestId" in command)));
   assert.equal(await page.locator(".note[data-active='true']").count(), 0,
     "an unknown playback position must not activate notes at score start");
+  assert.equal(await page.locator(".measure[data-current='true']").count(), 0,
+    "an unknown playback position must not mark the first measure current");
+  assert.equal(await page.locator(".score-row[data-active='true']").count(), 0,
+    "an unknown playback position must not mark a row active");
 
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await page.getByText("再生中").waitFor();

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ScoreApi, ScoreApiError, isPlaybackStatus } from "./api";
 import {
   articulationMark,
-  beatNumber,
   beatsPerMeasure,
   compare,
   fraction,
+  measureProgress,
   noteSegments,
   pitchLane,
   ratio,
@@ -68,7 +68,7 @@ function App() {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
       if (found >= 0) return found;
     }
-    return 0;
+    return -1;
   }, [measures, status?.position]);
   const currentPosition = status?.position ?? null;
   const noteSegmentsByMeasure = useMemo(
@@ -244,7 +244,7 @@ function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!following || !status?.position || measures.length === 0 || canvasWidth === 0) return;
+    if (!following || !status?.position || currentMeasureIndex < 0 || measures.length === 0 || canvasWidth === 0) return;
     const rows = rowsRef.current;
     const canvas = canvasRef.current;
     if (!rows || !canvas) return;
@@ -257,9 +257,8 @@ function App() {
     if (!row || !scroller || !measure) return;
     const localIndex = currentMeasureIndex % rowCapacity;
     const width = measure.getBoundingClientRect().width || measureWidth;
-    const beats = ratio(beatsPerMeasure(measures[currentMeasureIndex].timeSignature));
-    const beat = beatNumber(status.position.beatOffset);
-    const positionX = canvasWidth * PLAYHEAD_RATIO + localIndex * width + (beat / beats) * width;
+    const progress = measureProgress(status.position.beatOffset, measures[currentMeasureIndex].timeSignature);
+    const positionX = canvasWidth * PLAYHEAD_RATIO + localIndex * width + progress * width;
     programmaticScroll.current = true;
     scroller.scrollLeft = Math.max(0, positionX - canvasWidth * PLAYHEAD_RATIO);
     const canvasRect = canvas.getBoundingClientRect();

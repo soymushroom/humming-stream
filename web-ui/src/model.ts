@@ -83,10 +83,24 @@ export function compare(a: Fraction, b: Fraction): number {
 }
 
 export function ratio(value: Fraction): number {
-  const whole = value.numerator / value.denominator;
-  const remainder = value.numerator % value.denominator;
-  const scale = 1n << 53n;
-  return Number(whole) + Number(remainder * scale / value.denominator) / Number(scale);
+  const magnitude = value.numerator < 0n ? -value.numerator : value.numerator;
+  const numeratorShift = Math.max(0, magnitude.toString(2).length - 53);
+  const denominatorShift = Math.max(0, value.denominator.toString(2).length - 53);
+  const mantissa = Number(magnitude >> BigInt(numeratorShift)) /
+    Number(value.denominator >> BigInt(denominatorShift));
+  const exponent = numeratorShift - denominatorShift;
+  const half = Math.trunc(exponent / 2);
+  const result = mantissa * 2 ** half * 2 ** (exponent - half);
+  return value.numerator < 0n ? -result : result;
+}
+
+function relativeRatio(value: Fraction, total: Fraction): number {
+  return ratio({ numerator: value.numerator * total.denominator,
+    denominator: value.denominator * total.numerator });
+}
+
+export function measureProgress(offset: string, timeSignature: string): number {
+  return relativeRatio(fraction(offset), beatsPerMeasure(timeSignature));
 }
 
 export function beatsPerMeasure(timeSignature: string): Fraction {
@@ -172,10 +186,8 @@ export function noteSegments(
         const beats = beatsPerMeasure(measure.timeSignature);
         const offset = subtract(visibleStart, start);
         const duration = subtract(visibleEnd, visibleStart);
-        const left = ratio({ numerator: offset.numerator * beats.denominator,
-          denominator: offset.denominator * beats.numerator });
-        const width = ratio({ numerator: duration.numerator * beats.denominator,
-          denominator: duration.denominator * beats.numerator });
+        const left = relativeRatio(offset, beats);
+        const width = relativeRatio(duration, beats);
         result[measureIndex].push({
           note,
           left: left * 100,
