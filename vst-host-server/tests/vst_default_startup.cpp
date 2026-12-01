@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "vst_test_state.h"
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -16,35 +17,6 @@
 
 namespace
 {
-bool makeState(const wchar_t* path, const std::filesystem::path& output)
-{
-    juce::AudioPluginFormatManager formats;
-    formats.addFormat(new juce::VST3PluginFormat());
-    juce::OwnedArray<juce::PluginDescription> types;
-    formats.getFormat(0)->findAllTypesForFile(types, juce::String(path));
-    if (types.size() != 1) return false;
-    struct Creation
-    {
-        std::unique_ptr<juce::AudioPluginInstance> plugin;
-        std::atomic<bool> created{false};
-    };
-    const auto creation = std::make_shared<Creation>();
-    formats.createPluginInstanceAsync(*types[0], 48000, 512,
-        [creation](std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String&) {
-            creation->plugin = std::move(instance);
-            creation->created = true;
-        });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (!creation->created && std::chrono::steady_clock::now() < deadline)
-        juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
-    if (!creation->created || !creation->plugin) return false;
-    juce::MemoryBlock state;
-    creation->plugin->getStateInformation(state);
-    std::ofstream out(output, std::ios::binary);
-    out.write(static_cast<const char*>(state.getData()), static_cast<std::streamsize>(state.getSize()));
-    return state.getSize() > 0 && static_cast<bool>(out);
-}
-
 BOOL CALLBACK findWindow(HWND window, LPARAM data)
 {
     DWORD pid = 0;
@@ -171,7 +143,7 @@ int wmain(int argc, wchar_t** argv)
     std::filesystem::create_directories(profileDir);
     std::filesystem::copy_file(argv[2], profileDir / L"hummingbird.yaml");
     const auto state = cwd / L"hummingbird_state.bin";
-    if (!makeState(argv[3], state)) return 1;
+    if (!makeTestVstState(argv[3], state)) return 1;
     const bool headless = run(argv[1], cwd, false, false);
     const bool gui = run(argv[1], cwd, true, false);
     std::ifstream originalFile(state, std::ios::binary);

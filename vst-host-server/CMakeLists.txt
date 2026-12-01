@@ -202,8 +202,9 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:humming_vst_test_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
   add_executable(humming_vst_pcm_save_test tests/vst_pcm_save.cpp)
-  target_link_libraries(humming_vst_pcm_save_test PRIVATE humming_score_commands)
+  target_link_libraries(humming_vst_pcm_save_test PRIVATE humming_score_commands humming_plugin_render)
   target_compile_definitions(humming_vst_pcm_save_test PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_dependencies(humming_vst_pcm_save_test humming_vst_test_host humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_pcm_save COMMAND humming_vst_pcm_save_test
