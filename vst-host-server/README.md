@@ -207,6 +207,9 @@ directory. Without `--gui`, startup is headless and restores that file if
 present, after the recovery check. No audio or MIDI device is opened.
 The host processes 48 kHz / 512-sample blocks on a separate thread and
 discards the output. State capture suspends processing at a block boundary.
+Before loading an existing state the host rejects malformed JUCE VST3 state
+envelopes without overwriting them. This is not proof that the plugin accepted
+the contained state: JUCE's restoration API does not report that result.
 
 For example, after building (do not run until the operator is ready to load
 the real plugin):

@@ -156,6 +156,13 @@ public:
             fail("PluginStateRecoveryRequired: " + humming::pluginStateRecoveryMessage(stateFile_, recoveryError));
             return;
         }
+        try
+        {
+            if (!humming::validVst3HostStateFile(stateFile_))
+            { fail("PluginStateError: invalid or unreadable VST3 host state; existing file preserved"); return; }
+        }
+        catch (const std::exception&)
+        { fail("PluginStateError: cannot validate VST3 host state; existing file preserved"); return; }
         formats_.addFormat(new juce::VST3PluginFormat());
         juce::OwnedArray<juce::PluginDescription> types;
         formats_.getFormat(0)->findAllTypesForFile(types, path);

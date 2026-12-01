@@ -101,7 +101,7 @@ bool run(const std::wstring& host, const std::filesystem::path& cwd, bool gui, b
     bool ok = true;
     if (recovery)
     {
-        ok = WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0;
+        ok = WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0;
         DWORD code = 0;
         ok &= GetExitCodeProcess(process.hProcess, &code) && code != 0;
         ok &= WaitForSingleObject(restored, 0) == WAIT_TIMEOUT;
@@ -186,9 +186,43 @@ int wmain(int argc, wchar_t** argv)
     savedFile.close();
     std::string intent;
     { std::ifstream in(recovery / L"intent"); in >> intent; }
-    const bool ok = headless && gui && blocked && saved == original && intent == "unresolved";
     std::filesystem::remove(recovery / L"intent");
     std::filesystem::remove(recovery);
+    auto truncated = original;
+    if (!truncated.empty()) truncated.pop_back();
+    { std::ofstream out(state, std::ios::binary | std::ios::trunc);
+      out.write(truncated.data(), static_cast<std::streamsize>(truncated.size())); }
+    const bool truncatedBlocked = run(argv[1], cwd, false, true);
+    std::ifstream truncatedFile(state, std::ios::binary);
+    const std::vector<char> truncatedAfter{std::istreambuf_iterator<char>(truncatedFile), std::istreambuf_iterator<char>()};
+    truncatedFile.close();
+    { std::ofstream out(state, std::ios::binary | std::ios::trunc); out << "invalid-vst3-state"; }
+    const bool invalidBlocked = run(argv[1], cwd, false, true);
+    std::ifstream invalidFile(state, std::ios::binary);
+    const std::string invalid{std::istreambuf_iterator<char>(invalidFile), std::istreambuf_iterator<char>()};
+    invalidFile.close();
+    const auto xml = juce::AudioProcessor::getXmlFromBinary(original.data(), static_cast<int>(original.size()));
+    auto* component = xml ? xml->getChildByName("IComponent") : nullptr;
+    juce::MemoryBlock malformedEncoding;
+    if (component)
+    {
+        component->deleteAllChildElements();
+        component->addTextElement("2.?");
+        juce::AudioProcessor::copyXmlToBinary(*xml, malformedEncoding);
+    }
+    { std::ofstream out(state, std::ios::binary | std::ios::trunc);
+      out.write(static_cast<const char*>(malformedEncoding.getData()),
+                static_cast<std::streamsize>(malformedEncoding.getSize())); }
+    const bool encodingBlocked = component && run(argv[1], cwd, false, true);
+    std::ifstream encodingFile(state, std::ios::binary);
+    const std::vector<char> encodingAfter{std::istreambuf_iterator<char>(encodingFile), std::istreambuf_iterator<char>()};
+    encodingFile.close();
+    const auto* encodingBytes = static_cast<const char*>(malformedEncoding.getData());
+    const bool encodingPreserved = encodingBytes && encodingAfter ==
+        std::vector<char>(encodingBytes, encodingBytes + malformedEncoding.getSize());
+    const bool ok = headless && gui && blocked && saved == original && intent == "unresolved" &&
+                    truncatedBlocked && truncatedAfter == truncated &&
+                    invalidBlocked && invalid == "invalid-vst3-state" && encodingBlocked && encodingPreserved;
     std::filesystem::remove(state);
     std::filesystem::remove(cwd / L"hummingbird_state.bin.humming-stream.lock");
     std::filesystem::remove(cwd / L"score_stream.db");
@@ -199,6 +233,10 @@ int wmain(int argc, wchar_t** argv)
     std::filesystem::remove(cwd / L"vst-host-server");
     std::filesystem::remove(cwd);
     if (!ok) std::cerr << "default startup: headless=" << headless << " gui=" << gui
-                       << " recovery=" << blocked << " state-preserved=" << (saved == original) << '\n';
+                       << " recovery=" << blocked << " state-preserved=" << (saved == original)
+                       << " truncated-rejected=" << truncatedBlocked << " truncated-preserved="
+                       << (truncatedAfter == truncated) << " invalid-rejected=" << invalidBlocked << " invalid-preserved="
+                       << (invalid == "invalid-vst3-state") << " encoding-rejected=" << encodingBlocked
+                       << " encoding-preserved=" << encodingPreserved << '\n';
     return ok ? 0 : 1;
 }
