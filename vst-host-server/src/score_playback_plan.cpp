@@ -47,8 +47,9 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                                    std::int64_t sampleRate, std::int64_t preRollSamples,
                                    std::size_t maxEvents, PlanMode mode)
 {
-    if (preRollSamples < 0 || (mode != PlanMode::startOrSeek && preRollSamples != 0) ||
-        !maxEvents || (mode != PlanMode::startOrSeek &&
+    const bool starting = mode == PlanMode::startOrSeek || mode == PlanMode::initialAppend;
+    if (preRollSamples < 0 || (!starting && preRollSamples != 0) ||
+        !maxEvents || (!starting &&
         mode != PlanMode::continuation && mode != PlanMode::tempoChange &&
         mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
@@ -65,7 +66,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
         std::vector<TimedScoreNote> notes;
         std::vector<VoiceRetime> retimes;
 
-        if (mode != PlanMode::continuation && mode != PlanMode::tempoChangeFromLedger)
+        if (mode == PlanMode::startOrSeek || mode == PlanMode::tempoChange)
         {
             const auto held = findHeldNotes(stream, position, maxEvents);
             if (held.revision != snapshot->revision)

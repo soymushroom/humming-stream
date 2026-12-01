@@ -21,7 +21,7 @@ struct PlaybackLease
 
 // Implementations hold the playback owner's lock for the lifetime of a lease.
 // Other methods except requestStop are called while that lease is held. beforeScoreChange runs
-// before a write; scoreChanged only signals work after a committed write.
+// before a write; scoreChanged and scoreAppended only signal work after a committed write.
 class PlaybackBoundary
 {
 public:
@@ -48,6 +48,7 @@ public:
     virtual ScorePosition nextUnrenderedPosition() = 0;
     virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;
+    virtual void scoreAppended(ScorePosition) noexcept {}
 };
 
 class ScoreCommands

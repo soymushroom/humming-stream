@@ -356,6 +356,7 @@ bool PlaybackRuntime::service()
     auto state = boundary_.control_.state();
     if (state == PlaybackState::Stopped)
     {
+        boundary_.initialAppend_.reset();
         std::size_t written = 0;
         if (!renderer_.render(PlaybackState::Stopped, 1, cleanup_, written))
             throw ScoreError("PlaybackLimitReached", "cannot release active MIDI keys");
@@ -372,6 +373,13 @@ bool PlaybackRuntime::service()
         }
         stopBarrier_.store(confirmedStop_.load(std::memory_order_acquire) == generation ? 0 : generation,
                            std::memory_order_release);
+        serviced_ = boundary_.generation_.load(std::memory_order_acquire);
+        return true;
+    }
+    const bool initialWaiting = !boundary_.control_.position() &&
+        (state == PlaybackState::WaitingForData || state == PlaybackState::Paused);
+    if (initialWaiting && !boundary_.initialAppend_)
+    {
         serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         return true;
     }
@@ -464,7 +472,7 @@ bool PlaybackRuntime::service()
     }
     else if (!boundary_.waitingTail_ && (!boundary_.clock_ || changed))
     {
-        if (state == PlaybackState::Paused && !boundary_.clock_)
+        if (state == PlaybackState::Paused && !boundary_.clock_ && !initialWaiting)
         {
             std::size_t written = 0;
             if (!renderer_.render(PlaybackState::Stopped, 1, cleanup_, written))
@@ -474,9 +482,10 @@ bool PlaybackRuntime::service()
         }
         else
         {
-            const auto position = boundary_.nextUnrenderedPosition();
+            const auto position = initialWaiting ? *boundary_.initialAppend_ : boundary_.nextUnrenderedPosition();
             const bool restart = !boundary_.clock_;
-            const auto mode = restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
+            const auto mode = initialWaiting ? PlanMode::initialAppend :
+                              restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
             const auto preRoll = restart ? options_.preRollSamples : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
@@ -514,6 +523,12 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.configureClockLocked(*snapshot, position, options_.sampleRate, preRoll);
+            if (initialWaiting)
+            {
+                boundary_.control_.appended(position);
+                boundary_.initialAppend_.reset();
+                boundary_.publish({});
+            }
             captured_ = false;
         }
     }
