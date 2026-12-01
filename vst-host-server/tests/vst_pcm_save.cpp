@@ -1,9 +1,10 @@
+#define NOMINMAX
 #include "pcm_stream.h"
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXWebSocket.h>
 #include <juce_core/juce_core.h>
-#define NOMINMAX
 #include <windows.h>
+#include "vst_test_state.h"
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -181,13 +182,7 @@ void run(const wchar_t* host, const wchar_t* plugin, bool writeFailure)
     const auto suffix = std::to_wstring(GetCurrentProcessId()) + (writeFailure ? L"-failure" : L"-success");
     Directory directory(L"pcm-save-" + suffix);
     const auto stateFile = directory.path / L"hummingbird_state.bin";
-    {
-        std::ofstream output(stateFile, std::ios::binary);
-        const int seed = 17;
-        output.write(reinterpret_cast<const char*>(&seed), sizeof(seed));
-        output.close();
-        require(!output.fail(), "cannot seed old state");
-    }
+    require(makeTestVstState(plugin, stateFile), "cannot seed old VST3 state");
     const auto original = readFile(stateFile);
     const auto prefix = L"Local\\humming-pcm-save-" + suffix;
     const auto capturePrefix = prefix + L"-capture", writerPrefix = prefix + L"-writer";
@@ -299,6 +294,7 @@ void run(const wchar_t* host, const wchar_t* plugin, bool writeFailure)
 int wmain(int argc, wchar_t** argv)
 {
     if (argc != 3 || !ix::initNetSystem()) return 1;
+    juce::ScopedJuceInitialiser_GUI juce;
     int result = 0;
     try
     {

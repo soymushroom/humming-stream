@@ -1147,14 +1147,7 @@ int wmain(int argc, wchar_t** argv)
     };
     if (responseFailuresOnly)
     {
-        bool initialized = false;
-        {
-            const int initialState = 17;
-            std::ofstream out(state, std::ios::binary);
-            out.write(reinterpret_cast<const char*>(&initialState), sizeof(initialState));
-            out.close();
-            initialized = static_cast<bool>(out);
-        }
+        const bool initialized = guiRun(argv[1], argv[2], cwd.wstring());
         if (!initialized) std::cerr << "response failure fixture initialization failed\n";
         const bool ok = initialized && runResponseFailures();
         std::filesystem::remove_all(cwd);

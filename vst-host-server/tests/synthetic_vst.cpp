@@ -131,7 +131,15 @@ public:
     }
     void setStateInformation(const void* data, int bytes) override
     {
-        if (bytes == sizeof(value)) { std::memcpy(&value, data, sizeof(value)); ++value; }
+        if (bytes == sizeof(value))
+        {
+            std::memcpy(&value, data, sizeof(value));
+            ++value;
+            wchar_t name[256]{};
+            if (GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_RESTORED_EVENT", name, 256))
+                if (const auto event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name))
+                { SetEvent(event); CloseHandle(event); }
+        }
     }
 private:
     int value = 17;
