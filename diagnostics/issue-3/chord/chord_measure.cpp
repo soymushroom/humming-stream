@@ -43,11 +43,13 @@ int main(int argc, char** argv)
 {
     if (argc != 4 && !(argc == 5 && (juce::String(argv[4]) == "--pitch96" ||
                                      juce::String(argv[4]) == "--user-chord" ||
-                                     juce::String(argv[4]) == "--user-chord2"))) {
-        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--user-chord|--user-chord2]\n";
+                                     juce::String(argv[4]) == "--user-chord2" ||
+                                     juce::String(argv[4]) == "--pitch-low"))) {
+        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2]\n";
         return 2;
     }
-    const bool pitch96 = argc == 5 && juce::String(argv[4]) == "--pitch96";
+    const bool lowPitch = argc == 5 && juce::String(argv[4]) == "--pitch-low";
+    const bool pitchProbe = lowPitch || (argc == 5 && juce::String(argv[4]) == "--pitch96");
     const bool userChord = argc == 5 && (juce::String(argv[4]) == "--user-chord" ||
                                          juce::String(argv[4]) == "--user-chord2");
     const bool userChord2 = argc == 5 && juce::String(argv[4]) == "--user-chord2";
@@ -130,12 +132,14 @@ int main(int argc, char** argv)
             {at(80.0), juce::MidiMessage::noteOff(1, 48)},
             {at(83.0), juce::MidiMessage::controllerEvent(1, 120, 0)}
     };
-    if (pitch96) {
+    if (pitchProbe) {
         events = {
             {at(60.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
             {at(60.0), juce::MidiMessage::controllerEvent(1, 24, 0)}
         };
-        const int notes[]{96, 95, 96, 97, 96};
+        const int highNotes[]{96, 95, 96, 97, 96};
+        const int lowNotes[]{64, 67, 64, 67, 64};
+        const auto* notes = lowPitch ? lowNotes : highNotes;
         for (int i = 0; i < 5; ++i) {
             const double onset = 61.0 + i * 5.0;
             events.push_back({at(onset - 0.6), juce::MidiMessage::controllerEvent(1, 120, 0)});
