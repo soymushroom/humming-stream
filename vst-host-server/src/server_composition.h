@@ -12,7 +12,9 @@ class ServerComposition
 public:
     explicit ServerComposition(const std::string& databasePath,
                                std::optional<PlaybackRuntimeOptions> playback = std::nullopt,
-                               StorageOptions storage = {});
+                               StorageOptions storage = {},
+                               PluginStateService* pluginState = nullptr,
+                               CaptureGate* captureGate = nullptr);
     ScoreCommands& commands() noexcept;
     PlaybackRuntime* playback() noexcept { return runtime_.get(); }
 

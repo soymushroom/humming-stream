@@ -189,14 +189,136 @@ through this same composition, exercises MCP commands and mock render output,
 conflicting writes, failure, read-ahead, stop and shutdown.
 
 These are not yet a complete playback engine: arbitrary-block replanning
-(including MIDI pre-roll and sample-rounding collisions), non-silent behavior
-during fences, and actual server/VST render-thread connection remain incomplete.
-Most tests use synthetic profiles. One also loads the partial target YAML and
-checks single-note MIDI ordering and duration through the playback runtime,
-without loading a plugin. #6 remains incomplete, and issues #3, #4 and
-integrated hardware validation remain outstanding. Building the VST host is
-issue #8.
+(including MIDI pre-roll and sample-rounding collisions) and non-silent behavior
+during fences remain incomplete. Most tests use synthetic profiles. One also
+loads the partial target YAML and checks single-note MIDI ordering and duration
+through the playback runtime without loading a plugin. #6 remains incomplete,
+and issues #3, #4 and integrated hardware validation remain outstanding.
 
+## Experimental VST3 host
+
+`humming_vst_host` is an experimental host. It requires an explicit `--plugin`
+VST3 path; it does not scan plugin
+directories. Run it from a project-owned working directory. `--gui` opens the
+plugin editor for manual patch selection; closing that window saves
+`hummingbird_state.bin` in the working directory. Without `--gui`, startup is
+headless and restores that file if present. No audio or MIDI device is opened.
+The host processes 48 kHz / 512-sample blocks on a separate thread and
+discards the output. State capture suspends processing at a block boundary.
+
+For example, after building, explicitly supply the target path (do not run this
+until the operator is ready to load the real plugin):
+
+```powershell
+Set-Location vst-host-server
+& ..\build\Debug\humming_vst_host.exe --plugin 'C:\Program Files\Common Files\VST3\Kontakt 8.vst3' --gui
+# Close the editor to save; later, omit --gui for headless restoration.
+```
+
+Add `--serve` to start the local score WebSocket API, or `--mcp` for that API
+plus newline-delimited MCP on stdin/stdout. `--port N` optionally changes the
+loopback port (default 8765). The WebSocket `{"type":"saveState"}` and MCP
+`savePluginState` commands use the same host state service. An ordinary
+`humming_stream_server` without a host returns `PluginStateUnavailable`.
+The host serializes state capture on the JUCE message thread after the render
+thread acknowledges suspension; concurrent requests return `PluginStateBusy`.
+The adapter waits at most 15 seconds. `PluginStateTimeout` has an indeterminate
+outcome: a plugin may still complete an in-flight save, so inspect state before
+retrying. GUI-close saves use the same coordinator.
+
+`PluginRender` accepts the composition's optional injected `PlaybackRuntime`:
+it sends profile initialization and sample-offset MIDI to the plugin. A refused or
+partially consumed block still processes 512 plugin samples, while the
+unconsumed score does not advance. This can cause an audible gap or timing
+discontinuity; gap-free playback is not yet implemented. PCM is discarded,
+not streamed (#9). The executable supplies no profile, so both it and the
+regular score-only server report playback unavailable; no unverified target
+settings are implied. The C++ injection boundary is exercised with a synthetic
+profile only.
+
+Synthetic tests cover MIDI offsets and generated audio through a project-built
+VST3, save failures/concurrency, WebSocket and MCP saves, state restore,
+headless startup, and shutdown. None is a Kontakt integration result. No Kontakt,
+Hummingbird patch, configured MIDI assignments, actual GUI loading, or audio
+quality has been verified. A plugin may itself block inside `processBlock` or
+state capture; this host cannot guarantee third-party internals are nonblocking.
+
+### State-save rendering and earlier interruption
+
+The render thread emits silent PCM while plugin processing is suspended, and
+state-file replacement runs on a separate thread after capture. The stopped
+and silence acceptance gate, command exclusion, and GUI retry are not yet
+implemented, so this experimental save path is not safe to release.
+
+The synthetic `AudioProcessor` diagnostic below checks for silent PCM during
+the render fence and a slow capture; it does not prove per-block deadlines:
+
+```powershell
+Set-Location build
+.\Debug\humming_plugin_host_test.exe --require-continuous
+```
+
+Before the silent-PCM change, in three Debug runs, a 160 ms delayed message loop produced **0** process calls;
+a separate 160 ms state capture also produced **0** calls, with no overlapping
+state/process calls. The same test measures a 160 ms no-save baseline and
+requires at least 15 calls in each interval; this count is necessary but is
+not sufficient to prove per-block deadlines. No real plugin is loaded.
+
+#### Isolated concurrent VST3 observation
+
+`humming_vst_concurrent_capture` intentionally bypasses the production save
+coordinator **only in the test**. It loads the project-built synthetic VST3,
+initializes it at 48 kHz / 512 samples, and runs the normal `PluginRender`
+thread through a timestamping proxy. A test-only MIDI event arms the synthetic
+plugin's atomic instrumentation. The message thread invokes the JUCE VST3
+instance's `getStateInformation`; the synthetic component holds its state call
+for at least 160 ms, counts overlapping process calls and marks their audio.
+No device, real plugin, state file, or user configuration is used.
+
+From the repository root, after building the target in both configurations:
+
+```powershell
+cmake --build build --config Debug --target humming_vst_concurrent_capture_test
+cmake --build build --config Release --target humming_vst_concurrent_capture_test
+ctest --test-dir build -C Debug -V -R '^humming_vst_concurrent_capture$'
+ctest --test-dir build -C Release -V -R '^humming_vst_concurrent_capture$'
+```
+
+The trace gives wrapper and component state start/end, every wrapper process
+call's start/end and start-to-start interval, the synthetic capture marker,
+and interval/duration maxima. Times are relative to the wrapper state-call
+start. The interval statistics include callbacks crossing capture boundaries;
+the reported interval excess is the largest start-to-start interval minus
+512/48000 seconds, clamped to zero, not an absolute deadline analysis.
+
+In three consecutive runs per configuration on this machine, all six recorded
+15 starts and 15 synthetic overlap/audio markers during the component's
+160 ms-plus capture. The component confirmed its call was on the message
+thread. Debug maximum start intervals were 11.040, 10.951 and 11.120 ms;
+Release maxima were 11.219, 11.347 and 12.207 ms. The nominal period is
+10.667 ms. The respective largest interval excesses were 0.373, 0.284, 0.453,
+0.552, 0.680 and 1.541 ms, and the maximum measured process-call durations
+were 0.209, 0.219, 0.224, 0.043, 0.049 and 0.064 ms. These are observations,
+not real-time guarantees: the test only requires observable overlap, not every
+deadline. Synthetic state and audio share only atomics for this experiment;
+it does not test contention or mutable state inside Kontakt. The production
+fence remains in place. During that fence the host now emits silent PCM rather
+than calling the plugin.
+
+[JUCE's pinned VST3 wrapper](https://github.com/juce-framework/JUCE/blob/3af3ce009f6a02f6fa651008fffb5b41743a9fab/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp#L3290)
+requires state calls on the message thread and does not take its process mutex
+in `getStateInformation`. The [VST3 threading model](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/API%2BDocumentation/Index.html#vst-3-threading-model)
+places state calls on the UI thread and processing on the audio thread; Steinberg
+also [describes state changes while processing continues](https://forums.steinberg.net/t/clarification-about-icomponent-setstate-and-icomponent-getstate/201878).
+Thus concurrent calls are not categorically prohibited by VST3, but JUCE does
+not provide a generic lock-free state snapshot or a deadline guarantee for
+arbitrary plugins. Removing the host fence would rely on plugin-specific
+thread safety and could block inside the plugin; Kontakt has not been tested.
+`suspendProcessing` or a callback mutex would instead produce silence or
+block, not satisfy continuous processing.
+
+The host cannot bound a slow `getStateInformation`. It does not assume that
+Kontakt permits concurrent state capture and processing.
 ## MIDI conversion boundary
 
 `HummingbirdMidi` is a standalone conversion library, not connected to the score

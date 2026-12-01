@@ -21,8 +21,8 @@ jobs:
       - name: Build Debug
         run: cmake --build "$env:RUNNER_TEMP\hs-build" --config Debug --parallel 2
       - name: Test Debug
-        run: ctest --test-dir "$env:RUNNER_TEMP\hs-build" -C Debug --output-on-failure --no-tests=error
+        run: ctest --test-dir "$env:RUNNER_TEMP\hs-build" -C Debug --output-on-failure --no-tests=error --timeout 180
       - name: Build Release
         run: cmake --build "$env:RUNNER_TEMP\hs-build" --config Release --parallel 2
       - name: Test Release
-        run: ctest --test-dir "$env:RUNNER_TEMP\hs-build" -C Release --output-on-failure --no-tests=error
+        run: ctest --test-dir "$env:RUNNER_TEMP\hs-build" -C Release --output-on-failure --no-tests=error --timeout 180

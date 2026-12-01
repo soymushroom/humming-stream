@@ -1,6 +1,7 @@
 #pragma once
 
 #include "score_stream.h"
+#include "plugin_state_service.h"
 #include <juce_core/juce_core.h>
 
 namespace humming
@@ -19,7 +20,7 @@ struct PlaybackLease
 };
 
 // Implementations hold the playback owner's lock for the lifetime of a lease.
-// All other methods are called while that lease is held. beforeScoreChange runs
+// Other methods except requestStop are called while that lease is held. beforeScoreChange runs
 // before a write; scoreChanged only signals work after a committed write.
 class PlaybackBoundary
 {
@@ -34,6 +35,12 @@ public:
     virtual void pause() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
     virtual void resume() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
     virtual void stop() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }
+    virtual void requestStop()
+    {
+        auto lease = acquireStopLease();
+        if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+        stop();
+    }
     virtual void skip(SkipDirection, std::size_t)
     {
         throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
@@ -46,12 +53,16 @@ public:
 class ScoreCommands
 {
 public:
-    ScoreCommands(ScoreStream& stream, NotationCapabilities capabilities, PlaybackBoundary& playback);
+    ScoreCommands(ScoreStream& stream, NotationCapabilities capabilities, PlaybackBoundary& playback,
+                  PluginStateService* pluginState = nullptr);
     juce::var execute(const juce::var& command);
     juce::var executeJson(const std::string& json);
+    // Install before publishing this dispatcher to any adapter threads.
+    void setPluginStateService(PluginStateService* service) noexcept { pluginState = service; }
 private:
     ScoreStream& stream;
     NotationCapabilities capabilities;
     PlaybackBoundary& playback;
+    PluginStateService* pluginState;
 };
 }

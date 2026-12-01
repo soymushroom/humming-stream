@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <new>
 #include <set>
 
 namespace humming
@@ -143,16 +144,24 @@ std::vector<ScoreOperation> operations(const V& v)
 }
 }
 
-ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p)
-    : stream(s), capabilities(std::move(c)), playback(p) {}
+ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p, PluginStateService* state)
+    : stream(s), capabilities(std::move(c)), playback(p), pluginState(state) {}
 
 juce::var ScoreCommands::execute(const juce::var& command)
 {
+    bool saveStarted = false;
     try
     {
         const auto type = string(property(command, "type"));
         auto result = object();
-        if (type == "getMeasure")
+        if (type == "saveState" || type == "savePluginState")
+        {
+            fields(command, {"type"});
+            if (!pluginState) throw ScoreError("PluginStateUnavailable", "plugin host is not available");
+            saveStarted = true;
+            pluginState->save();
+        }
+        else if (type == "getMeasure")
         {
             fields(command, {"type", "measureId"});
             put(result, "measure", measureJson(stream.getMeasure(string(property(command, "measureId")))));
@@ -288,11 +297,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
         else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
         {
             fields(command, {"type"});
-            auto lease = type == "stopPlayback" ? playback.acquireStopLease() : playback.acquireEditLease();
-            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
-            if (type == "pausePlayback") playback.pause();
-            else if (type == "resumePlayback") playback.resume();
-            else playback.stop();
+            if (type == "stopPlayback") playback.requestStop();
+            else
+            {
+                auto lease = playback.acquireEditLease();
+                if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+                if (type == "pausePlayback") playback.pause();
+                else playback.resume();
+            }
         }
         else if (type == "skipPlayback")
         {
@@ -355,6 +367,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
         return result;
     }
     catch (const ScoreError& e) { return errorJson(e); }
+    catch (const std::bad_alloc&)
+    {
+        if (saveStarted) throw;
+        return errorJson(ScoreError("InternalError", "command failed"));
+    }
     catch (const std::exception&) { return errorJson(ScoreError("InternalError", "command failed")); }
 }
 
