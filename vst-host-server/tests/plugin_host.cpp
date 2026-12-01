@@ -5,8 +5,10 @@
 #include "close_warning.h"
 #include "plugin_state_lock.h"
 #include "score_types.h"
+#include "pcm_stream.h"
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <new>
@@ -643,6 +645,133 @@ bool testSafeCaptureGate()
     state.shutdown();
     render.stop();
     plugin.releaseResources();
+    return ok;
+}
+
+bool testPcmSaveContinuity(bool writeFailure)
+{
+    using namespace humming;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    CaptureGate gate;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16}, nullptr, &gate);
+    FakePlugin plugin;
+    plugin.silentOutput = true;
+    plugin.prepareToPlay(48000, 512);
+    PcmQueue pcm;
+    PluginRender render(plugin, &runtime, &pcm);
+    const auto file = juce::File::createTempFile(".state");
+    if (!file.replaceWithText("old")) return false;
+    std::atomic<bool> writerEntered{false}, releaseWriter{false}, saved{false};
+    PluginStateCoordinator state(plugin, render, file,
+        [&](const juce::MemoryBlock& block, const juce::File& destination) {
+            writerEntered = true;
+            while (!releaseWriter) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return writeFailure ? PluginStateWriteResult(false) : writePluginState(block, destination);
+        }, &runtime, &gate);
+    render.start();
+    bool ok = runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid() &&
+              waitFor([&] { return runtime.shutdownReady() && render.observedSilent(); }, 6000);
+    if (!ok)
+    {
+        state.shutdown();
+        render.stop();
+        plugin.releaseResources();
+        file.deleteFile();
+        return false;
+    }
+    pcm.subscribe(1);
+    const auto droppedBefore = pcm.dropped();
+    std::atomic<bool> normalReady{false}, observed{false}, controllerDone{false};
+    std::thread controller([&] {
+        std::uint64_t received = 0, last = 0;
+        bool seen = false, checks = true;
+        auto consume = [&] {
+            PcmQueue::Block block;
+            if (!pcm.pop(block)) return false;
+            checks &= block.generation == 1 && block.position % PcmQueue::frames == 0 &&
+                      (!seen || block.position == last + PcmQueue::frames);
+            for (const auto sample : block.samples)
+                checks &= std::isfinite(sample) && sample == 0.0f;
+            seen = true;
+            last = block.position;
+            ++received;
+            return true;
+        };
+        auto until = [&](const auto& condition) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+            while (!condition() && std::chrono::steady_clock::now() < deadline)
+                if (!consume()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return condition();
+        };
+        auto frames = [&](std::uint64_t count) {
+            const auto target = received + count;
+            return until([&] { return received >= target; });
+        };
+        checks &= frames(4);
+        normalReady = true;
+        const bool entered = until([&] { return plugin.stateEntered.load(); });
+        checks &= entered;
+        if (entered)
+        {
+            while (consume()) {}
+            const auto beforeCapture = render.blocks();
+            checks &= frames(8);
+            checks &= plugin.stateRunning && render.suspended() && !writerEntered &&
+                      render.blocks() == beforeCapture && !plugin.stateOverlap &&
+                      runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped";
+        }
+        plugin.holdState = false;
+        const bool writing = until([&] { return writerEntered.load(); });
+        checks &= writing;
+        if (writing)
+        {
+            const auto beforeWrite = render.blocks();
+            const auto messageDelivered = std::make_shared<std::atomic<bool>>(false);
+            checks &= juce::MessageManager::callAsync([messageDelivered] { *messageDelivered = true; });
+            checks &= frames(8);
+            checks &= until([&] { return render.blocks() >= beforeWrite + 3; });
+            checks &= until([&] { return messageDelivered->load(); });
+            checks &= !render.suspended() && state.busy() && !saved &&
+                      file.loadFileAsString() == "old" &&
+                      runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped";
+        }
+        releaseWriter = true;
+        checks &= until([&] { return saved.load(); });
+        checks &= frames(4);
+        observed = checks && pcm.dropped() == droppedBefore;
+        controllerDone = true;
+    });
+    ok &= waitFor([&] { return normalReady.load(); }, 8000);
+    plugin.stateEntered = false;
+    plugin.holdState = true;
+    std::string error;
+    std::thread save([&] {
+        try { state.save(); }
+        catch (const ScoreError& e) { error = e.code; }
+        catch (...) { error = "unexpected exception"; }
+        saved = true;
+    });
+    ok &= waitFor([&] { return saved.load() && controllerDone.load(); }, 30000);
+    plugin.holdState = false;
+    releaseWriter = true;
+    controller.join();
+    ok &= waitFor([&] { return saved.load(); }, 16000);
+    save.join();
+    juce::MemoryBlock result;
+    ok &= observed && !plugin.stateOverlap && error == (writeFailure ? "PluginStateError" : "");
+    if (writeFailure) ok &= file.loadFileAsString() == "old";
+    else ok &= file.loadFileAsData(result) && result.getSize() == sizeof(plugin.value) &&
+               std::memcmp(result.getData(), &plugin.value, sizeof(plugin.value)) == 0;
+    if (!ok)
+        std::cerr << "PCM save continuity failed; writeFailure=" << writeFailure
+                  << " observed=" << observed.load() << " error=" << error
+                  << " dropped=" << pcm.dropped() - droppedBefore << '\n';
+    state.shutdown();
+    render.stop();
+    plugin.releaseResources();
+    ok &= file.deleteFile();
     return ok;
 }
 
@@ -1334,6 +1463,8 @@ int main(int argc, char** argv)
         return testSilenceStartsAfterStopReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")
         return testSafeCaptureGate() && testCaptureShutdown() && testCaptureChangeNotification() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--pcm-save")
+        return testPcmSaveContinuity(false) && testPcmSaveContinuity(true) ? 0 : 1;
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
     CountingObserver observer;

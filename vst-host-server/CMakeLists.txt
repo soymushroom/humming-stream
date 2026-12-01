@@ -188,6 +188,15 @@ if(BUILD_TESTING)
   add_test(NAME humming_vst_safe_transport COMMAND humming_vst_safe_transport_test
     "$<TARGET_FILE:humming_vst_test_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_pcm_save_test tests/vst_pcm_save.cpp)
+  target_link_libraries(humming_vst_pcm_save_test PRIVATE humming_score_commands)
+  target_compile_definitions(humming_vst_pcm_save_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_dependencies(humming_vst_pcm_save_test humming_vst_test_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_pcm_save COMMAND humming_vst_pcm_save_test
+    "$<TARGET_FILE:humming_vst_test_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  set_tests_properties(humming_vst_pcm_save PROPERTIES TIMEOUT 90)
   add_test(NAME humming_vst_process COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
@@ -227,6 +236,8 @@ if(BUILD_TESTING)
   add_test(NAME humming_plugin_receipt COMMAND humming_plugin_host_test --receipt)
   add_test(NAME humming_plugin_stop_silence COMMAND humming_plugin_host_test --stop-silence)
   add_test(NAME humming_plugin_safe_capture COMMAND humming_plugin_host_test --safe-capture)
+  add_test(NAME humming_plugin_pcm_save COMMAND humming_plugin_host_test --pcm-save)
+  set_tests_properties(humming_plugin_pcm_save PROPERTIES TIMEOUT 90)
   add_test(NAME humming_plugin_close_receipt COMMAND humming_plugin_host_test --close-receipt)
   add_test(NAME humming_plugin_state_lock COMMAND humming_plugin_host_test --state-lock)
   add_test(NAME humming_plugin_capture_silent_pcm COMMAND humming_plugin_host_test --require-continuous)

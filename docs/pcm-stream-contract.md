@@ -12,8 +12,12 @@ Each binary WebSocket message is exactly one block: an unsigned 64-bit little-en
 index of the first stereo frame, followed by interleaved L,R IEEE 754 Float32
 little-endian samples. The index counts frames from zero at process render start,
 not score position; playback pause, stop, and skip do not rewind it. At 48 kHz,
-512 frames yield 4104 bytes. Render suspension produces no blocks and does not
-advance this index. The receiver should use gaps to insert silence.
+512 frames yield 4104 bytes. During safe stopped-state acquisition, only
+`processBlock` is suspended: the render thread continues to publish 512-frame
+silent blocks and the same queue advances the index normally. Score playback
+remains stopped. After acquisition, plugin rendering resumes at the next PCM
+position, before the state writer finishes. A failed write does not rewind PCM.
+The receiver should use gaps caused by dropped blocks to insert silence.
 
 The render-to-sender queue holds 16 blocks. When full, the oldest unsent block is
 discarded and counted; `{"type":"pcmStats"}` returns the process-lifetime
@@ -48,7 +52,21 @@ ctest --test-dir build -C Debug -R "^humming_pcm_backpressure$" --output-on-fail
 
 Use `-C Release` for the Release build. The test has a 90-second deadline.
 
-#7 and #8 are unmerged dependencies. Real Kontakt and real device validation
-remain outstanding. #8 state saving suspends `processBlock`; this interruption
-is unresolved and is not solved by the PCM queue. AudioWorklet and browser
-gap handling belong to #10.
+The host integration is based on the safe-capture layer of #26, including the
+mandatory profile, shared stop/capture gate, real-output silence observation and
+shutdown ownership. Artificial capture silence never counts toward the 94-block
+real-output save-readiness test. Queue lifetime covers both renderer and sender
+threads; rendering never waits for the state writer or WebSocket delivery.
+
+`humming_plugin_pcm_save` checks actual queue positions across normal rendering,
+held acquisition, held writing and completion, for successful and failed writes.
+`humming_vst_pcm_save` checks decoded binary frames through the actual test host
+and WebSocket while acquisition and writing are held with named events. Its PCM
+subscription begins during acquisition so previously buffered normal audio
+cannot satisfy the acquisition check. The receiver retains every frame in a FIFO.
+Both tests preserve the stopped score and old state while writing is pending.
+These tests supplement, rather than replace, the existing capture and fault tests.
+
+The queue, transport and save integration do not establish completion of all
+#7/#8 requirements. Real Kontakt PCM streaming remains to be validated.
+AudioWorklet and browser gap handling belong to #10.

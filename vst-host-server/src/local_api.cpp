@@ -153,51 +153,51 @@ LocalApi::LocalApi(ScoreCommands& c, int port, PcmQueue* pcm)
         if (message->type == ix::WebSocketMessageType::Message && !message->binary)
         {
             state->session.respond([&] {
-            // Larger control messages retain the existing bounded JSON parser.
-            const auto json = message->str.size() <= 128 ? juce::JSON::parse(message->str) : juce::var{};
-            const auto* object = json.getDynamicObject();
-            const auto type = object && object->getProperties().size() == 1 ?
-                              json.getProperty("type", {}).toString() : juce::String{};
-            if (type == "subscribePcm")
-            {
-                bool accepted = false;
+                // Larger control messages retain the existing bounded JSON parser.
+                const auto json = message->str.size() <= 128 ? juce::JSON::parse(message->str) : juce::var{};
+                const auto* object = json.getDynamicObject();
+                const auto type = object && object->getProperties().size() == 1 ?
+                                  json.getProperty("type", {}).toString() : juce::String{};
+                if (type == "subscribePcm")
                 {
-                    std::lock_guard lock(subscriberMutex_);
-                    if (pcm_ && subscriber_.expired())
+                    bool accepted = false;
                     {
-                        accepted = true;
-                        subscriber_ = client;
-                        ++generation_;
-                        if (!generation_) ++generation_;
+                        std::lock_guard lock(subscriberMutex_);
+                        if (pcm_ && subscriber_.expired())
+                        {
+                            accepted = true;
+                            subscriber_ = client;
+                            ++generation_;
+                            if (!generation_) ++generation_;
+                        }
                     }
+                    const auto sent = socket.sendText(accepted ?
+                        R"({"type":"pcmSubscription","ok":true})" :
+                        R"({"type":"pcmSubscription","ok":false})").success;
+                    if (accepted)
+                    {
+                        std::lock_guard lock(subscriberMutex_);
+                        if (subscriber_.lock() == client)
+                        {
+                            if (sent) pcm_->subscribe(generation_);
+                            else subscriber_.reset();
+                        }
+                    }
+                    return sent;
                 }
-                const auto sent = socket.sendText(accepted ?
-                    R"({"type":"pcmSubscription","ok":true})" :
-                    R"({"type":"pcmSubscription","ok":false})").success;
-                if (accepted)
+                if (type == "pcmStats")
                 {
-                    std::lock_guard lock(subscriberMutex_);
-                    if (subscriber_.lock() == client)
-                    {
-                        if (sent) pcm_->subscribe(generation_);
-                        else subscriber_.reset();
-                    }
+                    const auto stats = pcmTransportStats();
+                    return socket.sendText("{\"type\":\"pcmStats\",\"droppedBlocks\":" +
+                                    std::to_string(pcm_ ? pcm_->dropped() : 0) +
+                                    ",\"backpressureDisconnects\":" + std::to_string(stats.backpressureDisconnects) +
+                                    ",\"pendingHighWaterBytes\":" + std::to_string(stats.pendingHighWaterBytes) +
+                                    ",\"pendingAtLastDisconnectBytes\":" + std::to_string(stats.pendingAtLastDisconnectBytes) +
+                                    ",\"stalledSendTimeouts\":" + std::to_string(stats.stalledSendTimeouts) +
+                                    ",\"lastStalledSendMs\":" + std::to_string(stats.lastStalledSendMs) + "}").success;
                 }
-                return sent;
-            }
-            if (type == "pcmStats")
-            {
-                const auto stats = pcmTransportStats();
-                return socket.sendText("{\"type\":\"pcmStats\",\"droppedBlocks\":" +
-                                std::to_string(pcm_ ? pcm_->dropped() : 0) +
-                                ",\"backpressureDisconnects\":" + std::to_string(stats.backpressureDisconnects) +
-                                ",\"pendingHighWaterBytes\":" + std::to_string(stats.pendingHighWaterBytes) +
-                                ",\"pendingAtLastDisconnectBytes\":" + std::to_string(stats.pendingAtLastDisconnectBytes) +
-                                ",\"stalledSendTimeouts\":" + std::to_string(stats.stalledSendTimeouts) +
-                                ",\"lastStalledSendMs\":" + std::to_string(stats.lastStalledSendMs) + "}").success;
-            }
-            const auto response = commands.executeJson(message->str);
-            return socket.sendText(juce::JSON::toString(response, true).toStdString()).success;
+                const auto response = commands.executeJson(message->str);
+                return socket.sendText(juce::JSON::toString(response, true).toStdString()).success;
             }, [&] { socket.close(); });
         }
       });
