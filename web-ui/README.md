@@ -6,9 +6,10 @@ Run `npm install` once, then `npm run dev`. The default endpoint is
 before the app loads. The UI only reads measures and sends playback/tempo
 commands; it does not edit the score, send MIDI, or play PCM.
 
-The score-only server currently reports `PlaybackUnavailable` for playback
-status and control. In that case the UI shows that playback is unavailable and
-disables the transport rather than implying that hardware playback works.
+The VST host provides playback status and control when started with `--serve`.
+The separate score-only server reports `PlaybackUnavailable` instead. In that
+case the UI shows that playback is unavailable and disables the transport rather
+than implying that hardware playback works.
 
 The API has no response IDs, so requests are serialized on one WebSocket. A
 timeout discards that connection, fails unsent queued requests, and reports

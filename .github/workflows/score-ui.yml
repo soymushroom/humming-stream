@@ -1,0 +1,32 @@
+name: Score UI
+
+on:
+  push:
+    paths:
+      - "web-ui/**"
+      - ".github/workflows/score-ui.yml"
+  pull_request:
+    paths:
+      - "web-ui/**"
+      - ".github/workflows/score-ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  score-ui:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Type check
+        run: npm run check
+      - name: Test WebSocket and isolated browser
+        run: npm test
