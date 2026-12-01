@@ -8,6 +8,39 @@
 #define NOMINMAX
 #include <windows.h>
 
+class SyntheticEditor final : public juce::GenericAudioProcessorEditor, private juce::Timer
+{
+public:
+    explicit SyntheticEditor(juce::AudioProcessor& processor)
+        : GenericAudioProcessorEditor(processor)
+    {
+        wchar_t prefix[256]{};
+        if (GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_EDITOR_RESIZE", prefix, 256))
+        {
+            request_ = OpenEventW(SYNCHRONIZE, FALSE, (std::wstring(prefix) + L"-request").c_str());
+            resized_ = OpenEventW(EVENT_MODIFY_STATE, FALSE, (std::wstring(prefix) + L"-resized").c_str());
+            if (request_ && resized_) startTimer(10);
+        }
+    }
+    ~SyntheticEditor() override
+    {
+        stopTimer();
+        if (request_) CloseHandle(request_);
+        if (resized_) CloseHandle(resized_);
+    }
+private:
+    void timerCallback() override
+    {
+        if (WaitForSingleObject(request_, 0) != WAIT_OBJECT_0) return;
+        setSize(large_ ? 900 : 700, large_ ? 600 : 300);
+        large_ = !large_;
+        SetEvent(resized_);
+    }
+    HANDLE request_ = nullptr;
+    HANDLE resized_ = nullptr;
+    bool large_ = true;
+};
+
 class SyntheticVst final : public juce::AudioProcessor
 {
 public:
@@ -74,7 +107,7 @@ public:
         if (ready) SetEvent(ready);
     }
     bool hasEditor() const override { return true; }
-    juce::AudioProcessorEditor* createEditor() override { return new juce::GenericAudioProcessorEditor(*this); }
+    juce::AudioProcessorEditor* createEditor() override { return new SyntheticEditor(*this); }
     double getTailLengthSeconds() const override { return 0; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }

@@ -223,6 +223,10 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
     "$<TARGET_FILE:humming_vst_test_host>" --safe-gui)
+  add_test(NAME humming_vst_editor_resize COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --editor-resize)
   add_test(NAME humming_vst_reentrant_close COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"

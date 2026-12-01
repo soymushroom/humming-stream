@@ -51,6 +51,11 @@ public:
         instructions_.setBounds(bounds.removeFromTop(24).reduced(4, 0));
         editor_->setTopLeftPosition(bounds.getPosition());
     }
+    void childBoundsChanged(juce::Component* child) override
+    {
+        if (child == editor_.get())
+            setSize((std::max)(640, editor_->getWidth()), editor_->getHeight() + 64);
+    }
     void setStatus(const juce::String& text) { status_.setText(text, juce::dontSendNotification); }
 private:
     std::unique_ptr<juce::AudioProcessorEditor> editor_;
