@@ -38,6 +38,8 @@ public:
     bool render(std::uint32_t frames, std::span<RenderMidiEvent> output,
                 std::size_t& written, std::uint32_t& consumed, std::uint64_t& receipt) noexcept;
     void acknowledgeProcessed(std::uint64_t receipt) noexcept;
+    // A failed plugin block cannot be acknowledged or retried safely.
+    void notifyHostFailure() noexcept;
     // Control thread: after stop, keep invoking render until this is true.
     bool shutdownReady();
     std::string lastError() const;
@@ -76,6 +78,8 @@ private:
     std::atomic<std::uint64_t> progressSequence_{0}, progressEpoch_{0},
         progressGeneration_{0}, progressSamples_{0};
     std::atomic<bool> wake_{false}, closing_{false};
+    std::atomic<bool> hostFailed_{false};
+    bool hostFailurePublished_ = false;
     std::thread worker_;
 };
 }

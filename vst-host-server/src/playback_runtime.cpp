@@ -55,7 +55,8 @@ std::string PlaybackRuntime::lastError() const
 bool PlaybackRuntime::shutdownReady()
 {
     auto lease = boundary_.acquireWorkerLease();
-    return boundary_.control_.state() == PlaybackState::Stopped &&
+    return !hostFailed_.load(std::memory_order_acquire) &&
+           boundary_.control_.state() == PlaybackState::Stopped &&
            !boundary_.lastError_ &&
            boundary_.stopSettled_.load(std::memory_order_acquire) && cleanupCount_ == 0 &&
            inFlight_.load(std::memory_order_acquire) == 0;
@@ -93,7 +94,8 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
     written = 0;
     consumed = 0;
     receipt = 0;
-    if (!frames || nextReceipt_ == std::numeric_limits<std::uint64_t>::max() ||
+    if (!frames || hostFailed_.load(std::memory_order_acquire) ||
+        nextReceipt_ == std::numeric_limits<std::uint64_t>::max() ||
         inFlight_.load(std::memory_order_acquire) != 0 || !fence_.tryBeginMaintenance()) return false;
     if (inFlight_.load(std::memory_order_acquire) != 0) { fence_.finishMaintenance(); return false; }
     pendingStop_ = 0;
@@ -158,7 +160,8 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
 
 void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
 {
-    if (receipt && inFlight_.load(std::memory_order_acquire) == receipt)
+    if (receipt && !hostFailed_.load(std::memory_order_acquire) &&
+        inFlight_.load(std::memory_order_acquire) == receipt)
     {
         const bool wake = wakeAfterAck_.exchange(false, std::memory_order_relaxed) || pendingStop_ != 0;
         if (pendingStop_) confirmedStop_.store(pendingStop_, std::memory_order_release);
@@ -176,6 +179,12 @@ void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
         inFlight_.store(0, std::memory_order_release);
         if (wake) wake_.store(true, std::memory_order_release);
     }
+}
+
+void PlaybackRuntime::notifyHostFailure() noexcept
+{
+    hostFailed_.store(true, std::memory_order_release);
+    wake_.store(true, std::memory_order_release);
 }
 
 void PlaybackRuntime::updateConfirmedPosition()
@@ -229,6 +238,18 @@ void PlaybackRuntime::run() noexcept
 {
     while (!closing_.load(std::memory_order_acquire))
     {
+        if (hostFailed_.load(std::memory_order_acquire) && !hostFailurePublished_)
+        {
+            try
+            {
+                auto lease = boundary_.acquireWorkerLease();
+                if (clockDirty_.exchange(false, std::memory_order_acq_rel)) updateConfirmedPositionLocked();
+                boundary_.failLocked(ScoreError("InternalError", "plugin processing failed; restart required"));
+                boundary_.terminalHostFailure_ = true;
+                hostFailurePublished_ = true;
+            }
+            catch (...) { std::cerr << "cannot publish plugin processing failure\n"; }
+        }
         const bool majorWork = wake_.exchange(false, std::memory_order_acq_rel) ||
                                boundary_.generation_.load(std::memory_order_acquire) != serviced_;
         const bool clockWork = clockDirty_.exchange(false, std::memory_order_acq_rel);
@@ -238,7 +259,7 @@ void PlaybackRuntime::run() noexcept
             try
             {
                 if (clockWork) updateConfirmedPosition();
-                if (majorWork) service();
+                if (majorWork && !hostFailed_.load(std::memory_order_acquire)) service();
             }
             catch (const ScoreError& e)
             {

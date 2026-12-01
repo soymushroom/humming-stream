@@ -140,6 +140,7 @@ void ScorePlaybackBoundary::resume()
 }
 void ScorePlaybackBoundary::stop()
 {
+    if (terminalHostFailure_) return;
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
     clearErrorOnStop_ = lastError_.has_value();

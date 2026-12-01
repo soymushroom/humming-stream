@@ -84,6 +84,7 @@ private:
     std::function<void()> beforeChange_;
     std::optional<ScoreError> lastError_;
     bool clearErrorOnStop_ = false;
+    bool terminalHostFailure_ = false;
     bool confirmedPositionEnabled_ = false;
     std::optional<ScorePosition> confirmedPosition_;
     std::uint64_t preRoll_ = 0;

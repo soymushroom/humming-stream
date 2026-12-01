@@ -827,6 +827,55 @@ void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
     require(!archive.exists() || archive.deleteFile(), "remove empty test archive directory");
 }
 
+void hostFailureLatches(const HummingbirdProfile& profile, bool inFlight)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "2/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
+    auto& commands = runtime.commands();
+    const auto start = R"({"type":"startPlayback","position":{"measureId":")" + id +
+                       R"(","beatOffset":"0/1"}})";
+    std::uint64_t receipt = 0;
+    if (inFlight)
+    {
+        require(commands.executeJson(start)["error"].isVoid(), "start host failure test");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
+                   "render confirmed host block");
+        eventually([&] {
+            return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
+        }, "confirmed host position");
+        eventually([&] { return runtime.render(128, output, written, consumed, receipt); },
+                   "render unconfirmed host block");
+        require(receipt != 0, "host block has receipt");
+        require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                "stop before host failure");
+    }
+    runtime.notifyHostFailure();
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Stopped" && status["lastError"]["code"] == "InternalError";
+    }, "host failure publishes stopped error");
+    runtime.acknowledgeProcessed(receipt);
+    if (inFlight)
+        require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750",
+                "failed block does not advance confirmed position");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "explicit stop after host failure");
+    for (int i = 0; i < 80; ++i)
+        require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                "repeated stop remains available after host failure");
+    std::this_thread::sleep_for(50ms);
+    require(!runtime.shutdownReady() &&
+            commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"]["code"] == "InternalError" &&
+            commands.executeJson(start)["error"]["code"] == "InvalidPlaybackState",
+            "host failure remains latched after stop and late acknowledgement");
+}
+
 int main()
 {
     targetProfileScheduling();
@@ -921,4 +970,6 @@ int main()
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
+    hostFailureLatches(profile, false);
+    hostFailureLatches(profile, true);
 }
