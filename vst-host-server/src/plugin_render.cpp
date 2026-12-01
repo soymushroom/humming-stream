@@ -9,7 +9,8 @@ namespace humming
 {
 PluginRender::PluginRender(juce::AudioProcessor& processor, PlaybackRuntime* playback, RenderObserver* observer)
     : processor_(processor), playback_(playback), observer_(observer),
-      initialization_(playback ? playback->initialization() : std::vector<MidiAction>{})
+      initialization_(playback ? playback->initialization() : std::vector<MidiAction>{}),
+      quitGate_(playback ? playback->failureQuitGate() : localQuitGate_)
 {
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stopEvent_) throw std::runtime_error("cannot create render stop event");
@@ -33,9 +34,10 @@ PluginRender::~PluginRender()
 void PluginRender::start()
 {
     if (thread_.joinable()) throw std::logic_error("render already started");
+    if (failed() || quitGate_.quitCommitted())
+        throw std::logic_error("failed or closing plugin instance cannot be restarted");
     ResetEvent(static_cast<HANDLE>(stopEvent_));
     stopping_ = false;
-    failed_ = false;
     state_ = 0;
     silence_.invalidate();
     thread_ = std::thread(&PluginRender::run, this);
@@ -58,7 +60,13 @@ void PluginRender::resume() noexcept { state_ = 0; }
 void PluginRender::run() noexcept
 {
     try { runImpl(); }
-    catch (...) { failed_ = true; }
+    catch (...) { reportFailure(); }
+}
+
+void PluginRender::reportFailure() noexcept
+{
+    if (playback_) playback_->notifyHostFailure();
+    else quitGate_.reportFailure();
 }
 
 void PluginRender::runImpl()
@@ -77,7 +85,7 @@ void PluginRender::runImpl()
                             type == MidiMessage::noteOff ? 0x80 : 0xb0;
         const unsigned char bytes[]{static_cast<unsigned char>(status | (channel - 1)),
                                     static_cast<unsigned char>(number), static_cast<unsigned char>(value)};
-        midi.addEvent(bytes, 3, offset);
+        return midi.addEvent(bytes, 3, offset);
     };
     using clock = std::chrono::steady_clock;
     const auto period = std::chrono::duration_cast<clock::duration>(
@@ -91,23 +99,26 @@ void PluginRender::runImpl()
         {
             audio.clear();
             midi.clear();
+            std::uint64_t receipt = 0;
             if (!initialized)
             {
                 for (const auto& action : initialization_)
-                    addMidi(action.message, action.channel, action.number, action.value, 0);
+                    if (!addMidi(action.message, action.channel, action.number, action.value, 0))
+                        throw std::runtime_error("cannot enqueue initialization MIDI");
                 initialized = true;
             }
             if (playback_)
             {
                 std::size_t written = 0;
                 std::uint32_t consumed = 0;
-                if (playback_->render(blockSize, events, written, consumed))
+                if (playback_->render(blockSize, events, written, consumed, receipt))
                 {
                     for (std::size_t i = 0; i < written; ++i)
                     {
                         const auto& event = events[i];
-                        addMidi(event.message, event.channel, event.number, event.value,
-                                static_cast<int>(event.sampleOffset));
+                        if (!addMidi(event.message, event.channel, event.number, event.value,
+                                     static_cast<int>(event.sampleOffset)))
+                            throw std::runtime_error("cannot enqueue playback MIDI");
                     }
                 }
                 else ++refused_;
@@ -115,6 +126,11 @@ void PluginRender::runImpl()
             const bool hadMidi = !midi.isEmpty();
             const auto silenceToken = silence_.beginBlock();
             processor_.processBlock(audio, midi);
+            if (receipt)
+            {
+                if (playback_->confirmsStop(receipt)) silence_.invalidate();
+                playback_->acknowledgeProcessed(receipt);
+            }
             silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi, silenceToken);
             if (observer_) observer_->rendered(audio);
             ++blocks_;
@@ -131,10 +147,10 @@ void PluginRender::runImpl()
         LARGE_INTEGER due;
         due.QuadPart = -std::max<std::int64_t>(1, ticks);
         if (!SetWaitableTimer(static_cast<HANDLE>(timer_), &due, 0, nullptr, nullptr, FALSE))
-        { failed_ = true; break; }
+        { reportFailure(); break; }
         const auto result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
         if (result == WAIT_OBJECT_0) break;
-        if (result != WAIT_OBJECT_0 + 1) { failed_ = true; break; }
+        if (result != WAIT_OBJECT_0 + 1) { reportFailure(); break; }
     }
 }
 }

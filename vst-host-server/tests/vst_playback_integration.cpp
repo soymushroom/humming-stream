@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <new>
 #include <thread>
 
 using namespace humming;
@@ -46,6 +47,11 @@ struct Observer final : RenderObserver
             }
         sounding = audible;
     }
+};
+struct AllocationFailureState final : PluginStateService
+{
+    std::atomic<int> calls{0};
+    void save() override { ++calls; throw std::bad_alloc(); }
 };
 }
 
@@ -153,48 +159,37 @@ int main(int argc, char** argv)
     require(wsOk, "WebSocket save succeeds");
     client.stop();
 
-    const auto recovery = pluginStateRecoveryPath(file);
-    require(!recovery.exists() && recovery.createDirectory().wasOk(), "create synthetic recovery marker");
-    juce::MemoryBlock previous;
-    require(file.loadFileAsData(previous), "read synthetic state before recovery");
-    done = false;
-    std::optional<std::string> mcpRecovery;
-    std::thread blockedMcp([&] {
-        mcpRecovery = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})");
-        done = true;
+    AllocationFailureState allocationFailure;
+    server.commands().setPluginStateService(&allocationFailure);
+    bool commandThrew = false;
+    try { server.commands().executeJson(R"({"type":"saveState"})"); }
+    catch (const std::bad_alloc&) { commandThrew = true; }
+    require(commandThrew, "save notification allocation failure is not InternalError");
+    bool mcpThrew = false;
+    try
+    {
+        mcp.handleLine(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})");
+    }
+    catch (const std::bad_alloc&) { mcpThrew = true; }
+    require(mcpThrew, "MCP does not translate save notification allocation failure");
+
+    ix::WebSocket failedClient;
+    failedClient.disableAutomaticReconnection();
+    failedClient.setUrl("ws://127.0.0.1:" + std::to_string(port));
+    failedClient.setExtraHeaders({{"Origin", "http://localhost"}});
+    std::atomic<bool> failedClosed{false}, failedReply{false};
+    failedClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+        if (message->type == ix::WebSocketMessageType::Open)
+            failedClient.sendText(R"({"type":"saveState"})");
+        if (message->type == ix::WebSocketMessageType::Message) failedReply = true;
+        if (message->type == ix::WebSocketMessageType::Close) failedClosed = true;
     });
-    eventually([&] { return done.load(); }, "MCP recovery response");
-    blockedMcp.join();
-    require(mcpRecovery && static_cast<bool>(juce::JSON::parse(*mcpRecovery)["result"]["isError"]),
-            "MCP recovery error");
-    const auto mcpError = juce::JSON::parse(juce::JSON::parse(*mcpRecovery)["result"]["content"][0]["text"].toString());
-    require(mcpError["error"]["code"] == "PluginStateRecoveryRequired" &&
-            mcpError["error"]["message"].toString().contains(recovery.getFullPathName()),
-            "MCP exposes recovery code and path");
-    ix::WebSocket blockedClient;
-    blockedClient.setUrl("ws://127.0.0.1:" + std::to_string(port));
-    blockedClient.setExtraHeaders({{"Origin", "http://localhost"}});
-    reply = false;
-    wsOk = false;
-    blockedClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
-        if (message->type == ix::WebSocketMessageType::Open) blockedClient.sendText(R"({"type":"saveState"})");
-        if (message->type == ix::WebSocketMessageType::Message)
-        {
-            const auto response = juce::JSON::parse(message->str);
-            wsOk = response["error"]["code"] == "PluginStateRecoveryRequired" &&
-                   response["error"]["message"].toString().contains(recovery.getFullPathName());
-            reply = true;
-        }
-    });
-    blockedClient.start();
-    eventually([&] { return reply.load(); }, "WebSocket recovery response");
-    require(wsOk, "WebSocket exposes recovery code and path");
-    blockedClient.stop();
-    juce::MemoryBlock after;
-    require(file.loadFileAsData(after) && after == previous && recovery.deleteFile(),
-            "preserve state and remove test marker");
-    api.stop();
-    ix::uninitNetSystem();
+    failedClient.start();
+    eventually([&] { return failedClosed.load(); }, "failed WebSocket response closes connection");
+    failedClient.stop();
+    require(!failedReply && allocationFailure.calls == 3,
+            "failed WebSocket response does not misclassify or repeat save");
+    server.commands().setPluginStateService(&state);
 
     require(server.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop score");
     eventually([&] { return (observer.flags.load() & 16) != 0 && !observer.sounding.load(); },
@@ -221,6 +216,75 @@ int main(int argc, char** argv)
     stoppingState.shutdown();
     pending.join();
     require(done && cancelled["error"]["code"] == "PluginStateUnavailable", "shutdown wakes a pending save");
+    PluginStateCoordinator recoveryState(*plugin, render, file);
+    server.commands().setPluginStateService(&recoveryState);
+
+    const auto recovery = pluginStateRecoveryPath(file);
+    require(!recovery.exists() && recovery.createDirectory().wasOk(), "create synthetic recovery marker");
+    const auto backup = recovery.getChildFile("backup");
+    require(backup.replaceWithText("preserve backup"), "create synthetic backup");
+    const auto hasRecoveryPaths = [&](const juce::String& message) {
+        return message.contains("target: " + file.getFullPathName() + " (present)") &&
+               message.contains("new state: " + recovery.getChildFile("new-state").getFullPathName() + " (missing)") &&
+               message.contains("backup: " + backup.getFullPathName() + " (present)") &&
+               message.contains("intent: " + recovery.getChildFile("intent").getFullPathName() + " (missing)") &&
+               message.contains("restore: " + recovery.getChildFile("restore").getFullPathName() + " (missing)") &&
+               message.contains("resolution: " + recovery.getChildFile("resolution").getFullPathName() + " (missing)") &&
+               message.contains("recovery directory: " + recovery.getFullPathName() + " (present)");
+    };
+    juce::MemoryBlock previous;
+    require(file.loadFileAsData(previous), "read synthetic state before recovery");
+    done = false;
+    std::optional<std::string> mcpRecovery;
+    std::thread blockedMcp([&] {
+        mcpRecovery = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"savePluginState","arguments":{}}})");
+        done = true;
+    });
+    eventually([&] { return done.load(); }, "MCP recovery response");
+    blockedMcp.join();
+    require(mcpRecovery && static_cast<bool>(juce::JSON::parse(*mcpRecovery)["result"]["isError"]),
+            "MCP recovery error");
+    const auto mcpError = juce::JSON::parse(juce::JSON::parse(*mcpRecovery)["result"]["content"][0]["text"].toString());
+    require(mcpError["error"]["code"] == "PluginStateRecoveryRequired" &&
+            hasRecoveryPaths(mcpError["error"]["message"].toString()),
+            "MCP exposes recovery code and all candidate paths");
+    ix::WebSocket blockedClient;
+    blockedClient.setUrl("ws://127.0.0.1:" + std::to_string(port));
+    blockedClient.setExtraHeaders({{"Origin", "http://localhost"}});
+    reply = false;
+    wsOk = false;
+    blockedClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+        if (message->type == ix::WebSocketMessageType::Open) blockedClient.sendText(R"({"type":"saveState"})");
+        if (message->type == ix::WebSocketMessageType::Message)
+        {
+            const auto response = juce::JSON::parse(message->str);
+            wsOk = response["error"]["code"] == "PluginStateRecoveryRequired" &&
+                   hasRecoveryPaths(response["error"]["message"].toString());
+            reply = true;
+        }
+    });
+    blockedClient.start();
+    eventually([&] { return reply.load(); }, "WebSocket recovery response");
+    require(wsOk, "WebSocket exposes recovery code and all candidate paths");
+    blockedClient.stop();
+    juce::MemoryBlock after;
+    require(file.loadFileAsData(after) && after == previous &&
+            backup.loadFileAsString() == "preserve backup" && backup.deleteFile() && recovery.deleteFile(),
+            "preserve state and remove test marker");
+    api.stop();
+    ix::uninitNetSystem();
+
+    done = false;
+    juce::var stillBlocked;
+    std::thread blockedAfterRemoval([&] {
+        stillBlocked = server.commands().executeJson(R"({"type":"saveState"})");
+        done = true;
+    });
+    eventually([&] { return done.load(); }, "recovery remains latched");
+    blockedAfterRemoval.join();
+    require(stillBlocked["error"]["code"] == "PluginStateRecoveryRequired",
+            "removing the marker does not clear the process-local latch");
+    recoveryState.shutdown();
     render.stop();
     plugin->releaseResources();
     require(file.deleteFile() && folder.deleteFile(), "remove synthetic state");

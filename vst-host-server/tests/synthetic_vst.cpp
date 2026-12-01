@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <stdexcept>
 #include <thread>
 #define NOMINMAX
 #include <windows.h>
@@ -14,16 +15,37 @@ public:
     {
         const auto name = L"Local\\humming-synthetic-render-" + std::to_wstring(GetCurrentProcessId());
         ready = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+        wchar_t prefix[256]{};
+        if (GetEnvironmentVariableW(L"HUMMING_TEST_PREFIX", prefix, 256))
+            faultEvent = OpenEventW(SYNCHRONIZE, FALSE, (std::wstring(prefix) + L"-fault").c_str());
+        wchar_t silent[2]{};
+        silentOutput = GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", silent, 2) == 1 && silent[0] == L'1';
+        wchar_t reentry[256]{};
+        if (GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", reentry, 256))
+            overlapEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, (std::wstring(reentry) + L"-overlap").c_str());
     }
-    ~SyntheticVst() override { if (ready) CloseHandle(ready); }
+    ~SyntheticVst() override
+    {
+        if (ready) CloseHandle(ready);
+        if (faultEvent) CloseHandle(faultEvent);
+        if (overlapEvent) CloseHandle(overlapEvent);
+    }
     const juce::String getName() const override { return "Humming synthetic"; }
     void prepareToPlay(double, int) override {}
     void releaseResources() override {}
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
+        wchar_t fault[2]{};
+        if ((GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", fault, 2) == 1 && fault[0] == L'1') ||
+            (faultEvent && WaitForSingleObject(faultEvent, 0) == WAIT_OBJECT_0))
+            throw std::runtime_error("synthetic process failure");
         buffer.clear();
         const bool duringCapture = captureRunning.load();
-        if (duringCapture) ++overlappingBlocks;
+        if (duringCapture)
+        {
+            ++overlappingBlocks;
+            if (overlapEvent) SetEvent(overlapEvent);
+        }
         auto it = midi.begin();
         const auto end = midi.end();
         for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
@@ -45,7 +67,8 @@ public:
                 ++it;
             }
             if (buffer.getNumChannels() > 0) buffer.setSample(0, sample, playing ? 0.25f : 0.0f);
-            if (buffer.getNumChannels() > 1) buffer.setSample(1, sample, static_cast<float>(flags) / 100.0f);
+            if (buffer.getNumChannels() > 1 && !silentOutput)
+                buffer.setSample(1, sample, static_cast<float>(flags) / 100.0f);
         }
         if (duringCapture && buffer.getNumChannels() > 0) buffer.setSample(0, 0, 0.125f);
         if (ready) SetEvent(ready);
@@ -63,6 +86,33 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock& block) override
     {
+        wchar_t reentry[256]{};
+        if (GetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", reentry, 256))
+        {
+            const std::wstring name(reentry);
+            const auto begin = OpenEventW(EVENT_MODIFY_STATE, FALSE, (name + L"-begin").c_str());
+            const auto end = OpenEventW(EVENT_MODIFY_STATE, FALSE, (name + L"-end").c_str());
+            const auto release = OpenEventW(SYNCHRONIZE, FALSE, (name + L"-release").c_str());
+            captureRunning = true;
+            if (begin) { SetEvent(begin); CloseHandle(begin); }
+            const auto until = std::chrono::steady_clock::now() +
+                (release ? std::chrono::seconds(15) : std::chrono::milliseconds(700));
+            while (std::chrono::steady_clock::now() < until &&
+                   (!release || WaitForSingleObject(release, 0) != WAIT_OBJECT_0))
+            {
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                {
+                    if (message.message == WM_QUIT) { PostQuitMessage(static_cast<int>(message.wParam)); break; }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (release) CloseHandle(release);
+            captureRunning = false;
+            if (end) { SetEvent(end); CloseHandle(end); }
+        }
         if (!captureArmed.load()) { block.append(&value, sizeof(value)); return; }
         using clock = std::chrono::steady_clock;
         const auto nowNs = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -87,9 +137,12 @@ private:
     int value = 17;
     int flags = 0;
     bool playing = false;
+    bool silentOutput = false;
     std::atomic<bool> captureArmed{false}, captureRunning{false};
     std::atomic<std::uint32_t> overlappingBlocks{0};
     HANDLE ready = nullptr;
+    HANDLE faultEvent = nullptr;
+    HANDLE overlapEvent = nullptr;
 };
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new SyntheticVst; }

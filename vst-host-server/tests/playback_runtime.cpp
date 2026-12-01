@@ -911,10 +911,100 @@ void hostFailureLatches(const HummingbirdProfile& profile, bool inFlight)
             "host failure remains latched after stop and late acknowledgement");
 }
 
-int main()
+void captureStopOrdering(const HummingbirdProfile& profile)
 {
-    targetProfileScheduling();
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
+    CaptureGate gate;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16}, nullptr, &gate);
+    auto& commands = runtime.commands();
+    const auto start = R"({"type":"startPlayback","position":{"measureId":")" + id +
+                       R"(","beatOffset":"0/1"}})";
+    auto reservation = gate.tryReserve();
+    require(reservation && reservation->tryBeginCapture(), "begin held capture");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop accepted during capture");
+    require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData",
+            "stop is deferred until capture returns");
+    require(commands.executeJson(start)["error"]["code"] == "PluginStateBusy",
+            "capture blocks playback start");
+    reservation.reset();
+    eventually([&] {
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped";
+    }, "deferred stop applied");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(128, output, written, consumed, receipt); },
+               "first stop block issued");
+    require(commands.executeJson(start)["error"]["code"] == "PluginStateBusy",
+            "start blocked until stop receipt");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "later stop accepted before first receipt");
+    runtime.acknowledgeProcessed(receipt);
+    require(commands.executeJson(start)["error"]["code"] == "PluginStateBusy",
+            "older receipt does not release later stop");
+    eventually([&] {
+        if (runtime.render(128, output, written, consumed, receipt))
+        {
+            const auto response = commands.executeJson(start);
+            runtime.acknowledgeProcessed(receipt);
+            if (response["error"].isVoid()) return true;
+            require(response["error"]["code"] == "PluginStateBusy", "start waits for stop");
+        }
+        else if (commands.executeJson(start)["error"].isVoid()) return true;
+        return false;
+    }, "start allowed after latest stop receipt");
+}
+
+void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
+    CaptureGate gate;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16}, nullptr, &gate);
+    auto& commands = runtime.commands();
+    const auto start = R"({"type":"startPlayback","position":{"measureId":")" + id +
+                       R"(","beatOffset":"0/1"}})";
+    auto reservation = gate.tryReserve();
+    require(reservation.has_value(), "reserve before capture");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop accepted before capture");
+    require(reservation->cancelled() && !reservation->tryBeginCapture(),
+            "stop cancels capture before plugin entry");
+    reservation.reset();
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return runtime.shutdownReady() && gate.tryMutation().has_value();
+    }, "cancelled capture releases stop after receipt");
+    runtime.notifyHostFailure();
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid() &&
+            commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop remains accepted after host failure");
+    require(commands.executeJson(start)["error"]["code"] == "InvalidPlaybackState",
+            "host failure prevents restart without fabricating a receipt");
+    const auto edited = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(static_cast<int>(edited["revision"]) == 2, "score remains editable after host failure");
+    require(!runtime.shutdownReady(), "host failure cannot confirm stop");
+}
+
+int main(int argc, char** argv)
+{
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--capture-stop")
+    {
+        captureStopOrdering(profile);
+        captureStopCancellationAndFailure(profile);
+        return 0;
+    }
+    targetProfileScheduling();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
     spanningSeek(profile);

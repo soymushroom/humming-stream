@@ -2,6 +2,7 @@
 
 #include "playback_boundary.h"
 #include "score_playback_plan.h"
+#include "capture_gate.h"
 
 #include <atomic>
 #include <mutex>
@@ -17,13 +18,15 @@ struct PlaybackRuntimeOptions
     std::size_t maxMeasures;
     std::size_t maxEvents;
 };
+enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
 // Host composition boundary. The caller supplies the profile; no target values
 // are inferred. ScoreStream must use the same profile's notation capabilities.
 class PlaybackRuntime
 {
 public:
-    PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState = nullptr);
+    PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState = nullptr,
+                    CaptureGate* captureGate = nullptr);
     ~PlaybackRuntime();
     PlaybackRuntime(const PlaybackRuntime&) = delete;
     PlaybackRuntime& operator=(const PlaybackRuntime&) = delete;
@@ -38,15 +41,23 @@ public:
     bool render(std::uint32_t frames, std::span<RenderMidiEvent> output,
                 std::size_t& written, std::uint32_t& consumed, std::uint64_t& receipt) noexcept;
     void acknowledgeProcessed(std::uint64_t receipt) noexcept;
-    // A failed plugin block cannot be acknowledged or retried safely.
+    // Audio caller only, before acknowledging the current receipt.
+    bool confirmsStop(std::uint64_t receipt) const noexcept;
+    // The host instance can no longer confirm MIDI processing. This is terminal
+    // for this runtime instance; an outstanding receipt is not acknowledged.
     void notifyHostFailure() noexcept;
+    FailureQuitGate& failureQuitGate() noexcept { return boundary_.failureGate_; }
     // Control thread: after stop, keep invoking render until this is true.
     bool shutdownReady();
+    SaveReadiness saveReadiness(bool requireFinishedBlock = true);
+    SaveReadiness stopSaveRejection() const noexcept;
+    CaptureGate* captureGate() const noexcept { return captureGate_; }
     std::string lastError() const;
 
 private:
     void run() noexcept;
     bool service();
+    void servicePendingStop();
     void captureVoiceDurations();
     void updateConfirmedPosition();
     void updateConfirmedPositionLocked();
@@ -78,6 +89,9 @@ private:
     std::atomic<std::uint64_t> progressSequence_{0}, progressEpoch_{0},
         progressGeneration_{0}, progressSamples_{0};
     std::atomic<bool> wake_{false}, closing_{false};
+    CaptureGate* captureGate_ = nullptr;
+    std::optional<CaptureGate::Stop> pendingStopToken_;
+    bool stopApplied_ = false;
     bool hostFailurePublished_ = false;
     std::thread worker_;
 };

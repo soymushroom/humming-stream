@@ -29,7 +29,8 @@ ScoreError publicPlaybackError(const ScoreError& error)
 }
 }
 
-PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState)
+PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState,
+                                 CaptureGate* captureGate)
     : stream_(stream), converter_(options.profile), options_(std::move(options)),
       boundary_(stream_, fence_), commands_(stream_, converter_.capabilities(), boundary_, pluginState)
 {
@@ -38,6 +39,10 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
         throw std::invalid_argument("invalid playback runtime options");
     boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
     boundary_.confirmedPositionEnabled_ = true;
+    captureGate_ = captureGate;
+    boundary_.captureGate_ = captureGate;
+    if (captureGate)
+        boundary_.enqueueStop_ = [this] { captureGate_->requestStop(); };
     worker_ = std::thread([this] { run(); });
 }
 
@@ -54,13 +59,27 @@ std::string PlaybackRuntime::lastError() const
 
 bool PlaybackRuntime::shutdownReady()
 {
+    return saveReadiness() == SaveReadiness::ready;
+}
+
+SaveReadiness PlaybackRuntime::saveReadiness(bool requireFinishedBlock)
+{
     auto lease = boundary_.acquireWorkerLease();
-    return !boundary_.hostFailed_.load(std::memory_order_acquire) &&
-           boundary_.control_.state() == PlaybackState::Stopped &&
-           !boundary_.lastError_ &&
-           boundary_.stopSettled_.load(std::memory_order_acquire) && cleanupCount_ == 0 &&
-           confirmedStop_.load(std::memory_order_acquire) == boundary_.generation_.load(std::memory_order_acquire) &&
-           inFlight_.load(std::memory_order_acquire) == 0;
+    if (boundary_.failureGate_.failureReported()) return SaveReadiness::unavailable;
+    if (boundary_.control_.state() != PlaybackState::Stopped) return SaveReadiness::notStopped;
+    if (boundary_.lastError_ || !boundary_.stopSettled_.load(std::memory_order_acquire) ||
+        cleanupCount_ != 0 ||
+        confirmedStop_.load(std::memory_order_acquire) != boundary_.generation_.load(std::memory_order_acquire) ||
+        (requireFinishedBlock && inFlight_.load(std::memory_order_acquire) != 0))
+        return SaveReadiness::notSettled;
+    return SaveReadiness::ready;
+}
+
+SaveReadiness PlaybackRuntime::stopSaveRejection() const noexcept
+{
+    if (boundary_.failureGate_.failureReported()) return SaveReadiness::unavailable;
+    return boundary_.reportedState_.load(std::memory_order_acquire) == PlaybackState::Stopped
+        ? SaveReadiness::notSettled : SaveReadiness::notStopped;
 }
 
 void PlaybackRuntime::captureVoiceDurations()
@@ -95,7 +114,7 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
     written = 0;
     consumed = 0;
     receipt = 0;
-    if (!frames || boundary_.hostFailed_.load(std::memory_order_acquire) ||
+    if (!frames || boundary_.failureGate_.failureReported() ||
         nextReceipt_ == std::numeric_limits<std::uint64_t>::max() ||
         inFlight_.load(std::memory_order_acquire) != 0 || !fence_.tryBeginMaintenance()) return false;
     if (inFlight_.load(std::memory_order_acquire) != 0) { fence_.finishMaintenance(); return false; }
@@ -159,9 +178,14 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
     return ok;
 }
 
+bool PlaybackRuntime::confirmsStop(std::uint64_t receipt) const noexcept
+{
+    return receipt && pendingStop_ && inFlight_.load(std::memory_order_acquire) == receipt;
+}
+
 void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
 {
-    if (receipt && !boundary_.hostFailed_.load(std::memory_order_acquire) &&
+    if (receipt && !boundary_.failureGate_.failureReported() &&
         inFlight_.load(std::memory_order_acquire) == receipt)
     {
         const bool wake = wakeAfterAck_.exchange(false, std::memory_order_relaxed) || pendingStop_ != 0;
@@ -235,11 +259,40 @@ void PlaybackRuntime::updateConfirmedPositionLocked()
     if (current) boundary_.clockSyncedSamples_ = std::max(boundary_.clockSyncedSamples_, samples);
 }
 
+void PlaybackRuntime::servicePendingStop()
+{
+    if (!captureGate_) return;
+    if (pendingStopToken_ && stopApplied_ && shutdownReady())
+    {
+        pendingStopToken_->delivered();
+        pendingStopToken_.reset();
+        stopApplied_ = false;
+    }
+    if (!pendingStopToken_)
+    {
+        auto stop = captureGate_->tryTakeStop();
+        if (stop) pendingStopToken_.emplace(std::move(*stop));
+    }
+    if (pendingStopToken_ && !stopApplied_ && !boundary_.failureGate_.failureReported())
+    {
+        auto lease = boundary_.acquireWorkerLease();
+        boundary_.stop();
+        stopApplied_ = true;
+    }
+}
+
 void PlaybackRuntime::run() noexcept
 {
     while (!closing_.load(std::memory_order_acquire))
     {
-        if (boundary_.hostFailed_.load(std::memory_order_acquire) && !hostFailurePublished_)
+        try { servicePendingStop(); }
+        catch (const ScoreError& e)
+        {
+            if (e.code != "PlaybackLimitReached")
+                std::cerr << "stop delivery failed: " << e.what() << '\n';
+        }
+        catch (...) { std::cerr << "stop delivery failed\n"; }
+        if (boundary_.failureGate_.failureReported() && !hostFailurePublished_)
         {
             try
             {
@@ -259,7 +312,7 @@ void PlaybackRuntime::run() noexcept
             try
             {
                 if (clockWork) updateConfirmedPosition();
-                if (majorWork && !boundary_.hostFailed_.load(std::memory_order_acquire)) service();
+                if (majorWork && !boundary_.failureGate_.failureReported()) service();
             }
             catch (const ScoreError& e)
             {

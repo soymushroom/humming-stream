@@ -1,4 +1,5 @@
 #include "local_api.h"
+#include "transport_session.h"
 #include <ixwebsocket/IXHttp.h>
 #include <ixwebsocket/IXSocket.h>
 #include <string_view>
@@ -7,6 +8,11 @@ namespace humming
 {
 namespace
 {
+struct ApiConnectionState final : ix::ConnectionState
+{
+    TransportSession session;
+};
+
 char lowerAscii(char c)
 {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
@@ -125,12 +131,16 @@ private:
 LocalApi::LocalApi(ScoreCommands& c, int port) : commands(c), server(std::make_unique<Server>(port))
 {
     server->disablePerMessageDeflate();
-    server->setOnClientMessageCallback([this](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& socket,
+    server->setConnectionStateFactory([] { return std::make_shared<ApiConnectionState>(); });
+    server->setOnClientMessageCallback([this](std::shared_ptr<ix::ConnectionState> connection, ix::WebSocket& socket,
                                               const ix::WebSocketMessagePtr& message) {
+        auto& state = static_cast<ApiConnectionState&>(*connection);
         if (message->type == ix::WebSocketMessageType::Message && !message->binary)
         {
-            const auto response = commands.executeJson(message->str);
-            socket.sendText(juce::JSON::toString(response, true).toStdString());
+            state.session.respond([&] {
+                const auto response = commands.executeJson(message->str);
+                return socket.sendText(juce::JSON::toString(response, true).toStdString()).success;
+            }, [&] { socket.close(); });
         }
     });
 }

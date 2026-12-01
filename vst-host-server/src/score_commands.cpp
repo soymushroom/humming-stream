@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <new>
 #include <set>
 
 namespace humming
@@ -148,6 +149,7 @@ ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBou
 
 juce::var ScoreCommands::execute(const juce::var& command)
 {
+    bool saveStarted = false;
     try
     {
         const auto type = string(property(command, "type"));
@@ -156,6 +158,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
         {
             fields(command, {"type"});
             if (!pluginState) throw ScoreError("PluginStateUnavailable", "plugin host is not available");
+            saveStarted = true;
             pluginState->save();
         }
         else if (type == "getMeasure")
@@ -294,11 +297,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
         else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
         {
             fields(command, {"type"});
-            auto lease = type == "stopPlayback" ? playback.acquireStopLease() : playback.acquireEditLease();
-            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
-            if (type == "pausePlayback") playback.pause();
-            else if (type == "resumePlayback") playback.resume();
-            else playback.stop();
+            if (type == "stopPlayback") playback.requestStop();
+            else
+            {
+                auto lease = playback.acquireEditLease();
+                if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+                if (type == "pausePlayback") playback.pause();
+                else playback.resume();
+            }
         }
         else if (type == "skipPlayback")
         {
@@ -361,6 +367,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
         return result;
     }
     catch (const ScoreError& e) { return errorJson(e); }
+    catch (const std::bad_alloc&)
+    {
+        if (saveStarted) throw;
+        return errorJson(ScoreError("InternalError", "command failed"));
+    }
     catch (const std::exception&) { return errorJson(ScoreError("InternalError", "command failed")); }
 }
 

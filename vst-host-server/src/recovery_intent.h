@@ -17,6 +17,7 @@ struct RecoveryIntent
     std::filesystem::path target, directory, intent, newState, backup, restore, resolution;
 };
 
+RecoveryIntent recoveryPathsForTarget(const std::filesystem::path& target);
 enum class RecoveryTransactionPhase { none, intent, candidate, placement, resolution, cleanup };
 struct RecoveryIntentResult
 {
@@ -47,6 +48,7 @@ struct RecoveryPathStatus
 };
 RecoveryPathStatus inspectRecoveryPath(const std::filesystem::path& path);
 std::array<RecoveryPathStatus, 7> inspectRecoveryPaths(const RecoveryIntent& intent);
+std::wstring describeRecoveryPaths(const std::array<RecoveryPathStatus, 7>& paths);
 
 enum class RecoveryWriteOutcome { saved, failed, recoveryRequired };
 struct RecoveryWriteResult

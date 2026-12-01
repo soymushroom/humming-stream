@@ -1,7 +1,9 @@
 #include "plugin_state.h"
+#include "recovery_intent.h"
 #define NOMINMAX
 #include <windows.h>
 #include <climits>
+#include <cstring>
 
 namespace humming
 {
@@ -26,8 +28,9 @@ juce::String pluginStateRecoveryMessage(const juce::File& file, unsigned long er
 {
     const auto status = error == ERROR_SUCCESS ? juce::String("exists")
         : "could not be inspected (Windows error " + juce::String(static_cast<juce::int64>(error)) + ")";
-    return "Preserve and inspect recovery path " + pluginStateRecoveryPath(file).getFullPathName() +
-           " for " + file.getFullPathName() + ": " + status;
+    const auto paths = recoveryPathsForTarget(std::filesystem::path(file.getFullPathName().toWideCharPointer()));
+    return "Recovery path " + pluginStateRecoveryPath(file).getFullPathName() + ": " + status + "\n" +
+           juce::String(describeRecoveryPaths(inspectRecoveryPaths(paths)).c_str());
 }
 
 bool restorePluginState(juce::AudioProcessor& plugin, const juce::File& file)
@@ -55,16 +58,14 @@ PluginStateWriteResult writePluginState(const juce::MemoryBlock& state, const ju
     if (!pluginStateRecoveryClear(file, recoveryError))
         return {false, "PluginStateRecoveryRequired", pluginStateRecoveryMessage(file, recoveryError).toStdString()};
     if (state.getSize() > INT_MAX) return false;
-    juce::TemporaryFile temporary(file, juce::TemporaryFile::useHiddenFile);
-    {
-        juce::FileOutputStream stream(temporary.getFile());
-        if (!stream.openedOk() || (state.getSize() && !stream.write(state.getData(), state.getSize())))
-            return false;
-        stream.flush();
-        if (stream.getStatus().failed()) return false;
-    }
-    if (temporary.getFile().getSize() != static_cast<juce::int64>(state.getSize())) return false;
-    return temporary.overwriteTargetFileWithTemporary();
+    std::vector<unsigned char> bytes(state.getSize());
+    if (!bytes.empty()) std::memcpy(bytes.data(), state.getData(), bytes.size());
+    const auto result = writeRecoveryTransaction(
+        std::filesystem::path(file.getFullPathName().toWideCharPointer()), bytes);
+    if (result.outcome == RecoveryWriteOutcome::saved) return true;
+    if (result.outcome == RecoveryWriteOutcome::failed) return false;
+    return {false, "PluginStateRecoveryRequired",
+            juce::String(describeRecoveryWriteResult(result).c_str()).toStdString()};
 }
 
 bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,

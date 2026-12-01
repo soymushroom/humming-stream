@@ -14,6 +14,19 @@ namespace humming
 {
 static_assert(std::is_nothrow_move_assignable_v<RecoveryIntentResult>);
 static_assert(std::is_nothrow_move_constructible_v<RecoveryWriteResult>);
+RecoveryIntent recoveryPathsForTarget(const std::filesystem::path& target)
+{
+    RecoveryIntent paths;
+    paths.target = target;
+    paths.directory = target;
+    paths.directory += L".humming-stream.recovery";
+    paths.intent = paths.directory / L"intent";
+    paths.newState = paths.directory / L"new-state";
+    paths.backup = paths.directory / L"backup";
+    paths.restore = paths.directory / L"restore";
+    paths.resolution = paths.directory / L"resolution";
+    return paths;
+}
 namespace
 {
 class FileHandle
@@ -280,14 +293,7 @@ RecoveryIntentResult createIntent(const std::filesystem::path& target
         !target.is_absolute() || target != target.lexically_normal())
     { result.error = ERROR_BAD_PATHNAME; return result; }
     auto& intent = result.intent;
-    intent.target = target;
-    intent.directory = intent.target;
-    intent.directory += L".humming-stream.recovery";
-    intent.intent = intent.directory / L"intent";
-    intent.newState = intent.directory / L"new-state";
-    intent.backup = intent.directory / L"backup";
-    intent.restore = intent.directory / L"restore";
-    intent.resolution = intent.directory / L"resolution";
+    intent = recoveryPathsForTarget(target);
     const auto attributes = GetFileAttributesW(intent.target.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
     {
@@ -360,15 +366,15 @@ std::array<RecoveryPathStatus, 7> inspectRecoveryPaths(const RecoveryIntent& int
             inspectRecoveryPath(intent.directory)};
 }
 
-std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result)
+std::wstring describeRecoveryPaths(const std::array<RecoveryPathStatus, 7>& paths)
 {
     static constexpr const wchar_t* labels[] = {
         L"target", L"new state", L"backup", L"intent", L"restore", L"resolution", L"recovery directory"
     };
     std::wstring message = L"Preserve all recovery files and inspect them before retrying.";
-    for (std::size_t i = 0; i < result.paths.size(); ++i)
+    for (std::size_t i = 0; i < paths.size(); ++i)
     {
-        const auto& path = result.paths[i];
+        const auto& path = paths[i];
         message += L"\n";
         message += labels[i];
         message += L": ";
@@ -385,6 +391,12 @@ std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result)
         }
         message += L")";
     }
+    return message;
+}
+
+std::wstring describeRecoveryWriteResult(const RecoveryWriteResult& result)
+{
+    auto message = describeRecoveryPaths(result.paths);
     const auto appendFailure = [&](const wchar_t* name, const std::string& stage, unsigned long error) {
         message += L"\n";
         message += name;
@@ -786,15 +798,7 @@ RecoveryWriteResult writeTransaction(const std::filesystem::path& target,
                                      )
 {
     RecoveryWriteResult result;
-    RecoveryIntent paths;
-    paths.target = target;
-    paths.directory = target;
-    paths.directory += L".humming-stream.recovery";
-    paths.intent = paths.directory / L"intent";
-    paths.newState = paths.directory / L"new-state";
-    paths.backup = paths.directory / L"backup";
-    paths.restore = paths.directory / L"restore";
-    paths.resolution = paths.directory / L"resolution";
+    const auto paths = recoveryPathsForTarget(target);
     result.paths = inspectRecoveryPaths(paths);
     auto phase = RecoveryTransactionPhase::intent;
     try

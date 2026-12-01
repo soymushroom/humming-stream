@@ -122,9 +122,19 @@ target_link_libraries(humming_vst_host PRIVATE humming_plugin_render humming_ser
 add_library(humming_recovery_intent STATIC src/recovery_intent.cpp)
 target_include_directories(humming_recovery_intent PUBLIC src)
 target_link_libraries(humming_recovery_intent PRIVATE bcrypt)
+target_link_libraries(humming_plugin_render PRIVATE humming_recovery_intent)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(humming_transport_session_test tests/transport_session.cpp)
+  target_include_directories(humming_transport_session_test PRIVATE src)
+  add_test(NAME humming_transport_session COMMAND humming_transport_session_test)
+  add_executable(humming_capture_gate_test tests/capture_gate.cpp)
+  target_include_directories(humming_capture_gate_test PRIVATE src)
+  add_test(NAME humming_capture_gate COMMAND humming_capture_gate_test)
+  add_executable(humming_vst_test_host WIN32 src/vst_host_main.cpp src/plugin_state_coordinator.cpp)
+  target_link_libraries(humming_vst_test_host PRIVATE humming_plugin_render humming_server_composition juce::juce_gui_extra)
+  target_compile_definitions(humming_vst_test_host PRIVATE HUMMING_HOST_TESTING=1 HUMMING_STATE_TESTING=1)
   add_executable(humming_recovery_intent_test tests/recovery_intent.cpp src/recovery_intent.cpp)
   target_include_directories(humming_recovery_intent_test PRIVATE src)
   target_compile_definitions(humming_recovery_intent_test PRIVATE HUMMING_RECOVERY_TESTING=1)
@@ -144,10 +154,42 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_synthetic_vst PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
   add_executable(humming_vst_process_test tests/vst_process.cpp)
   target_link_libraries(humming_vst_process_test PRIVATE ws2_32)
-  add_dependencies(humming_vst_process_test humming_vst_host humming_synthetic_vst_VST3)
-  add_test(NAME humming_vst_process COMMAND humming_vst_process_test
+  target_compile_definitions(humming_vst_process_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_dependencies(humming_vst_process_test humming_vst_host humming_vst_test_host humming_synthetic_vst_VST3)
+  add_executable(humming_vst_profile_process_test tests/vst_profile_process.cpp)
+  add_dependencies(humming_vst_profile_process_test humming_vst_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_profile_process COMMAND humming_vst_profile_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_safe_transport_test tests/vst_safe_transport.cpp)
+  target_link_libraries(humming_vst_safe_transport_test PRIVATE humming_score_commands)
+  target_compile_definitions(humming_vst_safe_transport_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_dependencies(humming_vst_safe_transport_test humming_vst_test_host humming_synthetic_vst_VST3)
+  add_test(NAME humming_vst_safe_transport COMMAND humming_vst_safe_transport_test
+    "$<TARGET_FILE:humming_vst_test_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_test(NAME humming_vst_process COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>")
+  add_test(NAME humming_vst_safe_process COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --safe-host)
+  add_test(NAME humming_vst_safe_gui COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --safe-gui)
+  add_test(NAME humming_vst_reentrant_close COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --reentrant-close)
+  add_test(NAME humming_vst_safe_gui_recovery COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --safe-gui-recovery)
   add_executable(humming_vst_playback_integration_test tests/vst_playback_integration.cpp)
   target_link_libraries(humming_vst_playback_integration_test PRIVATE humming_plugin_render humming_server_composition)
   target_compile_definitions(humming_vst_playback_integration_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
@@ -160,20 +202,31 @@ if(BUILD_TESTING)
   add_dependencies(humming_vst_concurrent_capture_test humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_concurrent_capture COMMAND humming_vst_concurrent_capture_test
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
-  add_executable(humming_plugin_host_test tests/plugin_host.cpp tests/plugin_silence.cpp)
+  add_executable(humming_plugin_host_test tests/plugin_host.cpp tests/plugin_silence.cpp src/plugin_state_coordinator.cpp)
   target_link_libraries(humming_plugin_host_test PRIVATE humming_plugin_render)
-  target_compile_definitions(humming_plugin_host_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+  target_compile_definitions(humming_plugin_host_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 HUMMING_STATE_TESTING=1)
   add_test(NAME humming_plugin_host COMMAND humming_plugin_host_test)
+  add_test(NAME humming_plugin_receipt COMMAND humming_plugin_host_test --receipt)
+  add_test(NAME humming_plugin_stop_silence COMMAND humming_plugin_host_test --stop-silence)
+  add_test(NAME humming_plugin_safe_capture COMMAND humming_plugin_host_test --safe-capture)
+  add_test(NAME humming_plugin_close_receipt COMMAND humming_plugin_host_test --close-receipt)
   add_test(NAME humming_plugin_state_lock COMMAND humming_plugin_host_test --state-lock)
   add_test(NAME humming_plugin_capture_silent_pcm COMMAND humming_plugin_host_test --require-continuous)
   add_test(NAME humming_plugin_silence COMMAND humming_plugin_host_test --silence)
   add_test(NAME humming_plugin_notifications COMMAND humming_plugin_host_test --notifications)
   add_test(NAME humming_plugin_async_write COMMAND humming_plugin_host_test --async-write)
+  add_test(NAME humming_plugin_failure_during_write COMMAND humming_plugin_host_test --failure-during-write)
+  add_test(NAME humming_plugin_failure_quit_gate COMMAND humming_plugin_host_test --failure-quit-gate)
+  add_test(NAME humming_plugin_close_warning COMMAND humming_plugin_host_test --close-warning)
+  add_executable(humming_failure_close_test tests/failure_close.cpp)
+  target_include_directories(humming_failure_close_test PRIVATE src)
+  add_test(NAME humming_failure_close COMMAND humming_failure_close_test)
   add_executable(humming_playback_runtime_test tests/playback_runtime.cpp)
   target_link_libraries(humming_playback_runtime_test PRIVATE humming_server_composition)
   target_compile_definitions(humming_playback_runtime_test PRIVATE
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_capture_stop COMMAND humming_playback_runtime_test --capture-stop)
   add_executable(humming_waiting_tempo_test tests/waiting_tempo.cpp)
   target_link_libraries(humming_waiting_tempo_test PRIVATE humming_tempo_timeline humming_realtime_midi)
   add_test(NAME humming_waiting_tempo COMMAND humming_waiting_tempo_test)
