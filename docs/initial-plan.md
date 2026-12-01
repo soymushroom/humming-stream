@@ -63,10 +63,11 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
 `chordSelection.method` は `instrumentSelectKey` または `chordRecognition` とすること。後者では `midiNotes` に設定済みのコード認識入力を記録すること。山括弧で囲んだ値は実際のプロファイルを作るときに置き換えること。
 
 ```yaml
-schemaVersion: 1
+schemaVersion: 2
 instrumentId: hummingbird
 midi:
   channel: "<configured MIDI channel>"
+  singleNoteMappings: {} # Score-pitch mapping is not yet verified.
   chordShapeKeys:
     shape1: 113 # F7, root string 6
     shape2: 114 # F#7, root string 5

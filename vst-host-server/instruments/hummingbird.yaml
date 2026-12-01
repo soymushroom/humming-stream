@@ -1,10 +1,10 @@
-schemaVersion: 1
+schemaVersion: 2
 instrumentId: hummingbird
 midi:
   channel: 1
   velocity: 100
   stageGapMs: 100
-  singleNoteRange: {min: 64, max: 108}
+  singleNoteMappings: {}
   chordShapeKeys: {}
   strumKeys: {}
   controllers:

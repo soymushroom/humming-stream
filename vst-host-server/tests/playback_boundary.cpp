@@ -103,6 +103,25 @@ int main()
     require(result["error"]["code"] == "PlaybackLimitReached", "full queue rejects command");
     require(other.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped", "rejection leaves state unchanged");
 
+    ScorePlaybackBoundary failed(stream);
+    ScoreCommands failedApi(stream, converter.capabilities(), failed);
+    failed.notifyHostFailure();
+    const auto failure = failedApi.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(failure["state"] == "Stopped" && failure["lastError"]["code"] == "InternalError",
+            "host failure is visible before worker publication");
+    result = failedApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                   R"(","beatOffset":"0/1"}})");
+    require(result["error"]["code"] == "InvalidPlaybackState", "host failure immediately rejects start");
+    require(failedApi.executeJson(R"({"type":"resumePlayback"})")["error"]["code"] == "InvalidPlaybackState" &&
+            failedApi.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"]["code"] ==
+                "InvalidPlaybackState",
+            "host failure immediately rejects resume and skip");
+    for (int i = 0; i < 80; ++i)
+        require(failedApi.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                "stop remains available before worker publication");
+    require(failedApi.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"]["code"] == "InternalError",
+            "stop cannot acknowledge an unconfirmed host failure");
+
     ScoreStream appendStream(":memory:", converter.capabilities());
     const auto initial = appendStream.applyScoreBatch({AppendMeasures{{{"4/4", {note}}}}}, 0);
     ScorePlaybackBoundary appendBoundary(appendStream);

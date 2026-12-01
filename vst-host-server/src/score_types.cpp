@@ -126,18 +126,7 @@ bool knownArticulation(const std::string& articulation)
 
 NotationCapabilities documentedHummingbirdCapabilities()
 {
-    NotationCapabilities result;
-    result.singleNoteArticulations.insert("normal");
-    for (char letter : std::string("ABCDEFG"))
-        for (const auto* accidental : {"", "#", "b"})
-            for (int octave = -2; octave <= 8; ++octave)
-            {
-                const auto name = std::string(1, letter) + accidental + std::to_string(octave);
-                const auto p = singleNotePitch(name);
-                // Manual p.16: Normal Key E3–C7; E1 = MIDI 40.
-                if (p && *p >= 64 && *p <= 108) result.singleNotes.insert(name);
-            }
-    return result;
+    return {};
 }
 
 bool validPositionOffset(const std::string& value, const std::string& timeSignature)
@@ -156,6 +145,12 @@ bool validTempoPositionOffset(const std::string& value, const std::string& timeS
     const auto left = multiply(offset.numerator, signature.denominator);
     const auto right = multiply(multiply(signature.numerator, "4"), offset.denominator);
     return left == right || lessUnsigned(left, right);
+}
+
+bool validNoteDuration(const std::string& value)
+{
+    Fraction duration;
+    return fraction(value, duration) && !duration.negative && duration.numerator != "0";
 }
 
 int compareOffsets(const std::string& a, const std::string& b)
@@ -190,8 +185,7 @@ std::vector<ValidationError> validateMeasure(
         else if (!validPositionOffset(note.beatOffset, measure.data.timeSignature))
             fail("beat offset outside measure");
 
-        Fraction duration;
-        if (!fraction(note.duration, duration) || duration.negative || duration.numerator == "0")
+        if (!validNoteDuration(note.duration))
             fail("invalid duration");
 
         if (note.kind == "chord")

@@ -17,9 +17,8 @@ void require(bool condition, const char* message)
 int main()
 {
     const auto documented = documentedHummingbirdCapabilities();
-    require(documented.singleNotes.contains("E3") && documented.singleNotes.contains("C7") &&
-            !documented.singleNotes.contains("D#3") && !documented.singleNotes.contains("C#7") &&
-            documented.chords.empty(), "documented Normal Key range without guessed chords");
+    require(documented.singleNotes.empty() && documented.chords.empty(),
+            "no unverified score pitches or chords");
     const NotationCapabilities capabilities{
         {{"C", {"strumDown", "invented"}}}, {"C4", "not-a-note", "C9", "Cb-2"}, {"normal"}
     };
