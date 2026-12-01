@@ -190,6 +190,9 @@ if(BUILD_TESTING)
   add_test(NAME humming_vst_default_startup COMMAND humming_vst_default_startup_test
     "$<TARGET_FILE:humming_vst_test_host>" "${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_executable(humming_vst_state_validation_test tests/vst_state_validation.cpp)
+  target_link_libraries(humming_vst_state_validation_test PRIVATE humming_plugin_render)
+  add_test(NAME humming_vst_state_validation COMMAND humming_vst_state_validation_test)
   add_executable(humming_vst_safe_transport_test tests/vst_safe_transport.cpp)
   target_link_libraries(humming_vst_safe_transport_test PRIVATE humming_score_commands)
   target_compile_definitions(humming_vst_safe_transport_test PRIVATE

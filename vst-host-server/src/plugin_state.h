@@ -24,6 +24,7 @@ bool capturePluginState(juce::AudioProcessor& plugin, const PluginRender& render
                         juce::MemoryBlock& state);
 // The caller must hold the cooperative lock for the state file.
 PluginStateWriteResult writePluginState(const juce::MemoryBlock& state, const juce::File& file);
+PluginStateWriteResult writeVst3HostState(const juce::MemoryBlock& state, const juce::File& file);
 bool savePluginState(juce::AudioProcessor& plugin, const juce::File& file,
                      const PluginRender& render);
 }

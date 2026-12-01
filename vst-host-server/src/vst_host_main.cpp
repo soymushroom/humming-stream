@@ -234,7 +234,7 @@ public:
                                     (GetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", failure, 2) == 1 &&
                                      failure[0] == L'1'))
                                     return humming::PluginStateWriteResult(false);
-                                return humming::writePluginState(block, file);
+                                return humming::writeVst3HostState(block, file);
                             }, server_->playback(), captureGate_.get());
                     }
                     else if (wchar_t semaphore[256]{};
@@ -260,13 +260,13 @@ public:
                                     return humming::PluginStateWriteResult{
                                         false, "PluginStateRecoveryRequired", "synthetic recovery"};
                                 }
-                                return humming::writePluginState(block, file);
+                                return humming::writeVst3HostState(block, file);
                             }, server_->playback(), captureGate_.get());
                     }
                     else
 #endif
                         state_ = std::make_unique<humming::PluginStateCoordinator>(
-                            *plugin_, *render_, stateFile_, humming::writePluginState,
+                            *plugin_, *render_, stateFile_, humming::writeVst3HostState,
                             server_->playback(), captureGate_.get());
                     if (serve_)
                     {
