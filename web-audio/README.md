@@ -1,0 +1,79 @@
+# Browser PCM receiver
+
+This is a UI-independent ES module for the provisional
+[`#9` PCM contract](../docs/pcm-stream-contract.md). Serve it from localhost
+over HTTP (or another secure context accepted by the host's Origin policy).
+It has no runtime dependencies. A future UI must call `start()` from a user
+gesture so the browser permits audio playback:
+
+```js
+import { PcmClient } from "./src/pcm-client.js";
+
+const pcm = new PcmClient({
+  onState: ({ state, message }) => console.log(state, message)
+});
+await pcm.start();
+// Later: await pcm.stop();
+// To reconnect, call start() again from a user gesture.
+```
+
+`start()` prepares the audio context and opens a socket; `playing` is reported
+only after the subscription acknowledgement, not after the first audio sample.
+`stop()` closes the socket and context. A socket close, rejected subscription,
+invalid or overlapping block, processor failure, or capacity overflow reports
+`error` and closes the session. A manual `start()` discards all old samples and
+uses its first block's position as the new baseline. No score or
+transport-control UI is included.
+
+The receiver requests a 48 kHz AudioContext and rejects any context reporting a
+different rate rather than changing pitch. Browser autoplay policy, secure
+context requirements, and hardware/browser resampling are outside this module.
+The worklet holds at most 8192 source frames by default; up to 16 blocks may also
+be in transit to it. Overload disconnects rather than growing these queues or
+silently shifting audio. WebSocket/browser-internal buffering is not controlled
+by this bound. Sparse future positions occupy only their actual samples, not the
+gap. After the first block arrives, each rendered frame advances the source
+position, including silence during gaps and underruns; data arriving after its
+playback time is discarded. Before the first block there is no position baseline.
+
+An empty ring for 2048 consecutive output frames (about 42.7 ms at 48 kHz)
+indicates an **unknown-data underrun**, not a known position gap. Advancing
+forever while packets remain a fixed amount late would otherwise cause permanent
+silence. The client closes the socket and context, reports
+`{state: "recovering", attempt, maxAttempts: 3, position}`, waits 100 ms and
+subscribes again. It makes at most three such attempts per manual `start()`;
+another underrun reports `error` and stops. A socket failure or rejected
+subscription also stops with `error`. `stop()` cancels pending recovery.
+
+Recovery is an explicit timeline discontinuity: output is silent while
+disconnected, and source positions skipped during that interval are not
+reconstructed as timed silence. The new session uses the first arriving block's
+position, but never below the old rendered position (`position` is a decimal
+frame-index string). Earlier samples are discarded, so already-consumed
+positions cannot be played again. In contrast, if a later block is already
+queued, its known gap is filled in full with silence, however long, and does not
+trigger recovery. An empty ring cannot distinguish a delayed packet from
+interrupted PCM production; the bounded recovery and final error are intentional in both
+cases. A subscription acknowledgement reports `playing` even if no PCM has
+arrived yet; it does not assert audible recovery.
+
+## Verification
+
+With Node.js 24:
+
+```powershell
+cd web-audio
+npm test
+node .\browser-test\run.js
+```
+
+The browser test runs Chrome headless with a uniquely named disposable profile
+inside this directory, a synthetic localhost WebSocket server and an
+`OfflineAudioContext`. It does not open an audio output device. Set `CHROME_PATH`
+to select a Chrome executable. It tests the real browser WebSocket decoder and
+AudioWorklet together, including same-rate delayed data and a new recovery
+baseline; the client's bounded reconnect lifecycle is covered separately with mocks.
+Real output devices and real VST plugins are not tested. During safe stopped-state
+acquisition, the host continues to publish silent PCM and advance its sample
+position, then resumes plugin rendering before the state writer finishes.
+The synthetic browser test does not verify this actual-host save integration.
