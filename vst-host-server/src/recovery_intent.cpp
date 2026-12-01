@@ -7,10 +7,13 @@
 #include <climits>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace humming
 {
+static_assert(std::is_nothrow_move_assignable_v<RecoveryIntentResult>);
+static_assert(std::is_nothrow_move_constructible_v<RecoveryWriteResult>);
 namespace
 {
 class FileHandle
@@ -322,20 +325,30 @@ RecoveryIntentResult createIntent(const std::filesystem::path& target
 }
 }
 
-RecoveryPathStatus inspectRecoveryPath(const std::filesystem::path& path)
+namespace
 {
-    RecoveryPathStatus result;
-    result.path = path;
-    if (path.native().find(L'\0') != std::wstring::npos || !path.is_absolute())
-    { result.error = ERROR_BAD_PATHNAME; return result; }
-    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
-    { result.presence = RecoveryPathPresence::present; return result; }
+void refreshRecoveryPath(RecoveryPathStatus& result) noexcept
+{
+    result.presence = RecoveryPathPresence::unknown;
+    result.error = ERROR_SUCCESS;
+    if (result.path.native().find(L'\0') != std::wstring::npos || !result.path.is_absolute())
+    { result.error = ERROR_BAD_PATHNAME; return; }
+    if (GetFileAttributesW(result.path.c_str()) != INVALID_FILE_ATTRIBUTES)
+    { result.presence = RecoveryPathPresence::present; return; }
     result.error = GetLastError();
     if (result.error == ERROR_FILE_NOT_FOUND || result.error == ERROR_PATH_NOT_FOUND)
     {
         result.presence = RecoveryPathPresence::missing;
         result.error = ERROR_SUCCESS;
     }
+}
+}
+
+RecoveryPathStatus inspectRecoveryPath(const std::filesystem::path& path)
+{
+    RecoveryPathStatus result;
+    result.path = path;
+    refreshRecoveryPath(result);
     return result;
 }
 
@@ -782,6 +795,7 @@ RecoveryWriteResult writeTransaction(const std::filesystem::path& target,
     paths.backup = paths.directory / L"backup";
     paths.restore = paths.directory / L"restore";
     paths.resolution = paths.directory / L"resolution";
+    result.paths = inspectRecoveryPaths(paths);
     auto phase = RecoveryTransactionPhase::intent;
     try
     {
@@ -841,7 +855,7 @@ RecoveryWriteResult writeTransaction(const std::filesystem::path& target,
         result.detail.exceptionPhase = phase;
         result.detail.stage = "exception";
     }
-    result.paths = inspectRecoveryPaths(paths);
+    for (auto& path : result.paths) refreshRecoveryPath(path);
     return result;
 }
 }
