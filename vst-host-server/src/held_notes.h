@@ -10,6 +10,7 @@ struct HeldNote
     ScoreNote note;
     // Internal exact beat duration remaining at the destination.
     std::string remainingDuration;
+    std::size_t noteIndex;
 };
 struct HeldNotes
 {

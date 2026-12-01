@@ -45,11 +45,12 @@ HummingbirdProfile parse(const YAML::Node& root)
 {
     keys(root, {"schemaVersion", "instrumentId", "midi", "notationMappings",
                 "logicalActions", "articulations"});
-    if (root["schemaVersion"].as<int>() != 1) throw std::invalid_argument("unsupported profile version");
+    if (root["schemaVersion"].as<int>() != 2)
+        throw std::invalid_argument("unsupported profile version; version 1 pitch ranges must not be migrated automatically");
     expect(root["instrumentId"], "hummingbird");
 
     const auto midi = root["midi"];
-    keys(midi, {"channel", "velocity", "stageGapMs", "singleNoteRange", "chordShapeKeys",
+    keys(midi, {"channel", "velocity", "stageGapMs", "singleNoteMappings", "chordShapeKeys",
                 "strumKeys", "controllers", "controllerValues"});
     HummingbirdProfile result;
     result.channel = midi["channel"].as<int>();
@@ -58,10 +59,10 @@ HummingbirdProfile parse(const YAML::Node& root)
     if (gap <= 0 || gap > std::numeric_limits<long long>::max() / 2000)
         throw std::invalid_argument("invalid stage gap");
     result.stageGap = std::chrono::microseconds(gap * 1000);
-    const auto range = midi["singleNoteRange"];
-    keys(range, {"min", "max"});
-    result.singleMinPitch = range["min"].as<int>();
-    result.singleMaxPitch = range["max"].as<int>();
+    const auto pitches = midi["singleNoteMappings"];
+    uniqueKeys(pitches);
+    if (pitches.size() != 0)
+        throw std::invalid_argument("single-note pitch mappings are not yet supported");
     keys(midi["controllers"], {"autoSustain"});
     if (midi["controllers"]["autoSustain"].as<int>() != 54)
         throw std::invalid_argument("unsupported Auto Sustain controller");

@@ -16,6 +16,7 @@ struct Pending
     ScorePosition start;
     ScoreNote note;
     Rational end;
+    std::size_t noteIndex;
 };
 }
 
@@ -45,22 +46,33 @@ HeldNotes findHeldNotes(ScoreStream& stream, const ScorePosition& destination,
             Rational(Integer(4), Integer(1));
         const auto boundary = atTarget ? barStart + Rational::parse(destination.beatOffset) : endOfBar;
         std::erase_if(active, [&](const Pending& note) { return note.end <= boundary; });
-        for (const auto& note : measure.data.notes)
+        for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
         {
+            const auto& note = measure.data.notes[i];
+            const bool validOffset = validPositionOffset(note.beatOffset, measure.data.timeSignature);
+            if (!validOffset || !validNoteDuration(note.duration))
+            {
+                ScoreError error("InvalidScore", "invalid saved score",
+                                 {{measure.id, i, validOffset ? "invalid duration" : "invalid beat offset"}});
+                error.revision = snapshot->revision;
+                if (validOffset) error.position = ScorePosition{measure.id, note.beatOffset};
+                throw error;
+            }
             if (atTarget && compareOffsets(note.beatOffset, destination.beatOffset) >= 0) continue;
             auto start = barStart + Rational::parse(note.beatOffset);
             auto end = start + Rational::parse(note.duration);
             if (end <= boundary) continue;
             if (active.size() >= maxActiveNotes)
                 throw ScoreError("PlaybackLimitReached", "active note limit reached");
-            active.push_back({{measure.id, note.beatOffset}, note, std::move(end)});
+            active.push_back({{measure.id, note.beatOffset}, note, std::move(end), i});
         }
         if (atTarget)
         {
             HeldNotes result{expectedRevision, {}};
             result.notes.reserve(active.size());
             for (auto& note : active)
-                result.notes.push_back({std::move(note.start), std::move(note.note), (note.end - boundary).text()});
+                result.notes.push_back({std::move(note.start), std::move(note.note),
+                                        (note.end - boundary).text(), note.noteIndex});
             return result;
         }
         const auto next = stream.skipPosition(current, SkipDirection::next, 1);

@@ -36,7 +36,7 @@ ScorePlaybackBoundary::ScorePlaybackBoundary(ScoreStream& stream, RenderFence& f
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
 {
     auto lease = std::make_unique<LockedLease>(mutex_, fence_);
-    synchronizeClock();
+    if (!hostFailed_.load(std::memory_order_acquire)) synchronizeClock();
     lease->guard = control_.editGuard();
     return lease;
 }
@@ -45,6 +45,10 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
     return std::make_unique<LockedLease>(mutex_, fence_);
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
+{
+    return acquireWorkerLease();
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStatusLease()
 {
     return acquireWorkerLease();
 }
@@ -62,9 +66,47 @@ void ScorePlaybackBoundary::synchronizeClock()
             const auto rendered = static_cast<std::int64_t>(samples - preRoll_);
             control_.acknowledgeRenderBoundary(*next, clock_->lastRenderedMeasure(clockOrigin_, rendered));
         }
+        clockSyncedSamples_ = samples;
     }
 }
-PlaybackStatus ScorePlaybackBoundary::status() { return {name(control_.state()), control_.position()}; }
+void ScorePlaybackBoundary::retireClockLocked()
+{
+    if (!clock_) return;
+    // At most one plugin block can be in flight; keep its timeline until service
+    // consumes its acknowledgement, without applying it to the new transport.
+    retiredClock_ = std::move(clock_);
+    retiredClockOrigin_ = std::move(clockOrigin_);
+    retiredEpoch_ = clockEpoch_;
+    retiredPreRoll_ = preRoll_;
+    retiredConfirmedSamples_ = clockConfirmedSamples_;
+}
+PlaybackStatus ScorePlaybackBoundary::status()
+{
+    if (hostFailed_.load(std::memory_order_acquire))
+        return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
+                ScoreError("InternalError", "plugin processing failed; restart required")};
+    const bool reportedStop = control_.state() == PlaybackState::Stopped && !lastError_;
+    return {name(control_.state()), confirmedPositionEnabled_ && !reportedStop ? confirmedPosition_ : control_.position(), lastError_};
+}
+std::string ScorePlaybackBoundary::errorMessage() const
+{
+    if (hostFailed_.load(std::memory_order_acquire)) return "plugin processing failed; restart required";
+    std::lock_guard lock(mutex_);
+    return lastError_ ? lastError_->what() : "";
+}
+void ScorePlaybackBoundary::failLocked(const ScoreError& error)
+{
+    const bool wasStopped = control_.state() == PlaybackState::Stopped;
+    lastError_ = error;
+    clearErrorOnStop_ = false;
+    control_.failStop(confirmedPositionEnabled_ ? confirmedPosition_ : control_.position());
+    waitingTail_.reset();
+    clock_.reset();
+    if (fence_) fence_->suspend();
+    stopSettled_.store(false, std::memory_order_release);
+    renderState_.store(PlaybackState::Stopped, std::memory_order_release);
+    if (!wasStopped) generation_.fetch_add(1, std::memory_order_release);
+}
 bool ScorePlaybackBoundary::room() const noexcept
 {
     return write_.load(std::memory_order_relaxed) - read_.load(std::memory_order_acquire) < capacity;
@@ -79,10 +121,12 @@ void ScorePlaybackBoundary::publish(PlaybackEffects effects) noexcept
 }
 void ScorePlaybackBoundary::start(const ScorePosition& position)
 {
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
     waitingTail_.reset();
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }
 void ScorePlaybackBoundary::pause()
@@ -93,6 +137,8 @@ void ScorePlaybackBoundary::pause()
 }
 void ScorePlaybackBoundary::resume()
 {
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     PlaybackEffects effects;
     if (!control_.resume(effects)) throw ScoreError("InvalidPlaybackState", "cannot resume");
@@ -100,18 +146,22 @@ void ScorePlaybackBoundary::resume()
 }
 void ScorePlaybackBoundary::stop()
 {
+    if (hostFailed_.load(std::memory_order_acquire)) return;
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.stop();
+    clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     stopSettled_.store(false, std::memory_order_release);
     publish(effects);
 }
 void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
 {
+    if (hostFailed_.load(std::memory_order_acquire) || lastError_)
+        throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
-    if (fence_) { fence_->suspend(); clock_.reset(); }
+    if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }
 ScorePosition ScorePlaybackBoundary::nextUnrenderedPosition()
@@ -160,6 +210,9 @@ void ScorePlaybackBoundary::configureClockLocked(const ReadAhead& snapshot, cons
     clockOrigin_ = origin;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = preRollSamples;
+    ++clockEpoch_;
+    clockSyncedSamples_ = 0;
+    clockConfirmedSamples_ = 0;
     clock_ = std::move(clock);
     fence_->reset(preRollSamples + static_cast<std::uint64_t>(length));
     fence_->resume();
@@ -247,6 +300,9 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = 0;
+    ++clockEpoch_;
+    clockSyncedSamples_ = 0;
+    clockConfirmedSamples_ = 0;
     clock_ = std::move(clock);
     fence_->reset(static_cast<std::uint64_t>(length));
     publish({});

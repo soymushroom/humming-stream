@@ -10,6 +10,7 @@ struct PlaybackStatus
 {
     std::string state;
     std::optional<ScorePosition> position;
+    std::optional<ScoreError> lastError;
 };
 
 struct PlaybackLease
@@ -28,6 +29,7 @@ public:
     virtual std::unique_ptr<PlaybackLease> acquireEditLease() = 0;
     // Stop can proceed even when no current score position is available.
     virtual std::unique_ptr<PlaybackLease> acquireStopLease() { return acquireEditLease(); }
+    virtual std::unique_ptr<PlaybackLease> acquireStatusLease() { return acquireEditLease(); }
     virtual PlaybackStatus status() = 0;
     virtual void start(const ScorePosition&) = 0;
     virtual void pause() { throw ScoreError("PlaybackUnavailable", "playback engine is not implemented"); }

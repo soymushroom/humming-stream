@@ -39,6 +39,13 @@ PlaybackEffects ScorePlaybackControl::stop()
     return result;
 }
 
+PlaybackEffects ScorePlaybackControl::failStop(std::optional<ScorePosition> position)
+{
+    auto result = state_.stop(std::move(position));
+    startedThrough_.reset();
+    return result;
+}
+
 PlaybackEffects ScorePlaybackControl::skip(SkipDirection direction, std::size_t count)
 {
     if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");

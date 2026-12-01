@@ -5,10 +5,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace humming
 {
+class MidiScheduleCapacityError : public std::invalid_argument
+{
+public:
+    using std::invalid_argument::invalid_argument;
+};
+
 // The control thread resolves musical positions and tempo to absolute sample
 // positions, including enough pre-roll before the first onset.
 struct TimedScoreNote

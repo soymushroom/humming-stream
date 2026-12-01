@@ -31,15 +31,15 @@ production-scale sizing results.
 
 The score validator accepts compact fraction strings and checks note starts against
 the time signature exactly, without requiring the note end to fit inside the measure.
-Supported notation is supplied explicitly via `NotationCapabilities`; no
-unverified Hummingbird chord mapping is assumed.
-The server exposes only single-note Normal Key notation in the documented
-E3–C7 range (Hummingbird manual p.16); no chord is exposed until its mapping is
-verified. This describes input capability, not a claim that playback is verified.
-Single notes require an uppercase A–G, optional ASCII `#` or `b`, and an octave
-in the Hummingbird convention (`E1` corresponds to MIDI 40), in addition to
-being present in the supplied capabilities. The representable MIDI range is
-0–127; the profile must further restrict this to its verified Normal Key range.
+Supported notation is supplied explicitly via `NotationCapabilities`. The
+bundled Hummingbird profile and the ordinary server currently expose no single
+notes or chords: Normal Key labels alone do not establish score pitch.
+Profile schema version 2 requires an empty `singleNoteMappings` until explicit
+score-pitch mapping and legacy-score handling are implemented. Version 1
+profiles are rejected rather than interpreting their key ranges as pitches.
+Existing scores remain readable, but unverified single notes cannot be played
+with the bundled profile. Programmatically supplied synthetic test profiles
+still use the old key-label conversion and must not be used as verified mappings.
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.

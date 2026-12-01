@@ -67,6 +67,43 @@ The single-key candidates produced different audio, but key 32 did not simply
 match the E-shaped User Chord 1 shown in the GUI. Selection, root and shape
 interaction for User Chords are not established by these observations.
 
+## User Chord and shape ordering
+
+The same diagnostic also accepts `--user-chord` and `--user-chord2`. Each
+run restores the same saved state in a new process. After CC 54 = 127 and
+CC 24 = 0 at 60 seconds, it sends CC 120 = 0 at 600 ms before each Strum,
+a candidate selection NoteOn at -200 ms and NoteOff at -100 ms, and Strum 1
+(48) NoteOn at onset and NoteOff after one second. In the second and fourth
+cases only, shape 1 (113) is pressed at -100 ms and released at Strum onset.
+The Strums start at 61, 66, 71 and 76 seconds. Velocity is 100; CC 120 = 0
+is also sent at 83.5 seconds. The candidate sequences are:
+
+| Mode | Selection keys in order |
+| --- | --- |
+| `--user-chord` | 32, 32, 25, 25 |
+| `--user-chord2` | 25, 25, 32, 32 |
+
+In the recorded runs, all four selection intervals per run had zero stereo
+peak. The six strongest local peaks between 70 and 1000 Hz were computed
+from the channel mean, 0.1–0.9 seconds after each Strum, with a Hann window
+and 131072-point FFT. The following lists selected prominent components:
+
+| Run and selection | Without shape key (Hz) | With shape 1 (Hz) |
+| --- | --- | --- |
+| First run, 32 then 32 | 104.0, 262.2, 310.9, 414.9 | 104.0, 261.8, 311.3, 415.3 |
+| First run, 25 then 25 | 104.0, 311.6, 414.9, 494.0 | 137.7, 276.9, 330.0, 415.3 |
+| Second run, 25 then 25 | 138.1, 277.2, 330.0, 415.3 | 137.7, 277.2, 415.6, 554.4 |
+| Second run, 32 then 32 | 137.7, 276.9, 349.4, 415.6 | 104.0, 262.2, 311.6, 414.9 |
+
+Without a shape key, the later candidate in each run retained prominent
+components near the previous candidate's range; pressing shape 1 changed the
+subsequent components. These observations indicate an ordering interaction,
+not proof of the selected chord, root, shape or its MIDI mapping. The initial
+shape in each restored state was not independently established, individual
+strings were not isolated, and both `PresetSlotManager` and `VirtualUnlock`
+messages occurred with unknown cause and effect. Further GUI-correlated tests
+are required before publishing User Chord mappings.
+
 The CSV stores each block's starting sample, stereo RMS and peak. The companion
 `.f32` contains interleaved stereo float32 PCM starting at the first CSV
 sample. Both output paths must be new; keep the state and generated audio
