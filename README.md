@@ -131,6 +131,25 @@ GUIなしのMCPホストはstdin EOFで受理済み保存の完了を待って�
 
 この追記も待機中なら自動開始の対象です。保存済み小節の一覧は`{"type":"listMeasures","limit":100}`で取得し、返された小節IDと`beatOffset: "0/1"`などの位置で明示startします。IDはクライアントが追加要求に割り当てるものではありません。
 
+編集には完成形の小節を送ります。まず`stopPlayback`を送り、新しい`getPlaybackStatus`で停止状態とrevisionを取得します。次は**前節で作成した空小節だけ**を`3/4`へ置換する例です。`firstMeasureId`は`listMeasures`で取得したIDへ、`expectedRevision`は取得した整数へ置き換えてください（前節の追記だけなら1）。`replacementMeasures`は差分ではなく全ノートを含む完成形であり、実データへ空配列の例をそのまま送るとノートを消すので使用しません。
+
+```json
+{
+  "type": "applyScoreBatch",
+  "expectedRevision": 1,
+  "operations": [
+    {
+      "op": "replaceMeasureRange",
+      "firstMeasureId": "<listMeasuresで取得した空小節のID>",
+      "measureCount": 1,
+      "replacementMeasures": [{"timeSignature": "3/4", "notes": []}]
+    }
+  ]
+}
+```
+
+取得は`{"type":"getMeasure","measureId":"<実際の小節ID>"}`です。置換後も同じIDで内容を確認します。古いrevisionの拒否後は譜面とstatusを再取得し、新しい要求を作ります。MCPでも`applyScoreBatch`へ`type`以外の同じ引数を渡します。
+
 保存済み譜面の明示開始例です。`measureId`は取得した実際のIDに置き換えます。初回追記の自動開始と重ねて送らないでください。
 
 ```json
@@ -227,7 +246,11 @@ for (const [label, run] of [
 
 追加の担当者報告（証跡ID `kontakt-browser-09R3Vf`）では、実Kontaktからmainと同一のPcmClient / AudioWorkletへ接続し、実ChromeのStartクリックで開始しました。私的なE2 / normal、新規DB・状態コピー限定で、463 packet / 231424出力framesを記録し、非ゼロ出力と送受・出力の同一peakを確認しています。この成功runではgap / invalid / drop / underrun / recoveryがすべて0、stop後のコピー保存とホスト終了は成功し、元hashは不変でした。ただしChromeは`--mute-audio`で、OS機器設定は変更せず、**物理スピーカーでの聴取は未実施**です。
 
-これは**一鍵・同一状態に限る観測**です。チューニング / 移調GUIの具体値は独立記録されておらず、全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。上記成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。GUIウィンドウが開くこと、形式的に状態復元できること、UIの模擬試験が通ることも、実音検証の代わりにはなりません。
+初回GUIの確認では、Kontakt子editorの遅れた拡大にホスト外枠が追従せず、client高さ89pxに対しeditor679pxとなる表示切れを発見しました。[PR #39](https://github.com/soymushroom/humming-stream/pull/39)は子boundsの変更へ追従する修正で、production-hostの遅延拡大・縮小回帰を含むGUI / 起動6試験がDebug / Releaseとも通過しています。修正版の実Kontakt freshコピー（`kontakt-gui-inspect-0sSgfZ`）もclient743px = editor679px + 安全panel64pxとなり、明示stop後のGUI close保存・終了0と元hash不変を確認しました。#39の統合前の版では、このGUI手順の表示に支障があります。
+
+別の読取り試行でMaster Tune `440.00 Hz`とInstrument Tune `0.00`を写真確認しました。別MIDI transpose画面は未確認で、「移調なし」「全設定確認済み」とは断定しません。この試行はその後の歯車操作後にhelperの通常閉鎖が失敗し、自分の状態コピーhostだけを終了したため、正常終了の証拠から除外しています。前段のfreshコピーの正常終了とは別の試行です。
+
+これは**一鍵・同一状態に限る観測**です。全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。上記成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。GUIウィンドウが開くこと、形式的に状態復元できること、UIの模擬試験が通ることも、実音検証の代わりにはなりません。
 
 パッチ・調律・移調・キー・奏法・保存状態を変えた運用者は、専用コピーで再検証します。候補音を孤立させたPCM測定、倍音との区別、NoteOff後の無音、stop / 保存 / 再起動後の再演を区別して記録し、ブラウザー出力と実スピーカーも別項目として確認してください。ホストがプラグインfingerprintや音色設定を自動的に保証するものではありません。
 
