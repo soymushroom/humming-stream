@@ -14,6 +14,13 @@ const measures = Array.from({ length: 12 }, (_, index) => {
     notes: index === 0
       ? [
           {
+            beatOffset: "0/1",
+            duration: "1/4",
+            kind: "singleNote",
+            notation: "C4",
+            articulation: "normal",
+          },
+          {
             beatOffset: "2/1",
             duration: "10/1",
             kind: "chord",
@@ -271,6 +278,8 @@ try {
   assert.ok(state.commands.some((command) => command.type === "listMeasures"));
   assert.ok(state.commands.filter((command) => command.type === "getMeasure").length === 12);
   assert.ok(state.commands.every((command) => !("requestId" in command)));
+  assert.equal(await page.locator(".note[data-active='true']").count(), 0,
+    "an unknown playback position must not activate notes at score start");
 
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await page.getByText("再生中").waitFor();

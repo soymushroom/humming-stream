@@ -54,24 +54,27 @@ export type NoteSegment = {
   active: boolean;
 };
 
+function reduced(numerator: bigint, denominator: bigint): Fraction {
+  let a = numerator < 0n ? -numerator : numerator;
+  let b = denominator;
+  while (b !== 0n) [a, b] = [b, a % b];
+  return { numerator: numerator / a, denominator: denominator / a };
+}
+
 export function fraction(value: string): Fraction {
   const match = /^(\d+)\/([1-9]\d*)$/.exec(value);
   if (!match) throw new Error(`Invalid score fraction: ${value}`);
-  return { numerator: BigInt(match[1]), denominator: BigInt(match[2]) };
+  return reduced(BigInt(match[1]), BigInt(match[2]));
 }
 
 export function add(a: Fraction, b: Fraction): Fraction {
-  return {
-    numerator: a.numerator * b.denominator + b.numerator * a.denominator,
-    denominator: a.denominator * b.denominator,
-  };
+  return reduced(a.numerator * b.denominator + b.numerator * a.denominator,
+    a.denominator * b.denominator);
 }
 
 export function subtract(a: Fraction, b: Fraction): Fraction {
-  return {
-    numerator: a.numerator * b.denominator - b.numerator * a.denominator,
-    denominator: a.denominator * b.denominator,
-  };
+  return reduced(a.numerator * b.denominator - b.numerator * a.denominator,
+    a.denominator * b.denominator);
 }
 
 export function compare(a: Fraction, b: Fraction): number {
@@ -80,16 +83,16 @@ export function compare(a: Fraction, b: Fraction): number {
 }
 
 export function ratio(value: Fraction): number {
-  return Number(value.numerator) / Number(value.denominator);
+  const whole = value.numerator / value.denominator;
+  const remainder = value.numerator % value.denominator;
+  const scale = 1n << 53n;
+  return Number(whole) + Number(remainder * scale / value.denominator) / Number(scale);
 }
 
 export function beatsPerMeasure(timeSignature: string): Fraction {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(timeSignature);
   if (!match) throw new Error(`Invalid time signature: ${timeSignature}`);
-  return {
-    numerator: BigInt(match[1]) * 4n,
-    denominator: BigInt(match[2]),
-  };
+  return reduced(BigInt(match[1]) * 4n, BigInt(match[2]));
 }
 
 export function normalizeMeasure(raw: unknown): Measure {
@@ -167,8 +170,12 @@ export function noteSegments(
         const visibleStart = compare(noteStart, start) < 0 ? start : noteStart;
         const visibleEnd = compare(noteEnd, end) > 0 ? end : noteEnd;
         const beats = beatsPerMeasure(measure.timeSignature);
-        const left = ratio(subtract(visibleStart, start)) / ratio(beats);
-        const width = ratio(subtract(visibleEnd, visibleStart)) / ratio(beats);
+        const offset = subtract(visibleStart, start);
+        const duration = subtract(visibleEnd, visibleStart);
+        const left = ratio({ numerator: offset.numerator * beats.denominator,
+          denominator: offset.denominator * beats.numerator });
+        const width = ratio({ numerator: duration.numerator * beats.denominator,
+          denominator: duration.denominator * beats.numerator });
         result[measureIndex].push({
           note,
           left: left * 100,

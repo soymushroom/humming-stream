@@ -42,6 +42,20 @@ try {
   assert.equal(isPlaybackStatus(playback), false, "missing lastError is not a successful status");
   assert.equal(isPlaybackStatus({ ...playback, lastError: null }), true);
   assert.equal(isPlaybackStatus({ ...playback, lastError: { code: "Bad" } }), false);
+  const { noteSegments } = await vite.ssrLoadModule("/src/model.ts");
+  const longScore = Array.from({ length: 300 }, (_, i) => ({
+    id: `m${i}`, orderKey: String(i), timeSignature: "4/4",
+    notes: [{ beatOffset: "1/1", duration: "1/1", kind: "singleNote", notation: "C4", articulation: "normal" }],
+  }));
+  const geometry = noteSegments(longScore, null);
+  assert.ok(geometry.every((segments) => segments.every((segment) =>
+    Number.isFinite(segment.left) && Number.isFinite(segment.width))),
+  "long scores must retain finite note geometry");
+  const denominator = `1${"0".repeat(400)}`;
+  const tinyMeasure = { ...longScore[0], timeSignature: `1/${denominator}`,
+    notes: [{ ...longScore[0].notes[0], beatOffset: "0/1", duration: `1/${denominator}` }] };
+  assert.equal(noteSegments([tinyMeasure], null)[0][0].width, 25,
+    "large rational components preserve the relative note width");
   api = new ScoreApi(`ws://127.0.0.1:${server.address().port}`);
   const connections = [];
   api.subscribe((connected) => connections.push(connected));

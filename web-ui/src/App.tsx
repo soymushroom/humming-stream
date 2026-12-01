@@ -70,12 +70,7 @@ function App() {
     }
     return 0;
   }, [measures, status?.position]);
-  const currentPosition = useMemo(
-    () => status?.position ?? (
-      measures[0] ? { measureId: measures[0].id, beatOffset: "0/1" } : null
-    ),
-    [measures, status?.position],
-  );
+  const currentPosition = status?.position ?? null;
   const noteSegmentsByMeasure = useMemo(
     () => noteSegments(measures, currentPosition),
     [currentPosition, measures],
