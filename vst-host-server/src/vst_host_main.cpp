@@ -17,6 +17,7 @@
 #include <io.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <new>
@@ -142,9 +143,12 @@ public:
         if (portSet && !serve) { fail("--port requires --serve or --mcp"); return; }
         try
         {
+            auto profile = humming::loadHummingbirdProfile(std::filesystem::path(profilePath.toWideCharPointer()));
+            const auto stages = profile.chordMappings.empty() ? 1 : 2;
+            const auto selectionSamples = static_cast<std::int64_t>(std::ceil(
+                static_cast<long double>(profile.stageGap.count()) * stages * 48000 / 1000000));
             playbackOptions_ = humming::PlaybackRuntimeOptions{
-                humming::loadHummingbirdProfile(std::filesystem::path(profilePath.toWideCharPointer())),
-                48000, 4800, 64, 4096};
+                std::move(profile), 48000, std::max<std::int64_t>(4800, selectionSamples), 64, 4096};
             captureGate_ = std::make_unique<humming::CaptureGate>();
         }
         catch (const std::exception& e) { fail(juce::String("invalid profile: ") + e.what()); return; }

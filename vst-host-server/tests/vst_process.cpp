@@ -953,7 +953,8 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     return ok;
 }
 
-bool safeMcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
+bool safeMcpRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd,
+                bool chordPreroll = false)
 {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
@@ -987,7 +988,43 @@ bool safeMcpRun(const std::wstring& host, const std::wstring& plugin, const std:
     startup.hStdInput = childIn;
     startup.hStdOutput = childOut;
     startup.hStdError = childOut;
-    const auto profile = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH).wstring();
+    auto profile = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH).wstring();
+    if (chordPreroll)
+    {
+        profile = (std::filesystem::path(cwd) / L"profile.yaml").wstring();
+        std::ofstream fixture{std::filesystem::path(profile)};
+        fixture << R"(schemaVersion: 2
+instrumentId: hummingbird
+midi:
+  channel: 5
+  velocity: 100
+  stageGapMs: 100
+  singleNoteMappings: {}
+  chordShapeKeys: {shape1: 19}
+  strumKeys: {fullDown: 40}
+  controllers: {autoSustain: 54}
+  controllerValues: {autoSustainOff: 127}
+notationMappings:
+  chords: {C: major}
+logicalActions:
+  singleNote:
+    instrumentSelection: {method: instrumentSelectKey, midiNote: 17}
+  major:
+    chordSelection: {method: chordRecognition, midiNotes: [17, 20, 24]}
+    shapeSelection: {method: keySwitch, midiNote: 19}
+articulations:
+  normal: {trigger: normalKey}
+  strumDown: {triggerKey: fullDown}
+)";
+        if (!fixture)
+        {
+            CloseHandle(childIn);
+            CloseHandle(parentIn);
+            CloseHandle(parentOut);
+            CloseHandle(childOut);
+            return false;
+        }
+    }
     std::wstring command = L"\"" + host + L"\" --plugin \"" + plugin + L"\" --profile \"" +
                            profile + L"\" --mcp --port " + std::to_wstring(ntohs(address.sin_port));
     Process process;
@@ -999,9 +1036,10 @@ bool safeMcpRun(const std::wstring& host, const std::wstring& plugin, const std:
     CloseHandle(childOut);
     if (!started) { CloseHandle(parentIn); CloseHandle(parentOut); return false; }
 
-    auto call = [&](int id, const char* name) {
+    auto call = [&](int id, const char* name, const std::string& arguments = "{}") {
         const auto request = std::string("{\"jsonrpc\":\"2.0\",\"id\":") + std::to_string(id) +
-            ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":{}}}\n";
+            ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" +
+            arguments + "}}\n";
         DWORD written = 0;
         if (!WriteFile(parentIn, request.data(), static_cast<DWORD>(request.size()), &written, nullptr) ||
             written != request.size()) return std::string{};
@@ -1025,6 +1063,18 @@ bool safeMcpRun(const std::wstring& host, const std::wstring& plugin, const std:
     const auto state = std::filesystem::path(cwd) / L"hummingbird_state.bin";
     const auto first = call(1, "savePluginState");
     bool ok = first.find("PluginStateNotStopped") != std::string::npos && !std::filesystem::exists(state);
+    if (chordPreroll)
+    {
+        const auto added = call(101, "applyScoreBatch",
+            R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"kind":"chord","notation":"C","articulation":"strumDown","beatOffset":"0/1","duration":"2/1"}]}]}]})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const auto status = call(102, "getPlaybackStatus");
+        const bool played = added.find("\"isError\"") == std::string::npos &&
+                            status.find("measureId") != std::string::npos &&
+                            status.find("lastError\\\": null") != std::string::npos;
+        if (!played) std::cerr << "100ms chord playback failed: " << added << status << '\n';
+        ok &= played;
+    }
     const auto stop = call(2, "stopPlayback");
     ok &= stop.find("\"isError\"") == std::string::npos && stop.find("\"result\"") != std::string::npos;
     std::string saved;
@@ -1174,8 +1224,10 @@ int wmain(int argc, wchar_t** argv)
     const bool mcpGuiOnly = argc == 5 && std::wstring(argv[4]) == L"--mcp-gui";
     const bool responseFailuresOnly = argc == 5 && std::wstring(argv[4]) == L"--response-failures";
     const bool editorResizeOnly = argc == 5 && std::wstring(argv[4]) == L"--editor-resize";
+    const bool chordPrerollOnly = argc == 5 && std::wstring(argv[4]) == L"--chord-preroll";
     if (argc != 4 && !guiFailureOnly && !safeHostOnly && !safeGuiOnly && !reentrantOnly &&
-        !recoveryOnly && !responseFailuresOnly && !mcpGuiOnly && !editorResizeOnly) return 1;
+        !recoveryOnly && !responseFailuresOnly && !mcpGuiOnly && !editorResizeOnly &&
+        !chordPrerollOnly) return 1;
     const auto cwd = std::filesystem::current_path() / (L"synthetic-host-" + std::to_wstring(GetCurrentProcessId()));
     if (!std::filesystem::create_directory(cwd)) return 1;
     const auto state = cwd / L"hummingbird_state.bin";
@@ -1191,9 +1243,9 @@ int wmain(int argc, wchar_t** argv)
         std::filesystem::remove_all(cwd);
         return ok ? 0 : 1;
     }
-    if (safeHostOnly)
+    if (safeHostOnly || chordPrerollOnly)
     {
-        const bool ok = safeMcpRun(argv[1], argv[2], cwd.wstring());
+        const bool ok = safeMcpRun(argv[1], argv[2], cwd.wstring(), chordPrerollOnly);
         std::filesystem::remove_all(cwd);
         return ok ? 0 : 1;
     }
