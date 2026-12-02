@@ -4,7 +4,8 @@ midi:
   channel: 1
   velocity: 100
   stageGapMs: 100
-  singleNoteMappings: {}
+  # Measured copied-state scope: docs/verification/issue-8-score-save-cycle.md.
+  singleNoteMappings: {E2: 64}
   chordShapeKeys: {}
   strumKeys: {}
   controllers:

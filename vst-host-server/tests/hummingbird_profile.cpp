@@ -30,9 +30,22 @@ int main() try
     const auto init = target.initialization();
     require(init.size() == 2 && init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto capabilities = target.capabilities();
-    require(capabilities.chords.empty() && capabilities.singleNotes.empty(), "target capabilities");
+    require(capabilities.chords.empty() && capabilities.singleNotes == std::set<std::string>{"E2"} &&
+            capabilities.singleNoteArticulations == std::set<std::string>{"normal"},
+            "target exposes only the verified E2 normal setting");
+    const auto verifiedSingle = target.convert({"0/1", "1/1", "singleNote", "E2", "normal"});
+    require(verifiedSingle.size() == 4 && verifiedSingle[0].number == 40 &&
+            verifiedSingle[0].offset == std::chrono::milliseconds(-100) &&
+            verifiedSingle[2].message == MidiMessage::noteOn && verifiedSingle[2].number == 64 &&
+            verifiedSingle[2].channel == 1 && verifiedSingle[2].value == 100 &&
+            verifiedSingle[3].message == MidiMessage::noteOff && verifiedSingle[3].number == 64 &&
+            verifiedSingle[3].anchor == MidiAnchor::end, "verified E2 uses the measured input key");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "normal"}); },
             "unverified single pitch");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "C3", "normal"}); },
+            "unadopted comparison candidate");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E2", "strumDown"}); },
+            "single-note strum is not released");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumDown"}); }, "unverified chord");
     rejects([] { loadHummingbirdProfile("missing-profile.yaml"); }, "missing file");
 
