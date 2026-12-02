@@ -21,8 +21,9 @@ by this run. This result is therefore not a general preset/configuration claim.
 The private verification profile used channel 1, velocity 100, a 100 ms stage
 gap, single-instrument selection input 40, CC24 = 0 and CC54 = 127. Its only
 single-note mapping was scientific `E2` to input 64, with `normal` articulation.
-The bundled profile remains empty; this document does not activate that mapping
-or enable chord/single-note mixed playback.
+At the time of this experiment the bundled profile remained empty. The later
+limited adoption below does not extend this measurement to other settings or
+enable chord/single-note mixed playback.
 
 ## Executed sequence
 
@@ -106,3 +107,24 @@ articulations, chord selection/shape, chord/single-note pitch agreement,
 browser output and physical speakers are not established by this run.
 `PresetSlotManager` / `VirtualUnlock` diagnostics remain unexplained.
 Generated state and raw PCM remain outside Git.
+
+## Limited bundled-profile adoption
+
+The bundled schema-version-2 profile adopts only scientific `E2` / `normal`
+to input 64, using the channel, velocity, selection gap, selection key and
+controller values recorded above. The evidence is the isolated three-trial
+input-64 periodicity in [the pitch record](issue-12-single-pitch.md), the
+known-frequency calibration and repeated save/restore score cycle here.
+It is not a MIDI-number or key-label octave conversion.
+
+Capabilities expose only that explicit spelling and articulation, without a
+continuous range. Other pitches, aliases, chord mappings, single-note strums
+and mixed playback are not released. Untagged or unknown-notation existing
+DBs remain read-only for single-note changes and reject their single-note
+playback; this adoption does not reinterpret or migrate them.
+
+This is an operational gate for the measured saved configuration, not a
+claim for every preset with the same displayed name. Operators must reverify
+after changing the patch, tuning, transposition, key assignments, articulation
+or saved plugin configuration. The application adds no validation flag,
+fingerprint or startup prompt and continues to trust saved plugin state.
