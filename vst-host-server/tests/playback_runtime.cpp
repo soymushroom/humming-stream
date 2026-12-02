@@ -315,15 +315,18 @@ void targetProfileScheduling()
     require(init.size() == 2 && init[0].number == 24 && init[0].value == 0 &&
             init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto caps = server.commands().executeJson(R"({"type":"getNotationCapabilities"})");
-    require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
-            caps["singleNoteRange"].isVoid(), "unverified pitches are not advertised");
+    require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->size() == 1 &&
+            caps["singleNotes"][0] == "E2" && caps["singleNoteRange"]["min"] == "E2" &&
+            caps["singleNoteRange"]["max"] == "E2",
+            "only the verified pitch is advertised without an inferred range");
     const auto result = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]})");
     require(!result["error"].isVoid(), "unverified target pitch is rejected");
-    const auto empty = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
-    require(static_cast<int>(empty["revision"]) == 1, "rejected pitch leaves revision unchanged");
+    const auto verified = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E2","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(verified["revision"]) == 1,
+            "verified pitch is accepted and rejected pitch leaves revision unchanged");
     const auto fallback = ServerComposition(":memory:").commands().executeJson(R"({"type":"getNotationCapabilities"})");
     require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
-            fallback["singleNoteRange"].isVoid(), "fallback does not advertise unverified pitches");
+            fallback["singleNoteRange"].isVoid(), "fallback does not advertise profile-only pitches");
 
     ScoreStream legacy(":memory:", NotationCapabilities{{}, {"E3"}, {"normal"}});
     const auto id = legacy.applyScoreBatch({AppendMeasures{{{"4/4", {
