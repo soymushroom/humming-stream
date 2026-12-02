@@ -30,21 +30,24 @@ int main() try
     const auto init = target.initialization();
     require(init.size() == 2 && init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto capabilities = target.capabilities();
-    require(capabilities.chords.empty() && capabilities.singleNotes == std::set<std::string>{"E2"} &&
+    require(capabilities.chords.empty() && capabilities.singleNotes.size() == 45 &&
             capabilities.singleNoteArticulations == std::set<std::string>{"normal"},
-            "target exposes only the verified E2 normal setting");
-    const auto verifiedSingle = target.convert({"0/1", "1/1", "singleNote", "E2", "normal"});
-    require(verifiedSingle.size() == 4 && verifiedSingle[0].number == 40 &&
-            verifiedSingle[0].offset == std::chrono::milliseconds(-100) &&
-            verifiedSingle[2].message == MidiMessage::noteOn && verifiedSingle[2].number == 64 &&
-            verifiedSingle[2].channel == 1 && verifiedSingle[2].value == 100 &&
-            verifiedSingle[3].message == MidiMessage::noteOff && verifiedSingle[3].number == 64 &&
-            verifiedSingle[3].anchor == MidiAnchor::end, "verified E2 uses the measured input key");
-    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "normal"}); },
-            "unverified single pitch");
-    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "C3", "normal"}); },
-            "unadopted comparison candidate");
-    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E2", "strumDown"}); },
+            "target exposes Normal Key labels from E3 through C7");
+    const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
+    const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});
+    require(firstSingle.size() == 4 && firstSingle[0].number == 40 &&
+            firstSingle[0].offset == std::chrono::milliseconds(-100) &&
+            firstSingle[2].message == MidiMessage::noteOn && firstSingle[2].number == 64 &&
+            firstSingle[2].channel == 1 && firstSingle[2].value == 100 &&
+            firstSingle[3].message == MidiMessage::noteOff && firstSingle[3].number == 64 &&
+            firstSingle[3].anchor == MidiAnchor::end &&
+            lastSingle[2].number == 108 && lastSingle[3].number == 108,
+            "Normal Key boundaries map to their profile MIDI input values");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E2", "normal"}); },
+            "label below supported range");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "C#7", "normal"}); },
+            "label above supported range");
+    rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "strumDown"}); },
             "single-note strum is not released");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumDown"}); }, "unverified chord");
     rejects([] { loadHummingbirdProfile("missing-profile.yaml"); }, "missing file");
@@ -85,7 +88,7 @@ articulations:
     const auto mappedCapabilities = explicitNotes.capabilities();
     require(mappedCapabilities.singleNotes == std::set<std::string>{"C4", "Db4"} &&
             mappedCapabilities.singleNoteArticulations == std::set<std::string>{"normal"},
-            "only explicitly mapped scientific pitches are supported");
+            "only explicitly mapped key labels are supported");
     const auto single = explicitNotes.convert({"0/1", "1/1", "singleNote", "C4", "normal"});
     require(single.size() == 4 && single[0].role == MidiRole::selection && single[0].number == 17 &&
             single[0].offset == std::chrono::milliseconds(-10) &&
@@ -98,7 +101,7 @@ articulations:
     rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "C#4", "normal"}); },
             "an unmapped enharmonic spelling is not inferred");
     rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "D4", "normal"}); },
-            "missing pitch mapping");
+            "missing key-label mapping");
     rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "C4", "strumDown"}); },
             "mapped single-note strum");
 
@@ -126,7 +129,7 @@ articulations:
     rejects([&] { parseHummingbirdProfile(invalid); }, "invalid mapped MIDI key");
     invalid = fixture;
     invalid.replace(invalid.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {invalid: 11}");
-    rejects([&] { parseHummingbirdProfile(invalid); }, "invalid mapped pitch notation");
+    rejects([&] { parseHummingbirdProfile(invalid); }, "invalid mapped key-label notation");
     invalid = fixture;
     invalid.erase(invalid.find("  singleNoteMappings: {}\n"), 25);
     rejects([&] { parseHummingbirdProfile(invalid); }, "missing pitch mapping must not default");

@@ -54,6 +54,9 @@ int main()
     require(static_cast<int>(result["revision"]) == 1 && result["inserted"].isArray(), "append JSON");
     const auto id = (*result["inserted"].getArray())[0]["id"].toString().toStdString();
     require(!id.empty() && playback.changes == 1, "insert ID and publication notification");
+    result = call(R"({"type":"applyScoreBatch","expectedRevision":1,"requestId":"x","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] } ]})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
+            "score payload rejects requestId");
     result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     require(result["error"]["code"] == "RevisionConflict", "shared revision check");
     result = call(R"({"type":"getMeasure","measureId":")" + id + R"(","requestId":"x"})");
@@ -62,6 +65,9 @@ int main()
     require(result["measure"]["notes"][0]["duration"] == "5/1", "compact score response");
     result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[{"position":{"measureId":")" + id + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":1})");
     require(static_cast<int>(result["revision"]) == 2, "tempo update JSON");
+    result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[],"deletePoints":[],"expectedRevision":2,"requestId":"x"})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 2,
+            "tempo-map payload rejects requestId");
     playback.next = {id, "1/1"};
     result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2})");
     require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "1/1", "tempo uses next unrendered position");

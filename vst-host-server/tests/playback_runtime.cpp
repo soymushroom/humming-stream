@@ -269,42 +269,133 @@ void explicitMappingAndLegacyDatabase()
                 output[2].number == 11 && output[2].sampleOffset == 96,
                 "score runtime uses mapped input without deriving an octave");
     }
-    sqlite3* db = nullptr;
-    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy runtime fixture");
-    require(sqlite3_exec(db,
-        "ALTER TABLE metadata RENAME TO previous_metadata;"
-        "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
-        "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
-        "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK, "create untagged runtime fixture");
-    sqlite3_close(db);
-    {
-        ScoreStream stream(path, converter.capabilities());
-        PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
-        auto& api = runtime.commands();
-        require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
-                                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "legacy start is synchronously accepted");
-        std::array<RenderMidiEvent, 16> output{};
-        std::size_t written = 0;
-        std::uint32_t consumed = 0;
-        eventually([&] {
-            processedRender(runtime, 128, output, written, consumed);
-            for (std::size_t i = 0; i < written; ++i)
-                require(output[i].message != MidiMessage::noteOn, "legacy notation must emit no new NoteOn");
-            return !runtime.lastError().empty();
-        }, "legacy mapped notation is rejected before rendering");
-        const auto status = api.executeJson(R"({"type":"getPlaybackStatus"})");
-        require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation",
-                "legacy single-note failure is public");
-        const auto caps = api.executeJson(R"({"type":"getNotationCapabilities"})");
-        require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
-                caps["singleNoteRange"].isVoid(), "legacy DB does not advertise mapped single notes");
-        const auto saved = api.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
-        require(saved["measure"]["notes"][0]["notation"] == "C4" && stream.revision() == 1,
-                "failed legacy replay preserves original notation and revision");
-    }
     std::remove(path.c_str());
     std::remove((path + "-wal").c_str());
     std::remove((path + "-shm").c_str());
+
+    for (const auto& [kind, notation] : std::vector<std::pair<std::string, std::string>>{
+             {"untagged", ""}, {"scientific", "scientific-pitch-v1"},
+             {"unknown", "future-notation-v9"}})
+    {
+        const auto legacyPath = "legacy_" + kind + "_runtime.sqlite";
+        std::remove(legacyPath.c_str());
+        std::string legacyId;
+        {
+            ScoreStream fresh(legacyPath, converter.capabilities());
+            legacyId = fresh.applyScoreBatch({AppendMeasures{{{"4/4", {
+                {"0/1", "2/1", "singleNote", "C4", "normal"}}}}}}, 0).inserted[0].id;
+        }
+
+        sqlite3* db = nullptr;
+        require(sqlite3_open(legacyPath.c_str(), &db) == SQLITE_OK, "open legacy runtime fixture");
+        if (kind == "untagged")
+        {
+            require(sqlite3_exec(db,
+                "ALTER TABLE metadata RENAME TO previous_metadata;"
+                "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+                "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
+                "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "create untagged runtime fixture");
+        }
+        else
+        {
+            const auto update = "UPDATE metadata SET single_note_notation='" + notation + "' WHERE id=1";
+            require(sqlite3_exec(db, update.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+                    "set legacy runtime notation");
+        }
+        sqlite3_close(db);
+
+        {
+            ScoreStream stream(legacyPath, converter.capabilities());
+            for (const auto* offset : {"0/1", "1/1"})
+            {
+                bool rejected = false;
+                try
+                {
+                    prepareScorePlan(stream, converter, {legacyId, offset}, 2, 48000, 4800, 16,
+                                     PlanMode::startOrSeek);
+                }
+                catch (const ScoreError& error)
+                {
+                    rejected = error.code == "UnsupportedNotation" && error.revision == 1 &&
+                               error.position && error.position->measureId == legacyId &&
+                               error.position->beatOffset == "0/1" && error.details.size() == 1 &&
+                               error.details[0].measureId == legacyId &&
+                               error.details[0].noteIndex == 0;
+                }
+                require(rejected, "legacy note is rejected on start or held-note seek");
+            }
+            PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+            auto& api = runtime.commands();
+            require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + legacyId +
+                                    R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                    "legacy start is synchronously accepted");
+            std::array<RenderMidiEvent, 16> output{};
+            std::size_t written = 0;
+            std::uint32_t consumed = 0;
+            eventually([&] {
+                processedRender(runtime, 128, output, written, consumed);
+                for (std::size_t i = 0; i < written; ++i)
+                    require(output[i].message != MidiMessage::noteOn,
+                            "legacy notation must emit no new NoteOn");
+                return !runtime.lastError().empty();
+            }, "legacy mapped notation is rejected before rendering");
+            const auto status = api.executeJson(R"({"type":"getPlaybackStatus"})");
+            require(status["state"] == "Stopped" &&
+                    status["lastError"]["code"] == "UnsupportedNotation",
+                    "legacy single-note failure is public");
+            const auto caps = api.executeJson(R"({"type":"getNotationCapabilities"})");
+            require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
+                    caps["singleNoteRange"].isVoid(),
+                    "legacy DB does not advertise mapped single notes");
+            const auto saved = api.executeJson(R"({"type":"getMeasure","measureId":")" +
+                                               legacyId + R"("})");
+            require(saved["measure"]["notes"][0]["notation"] == "C4" &&
+                    stream.revision() == 1,
+                    "failed legacy replay preserves original notation and revision");
+            if (kind == "untagged")
+            {
+                require(status["position"].isVoid() &&
+                        static_cast<int>(status["lastError"]["revision"]) == 1 &&
+                        status["lastError"]["details"][0]["measureId"] == juce::String(legacyId) &&
+                        static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
+                        "legacy playback error identifies the unchanged note");
+                require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                        legacyId + R"(","beatOffset":"0/1"}})")["error"]["code"] ==
+                            "InvalidPlaybackState",
+                        "latched legacy failure rejects restart");
+                const auto edited = api.executeJson(
+                    R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+                    legacyId +
+                    R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+                require(static_cast<int>(edited["revision"]) == 2,
+                        "legacy score remains editable after playback failure");
+                const auto afterEdit = api.executeJson(R"({"type":"getPlaybackStatus"})");
+                require(static_cast<int>(afterEdit["revision"]) == 2 &&
+                        static_cast<int>(afterEdit["lastError"]["revision"]) == 1 &&
+                        afterEdit["lastError"]["code"] == "UnsupportedNotation",
+                        "legacy edit does not erase the failed snapshot");
+                require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                        "explicit stop acknowledges legacy failure");
+                eventually([&] {
+                    processedRender(runtime, 512, output, written, consumed);
+                    return api.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+                }, "legacy failure clears only after stop settles");
+                require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                        legacyId + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                        "corrected legacy score can start after acknowledgement");
+                eventually([&] {
+                    return processedRender(runtime, 128, output, written, consumed);
+                }, "corrected legacy score renders");
+                require(written == 0 && runtime.lastError().empty(),
+                        "corrected legacy score emits no failed MIDI");
+            }
+        }
+
+        std::remove(legacyPath.c_str());
+        std::remove((legacyPath + "-wal").c_str());
+        std::remove((legacyPath + "-shm").c_str());
+    }
 }
 
 void targetProfileScheduling()
@@ -315,79 +406,24 @@ void targetProfileScheduling()
     require(init.size() == 2 && init[0].number == 24 && init[0].value == 0 &&
             init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto caps = server.commands().executeJson(R"({"type":"getNotationCapabilities"})");
-    require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->size() == 1 &&
-            caps["singleNotes"][0] == "E2" && caps["singleNoteRange"]["min"] == "E2" &&
-            caps["singleNoteRange"]["max"] == "E2",
-            "only the verified pitch is advertised without an inferred range");
-    const auto result = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]})");
-    require(!result["error"].isVoid(), "unverified target pitch is rejected");
-    const auto verified = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E2","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(verified["revision"]) == 1,
-            "verified pitch is accepted and rejected pitch leaves revision unchanged");
+    require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->size() == 45 &&
+            caps["singleNoteRange"]["min"] == "E3" && caps["singleNoteRange"]["max"] == "C7",
+            "target advertises the complete Normal Key label range");
+    const auto accepted = server.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E3","articulation":"normal"},{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"C7","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(accepted["revision"]) == 1, "both Normal Key boundaries are writable");
+    for (const auto* notation : {"E2", "C#7"})
+    {
+        const auto rejected = server.commands().executeJson(
+            std::string(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":")") +
+            notation + R"(","articulation":"normal"}]}]}]})");
+        require(!rejected["error"].isVoid(), "out-of-range Normal Key label is rejected");
+    }
+    require(static_cast<int>(server.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            "rejected boundary writes do not advance revision");
     const auto fallback = ServerComposition(":memory:").commands().executeJson(R"({"type":"getNotationCapabilities"})");
     require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
             fallback["singleNoteRange"].isVoid(), "fallback does not advertise profile-only pitches");
 
-    ScoreStream legacy(":memory:", NotationCapabilities{{}, {"E3"}, {"normal"}});
-    const auto id = legacy.applyScoreBatch({AppendMeasures{{{"4/4", {
-        {"0/1", "2/1", "singleNote", "E3", "normal"}}}}}}, 0).inserted[0].id;
-    require(legacy.getMeasure(id).data.notes[0].notation == "E3", "legacy notation remains readable");
-    HummingbirdMidi converter(profile);
-    for (const auto* offset : {"0/1", "1/1"})
-    {
-        bool rejected = false;
-        try { prepareScorePlan(legacy, converter, {id, offset}, 2, 48000, 4800, 16, PlanMode::startOrSeek); }
-        catch (const ScoreError& error)
-        {
-            rejected = error.code == "UnsupportedNotation" && error.revision == 1 &&
-                       error.position && error.position->measureId == id &&
-                       error.position->beatOffset == "0/1" && error.details.size() == 1 &&
-                       error.details[0].measureId == id && error.details[0].noteIndex == 0;
-        }
-        require(rejected, "legacy note is rejected on start or held-note seek");
-    }
-    PlaybackRuntime legacyRuntime(legacy, {profile, 48000, 4800, 2, 16});
-    const auto started = legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                                               id + R"(","beatOffset":"0/1"}})");
-    require(started["error"].isVoid(), "legacy start reaches planning");
-    eventually([&] { return !legacyRuntime.lastError().empty(); }, "legacy planning is rejected");
-    std::array<RenderMidiEvent, 16> output{};
-    std::size_t written = 0;
-    std::uint32_t consumed = 0;
-    const auto status = legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
-    require(status["state"] == "Stopped" && status["position"].isVoid() &&
-            status["lastError"]["code"] == "UnsupportedNotation" &&
-            static_cast<int>(status["lastError"]["revision"]) == 1 &&
-            status["lastError"]["position"]["measureId"] == juce::String(id) &&
-            status["lastError"]["details"][0]["measureId"] == juce::String(id) &&
-            static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
-            "legacy failure is visible at the API boundary");
-    processedRender(legacyRuntime, 512, output, written, consumed);
-    require(written == 0, "rejected legacy plan emits no MIDI");
-    require(legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                                id + R"(","beatOffset":"0/1"}})")["error"]["code"] == "InvalidPlaybackState",
-            "latched failure rejects restart");
-    const auto edited = legacyRuntime.commands().executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
-        id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
-    require(static_cast<int>(edited["revision"]) == 2, "failed score remains editable");
-    const auto afterEdit = legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
-    require(static_cast<int>(afterEdit["revision"]) == 2 &&
-            static_cast<int>(afterEdit["lastError"]["revision"]) == 1 &&
-            afterEdit["lastError"]["code"] == "UnsupportedNotation",
-            "editing does not erase the failed snapshot");
-    require(legacyRuntime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
-            "explicit stop acknowledges failure");
-    eventually([&] {
-        processedRender(legacyRuntime, 512, output, written, consumed);
-        return legacyRuntime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
-    }, "failure clears only after stop settles");
-    require(legacyRuntime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                                id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
-            "corrected score can start after acknowledgement");
-    eventually([&] { return processedRender(legacyRuntime, 128, output, written, consumed); },
-               "corrected score renders");
-    require(written == 0 && legacyRuntime.lastError().empty(), "corrected score has no failed MIDI");
 }
 
 void readAheadWindows(const HummingbirdProfile& profile)

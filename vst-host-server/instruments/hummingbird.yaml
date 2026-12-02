@@ -4,8 +4,53 @@ midi:
   channel: 1
   velocity: 100
   stageGapMs: 100
-  # Measured copied-state scope: docs/verification/issue-8-score-save-cycle.md.
-  singleNoteMappings: {E2: 64}
+  # Symbolic Normal Key labels map to MIDI input keys, not sounding pitches.
+  singleNoteMappings:
+    E3: 64
+    F3: 65
+    F#3: 66
+    G3: 67
+    G#3: 68
+    A3: 69
+    A#3: 70
+    B3: 71
+    C4: 72
+    C#4: 73
+    D4: 74
+    D#4: 75
+    E4: 76
+    F4: 77
+    F#4: 78
+    G4: 79
+    G#4: 80
+    A4: 81
+    A#4: 82
+    B4: 83
+    C5: 84
+    C#5: 85
+    D5: 86
+    D#5: 87
+    E5: 88
+    F5: 89
+    F#5: 90
+    G5: 91
+    G#5: 92
+    A5: 93
+    A#5: 94
+    B5: 95
+    C6: 96
+    C#6: 97
+    D6: 98
+    D#6: 99
+    E6: 100
+    F6: 101
+    F#6: 102
+    G6: 103
+    G#6: 104
+    A6: 105
+    A#6: 106
+    B6: 107
+    C7: 108
   chordShapeKeys: {}
   strumKeys: {}
   controllers:
