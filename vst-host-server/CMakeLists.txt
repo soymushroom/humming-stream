@@ -219,6 +219,10 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
     "$<TARGET_FILE:humming_vst_test_host>" --safe-host)
+  add_test(NAME humming_vst_chord_preroll COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --chord-preroll)
   add_test(NAME humming_vst_safe_gui COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
