@@ -252,6 +252,8 @@ for (const [label, run] of [
 
 ## 確認済みの範囲と再検証責任
 
+手順の照合は複数の独立runに分けています。空Kontaktからproduction `--gui`でNKIを手動選択し、後続操作まで同じrunで通す手順は未再実施です。既存の検証状態を保全・再利用し、production GUIではその新規コピーのstop / 94zero / close保存を、ヘッドレスでは復元再演を確認しました。README由来MCPの追記・同ID置換・stale拒否は新規score-only DB、実Kontaktの発音・保存はproduction APIで確認しており、これらを一続きの初回セットアップ成功とは扱いません。
+
 [合成VSTの同一ホスト統合確認](docs/verification/synthetic-ui-vertical.md)では、main `2b61860`と同一のバックエンド・UI・PCMソースで、12小節の追記とノート表示、UIのpause / skip / stop / 再生 / 再接続、同一IDでの小節置換、実PcmClient / AudioWorkletの非ゼロ出力、停止後の無音と状態保存、正常終了0を確認しました。未対応単音は`InvalidScore`と詳細理由で拒否され、revisionは不変でした。既存の全55試験もDebug / Releaseとも通過しています。これは合成fixtureであり、Kontaktの音高・コード・混在演奏の証明ではありません。
 
 [#38側の限定実機記録](https://github.com/soymushroom/humming-stream/blob/c66bf731625bd5d6869cee51ae0dcb7e8db69cf5/docs/verification/issue-8-score-save-cycle.md)では、production Releaseホスト、専用状態コピー、私的な単一E2 map、新規DBを使用し、初回追記発音、NoteOff、明示stop後の94ゼロブロック保存、終了、状態復元後の明示再演・再保存を確認しています。2回のホスト終了コードは0、元状態hashは不変、取得PCMのE2は宣言した±15 cent以内でした。単音map単位のDebug / Release各16試験と、統合側各11試験も同記録に区別されています。
@@ -264,7 +266,7 @@ for (const [label, run] of [
 
 [後続のproduction比較](docs/verification/issue-3-production-comparison.md)は、最初のコードで不足したhost pre-rollを[PR #41](https://github.com/soymushroom/humming-stream/pull/41)で修正した後、同じ状態・同じプロセスでC/Gストラム、候補C3、E2、User Chord1/2を観測しています。E2は左右・2窓とも許容差内でしたが、C3候補には+18.13 centがあり不採用。GUI名と有音フレット配置を対応付けても任意ルート変更方式は未確定で、**整合確認に至らず混在は対象外**です。比較の実施を混在成功とは扱いません。
 
-これは**一鍵・同一状態に限る観測**です。全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。上記成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。GUIウィンドウが開くこと、形式的に状態復元できること、UIの模擬試験が通ることも、実音検証の代わりにはなりません。
+**公開単音の根拠はE2一鍵・同一保存構成に限ります。** 全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。上記成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。GUIウィンドウが開くこと、形式的に状態復元できること、UIの模擬試験が通ることも、実音検証の代わりにはなりません。
 
 パッチ・調律・移調・キー・奏法・保存状態を変えた運用者は、専用コピーで再検証します。候補音を孤立させたPCM測定、倍音との区別、NoteOff後の無音、stop / 保存 / 再起動後の再演を区別して記録し、ブラウザー出力と実スピーカーも別項目として確認してください。ホストがプラグインfingerprintや音色設定を自動的に保証するものではありません。
 
