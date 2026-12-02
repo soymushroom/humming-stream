@@ -109,6 +109,7 @@ public:
     ScoreStream(const ScoreStream&) = delete;
     ScoreStream& operator=(const ScoreStream&) = delete;
 
+    NotationCapabilities compatibleCapabilities(NotationCapabilities capabilities) const;
     std::int64_t revision();
     Measure getMeasure(const std::string& id);
     MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);

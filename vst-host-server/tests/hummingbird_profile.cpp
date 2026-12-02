@@ -24,7 +24,7 @@ void rejects(F fn, const char* message)
     require(false, message);
 }
 
-int main()
+int main() try
 {
     const HummingbirdMidi target(loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH));
     const auto init = target.initialization();
@@ -65,6 +65,30 @@ articulations:
     require(chord.size() == 10 && chord[0].number == 18 && chord[6].number == 19 &&
             chord[8].number == 25 && chord[0].channel == 5, "synthetic chord conversion");
 
+    // Synthetic input keys, not measurements or Hummingbird assignments.
+    auto mapped = fixture;
+    mapped.replace(mapped.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {C4: 11, Db4: 12}");
+    const HummingbirdMidi explicitNotes(parseHummingbirdProfile(mapped));
+    const auto mappedCapabilities = explicitNotes.capabilities();
+    require(mappedCapabilities.singleNotes == std::set<std::string>{"C4", "Db4"} &&
+            mappedCapabilities.singleNoteArticulations == std::set<std::string>{"normal"},
+            "only explicitly mapped scientific pitches are supported");
+    const auto single = explicitNotes.convert({"0/1", "1/1", "singleNote", "C4", "normal"});
+    require(single.size() == 4 && single[0].role == MidiRole::selection && single[0].number == 17 &&
+            single[0].offset == std::chrono::milliseconds(-10) &&
+            single[2].message == MidiMessage::noteOn && single[2].role == MidiRole::trigger &&
+            single[2].number == 11 && single[2].channel == 5 &&
+            single[3].message == MidiMessage::noteOff && single[3].number == 11 &&
+            single[3].anchor == MidiAnchor::end, "mapped input key is used without an octave inference");
+    require(explicitNotes.convert({"0/1", "1/1", "singleNote", "Db4", "normal"})[2].number == 12,
+            "mapped accidental uses its explicit input key");
+    rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "C#4", "normal"}); },
+            "an unmapped enharmonic spelling is not inferred");
+    rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "D4", "normal"}); },
+            "missing pitch mapping");
+    rejects([&] { explicitNotes.convert({"0/1", "1/1", "singleNote", "C4", "strumDown"}); },
+            "mapped single-note strum");
+
     auto invalid = fixture;
     invalid.replace(invalid.find("autoSustainOff: 127"), 19, "autoSustainOff: 0");
     rejects([&] { parseHummingbirdProfile(invalid); }, "invalid sustain off");
@@ -85,11 +109,19 @@ articulations:
     invalid.replace(invalid.find("schemaVersion: 2"), 16, "schemaVersion: 1");
     rejects([&] { parseHummingbirdProfile(invalid); }, "legacy profile version");
     invalid = fixture;
-    invalid.replace(invalid.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {E3: 64}");
-    rejects([&] { parseHummingbirdProfile(invalid); }, "unimplemented pitch mapping");
+    invalid.replace(invalid.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {C4: 128}");
+    rejects([&] { parseHummingbirdProfile(invalid); }, "invalid mapped MIDI key");
+    invalid = fixture;
+    invalid.replace(invalid.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {invalid: 11}");
+    rejects([&] { parseHummingbirdProfile(invalid); }, "invalid mapped pitch notation");
     invalid = fixture;
     invalid.erase(invalid.find("  singleNoteMappings: {}\n"), 25);
     rejects([&] { parseHummingbirdProfile(invalid); }, "missing pitch mapping must not default");
     rejects([&] { parseHummingbirdProfile(fixture + "\n---\n{}\n"); }, "multiple documents");
     rejects([] { parseHummingbirdProfile("schemaVersion: ["); }, "invalid YAML");
+}
+catch (const std::exception& error)
+{
+    std::cerr << "unexpected exception: " << error.what() << '\n';
+    return 1;
 }

@@ -34,6 +34,8 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
   - `BeatOffset` と `BeatDuration` は分子と正の分母で表す四分音符単位の有理数とすること。各ノートは `ScoreNote { beatOffset: BeatOffset, duration: BeatDuration, kind, notation, articulation }` とし、ノート単位のIDは持たせないこと。`kind` は `chord` または `singleNote` とし、`notation` はコード記号または音名とオクターブを表す文字列とすること。MIDIノート番号は楽譜に直接記録しないこと。
   - 共通の位置型を `ScorePosition { measureId, beatOffset: BeatOffset }` とすること。テンポ指定と再生位置の返却に使うこと。楽譜の取得・編集は小節IDを単位とし、ノートIDによる指定は行わないこと。
   - 各小節に正の整数の分子と分母からなる拍子を持たせ、拍子変更を小節ごとに表現すること。小節の長さを四分音符単位で `L = 分子 × 4 ÷ 分母` とすること。ノートは `0 <= beatOffset < L` と `duration > 0` を満たすこと。ノート終端 `beatOffset + duration` は `L` を超えてよい。BPMは正の値とすること。
+  - 単音の記譜規約は新規DBのスキーマ作成時に限り、内部の `metadata.single_note_notation` へ `scientific-pitch-v1` として同一トランザクションで保存すること。識別なし、または未知の規約の既存DBへ識別を後付けせず、元のノートとリビジョンを保全して参照を維持すること。このDBでは現在のmapと同名でも単音の追加・挿入・置換を拒否し、保存済み単音の再生計画も `UnsupportedNotation` で拒否すること。コードとテンポは従来の検証を維持すること。旧単音の自動変換、移行API、小節別の規約併存は設けず、外部payloadも変更しないこと。
+  - 新しい単音譜面を作成する場合は、既存DBを使用中のプロセスを終了し、既存DBとアーカイブをそのまま保持する。別の新規プロジェクトディレクトリに新しいDBとアーカイブを作成し、科学的音高表記で新しい譜面を入力すること。既存DBの識別情報を手動変更して新規扱いにしたり、既存ノートを自動コピー・補正したりしないこと。
   - 小節線をまたぐ音は、一つのノートとその長さで表すこと。小節ごとに分割せず、小節線では再発音しないこと。再生時は指定された長さの終端でノートを終了すること。
   - BPMとテンポオートメーションは楽譜データとは別の `TempoMap { defaultBpm, points }` に保存し、各点を `ScorePosition` に結び付けること。BPMは四分音符を基準とすること。
   - 単音記譜の楽譜音高は科学的音高表記と十二平均律の `A4 = 440Hz` を基準とし、`C4` は約261.63Hz、`E3` は約164.81Hzの実音を要求すること。ギターの移調記譜による暗黙のオクターブ移動は行わないこと。Hummingbirdマニュアルの `E1 = MIDI 40` はキー割当表示の換算だけに用い、楽譜音高からNormal Keyの入力番号への対応には流用しないこと。その対応はKontakt上の実音測定で確定すること。単音単独も楽譜音高どおりの発音を確認するまではリリース対象外とすること。コード／単音混在演奏では、加えて同じHummingbirdパッチで単音のNormal Keyとコード／ストラムの実際の発音が音程上整合することを確認し、確認できるまではリリース対象外とすること。
@@ -61,6 +63,8 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
 `notationMappings.chords` はコード記号を論理アクションIDへ対応させること。楽譜入力で `kind: "singleNote"` を指定したノートは `logicalActions.singleNote` を直接使う。`logicalActions` はコードや単音楽器の選択を指定し、`articulations` はコードと単音に共通する発音トリガーを選ぶ。トリガーは `logicalActions` に重ねて定義せず、アダプターは選択とトリガーを順番にMIDIメッセージへ展開すること。単音の `notation` は楽譜音高を記録し、アダプターが実音測定済みの対応でMIDI入力番号へ変換する。以下のキーマップはマニュアルに記載された既定値を示し、単音の楽譜音高と入力番号の対応は未確定のため掲載しない。Strum KeyのMIDIノート番号はキーラベルから換算している。各キーはカスタマイズできるため、実際のKontakt設定に合わせて確認すること。
 
 `chordSelection.method` は `instrumentSelectKey` または `chordRecognition` とすること。後者では `midiNotes` に設定済みのコード認識入力を記録すること。山括弧で囲んだ値は実際のプロファイルを作るときに置き換えること。
+
+`midi.singleNoteMappings` は科学的音高表記の文字列から、実音測定済みのMIDI入力番号（0–127）への明示mapとすること。記載した表記だけをcapabilitiesへ公開し、連続音域、異名同音、キーラベルからの推測展開やオクターブ補正は行わないこと。空mapは単音未対応を意味し、測定候補値は公開mapへ追加しないこと。
 
 ```yaml
 schemaVersion: 2

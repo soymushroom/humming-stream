@@ -26,6 +26,7 @@ struct HummingbirdProfile
     int channel = -1;
     int velocity = -1;
     int singleInstrumentKey = -1;
+    // Synthetic range fixtures only; YAML profiles use explicit mappings.
     int singleMinPitch = -1;
     int singleMaxPitch = -1;
     int autoSustainOff = -1;
@@ -33,6 +34,7 @@ struct HummingbirdProfile
     std::map<std::string, std::string> chordMappings;
     std::map<std::string, ChordAction> chordActions;
     std::map<std::string, int> strumKeys;
+    std::map<std::string, int> singleNoteMappings;
 };
 
 enum class MidiMessage { noteOn, noteOff, controlChange };

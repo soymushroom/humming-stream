@@ -2,7 +2,7 @@
 
 Windows上でKontakt / HummingbirdをVST3としてホストし、永続化した楽譜をMCPまたはローカルWebSocket APIから操作する実験的なアプリケーションです。ブラウザーへの音声配信はPCM / AudioWorkletを使用し、仮想MIDIケーブルや仮想オーディオドライバーは使いません。
 
-> **#13向けのセットアップ手順準備稿です。** 基準はmain `197c561`。明示的な単音map読込と旧DB保護は、まだこの基準に含まれない[PR #38](https://github.com/soymushroom/humming-stream/pull/38)への依存です。公開`hummingbird.yaml`の単音・コードmapは空であり、現mainをビルドしただけでは楽譜の単音・コードは発音できません。未測定値を補ったり、過去のオクターブ換算で埋めたりしないでください。
+> 明示的な単音map読込・旧DB保護（[PR #38](https://github.com/soymushroom/humming-stream/pull/38)）とGUI表示修正（[PR #39](https://github.com/soymushroom/humming-stream/pull/39)）はmain `2b61860`へ統合済みです。ただし公開`hummingbird.yaml`の単音・コードmapは空であり、ビルドしただけでは楽譜の単音・コードは発音できません。未測定値を補ったり、過去のオクターブ換算で埋めたりしないでください。
 
 設計の正本は[初期計画](docs/initial-plan.md)、音高などの用語は[GLOSSARY](GLOSSARY.md)です。下位READMEには実装途中の履歴もあるため、現行の起動・PCM配信については本書と実装を参照してください。
 
@@ -228,25 +228,27 @@ for (const [label, run] of [
 
 既知のPCM欠落は無音で埋め、unknown-data underrunは回数制限付きで再購読しますが、連続無欠落再生の保証ではありません。再接続で古い音声を再演せず、新しい位置から始めます。停止・安全保存の判定はブラウザーの聴感ではなくホストが行います。詳細は[PCM契約](docs/pcm-stream-contract.md)と[クライアント説明](web-audio/README.md)を参照してください。
 
-## #38導入時の新規DB・旧データの扱い
+## 新規DB・旧データの扱い
 
-この節は**未マージの#38に依存する仕様**です。基準mainの動作と混同しないでください。
+明示的な単音mapと旧DB保護は#38で導入されています。新旧のDBを混同しないでください。
 
 新規DBの作成時だけ、科学的音高規約`scientific-pitch-v1`を内部DBに永続識別します。識別なし・未知規約の既存DBは読取りを維持しますが、単音の新規書込み・現在mapでの単音再生を拒否し、capabilitiesからも単音を除外します。元ノートとrevisionを保全し、自動変換・移行API・小節別の規約併存は追加しません。
 
-**科学的単音譜面は、#38を含む版で別の新規project / 新規DBを作成してください。** 現mainで作った空小節だけのDBも既存DBであり、後から識別が自動付与されるものではありません。旧DBの削除・識別の手動追記・ノートのオクターブ補正で回避しないでください。
+**科学的単音譜面は、#38を含む版で別の新規project / 新規DBを作成してください。** #38より前の版で作った空小節だけのDBも識別のない旧DBであり、後から識別が自動付与されるものではありません。旧DBの削除・識別の手動追記・ノートのオクターブ補正で回避しないでください。
 
 `schemaVersion: 2`の`singleNoteMappings`は、測定済みの科学的音高表記と入力キーを明示的に対応させます。表記は完全一致で、異名同音や隣接音を推測しません。科学的音高は実音高・A4 = 440 Hz基準であり、Kontakt / Hummingbirdのキーラベルや入力MIDI番号とは別です。将来mapを追加しても、旧単音譜面を無言で新しい意味に読み替えてはいけません。
 
-公開profileはこの準備稿でも空のままです。私的な一鍵の測定値を一般配布用mapへ転記する手順は設けません。
+公開profileの単音・コードmapは空のままです。私的な一鍵の測定値を一般配布用mapへ転記する手順は設けません。
 
 ## 確認済みの範囲と再検証責任
+
+[合成VSTの同一ホスト統合確認](docs/verification/synthetic-ui-vertical.md)では、main `2b61860`と同一のバックエンド・UI・PCMソースで、12小節の追記とノート表示、UIのpause / skip / stop / 再生 / 再接続、同一IDでの小節置換、実PcmClient / AudioWorkletの非ゼロ出力、停止後の無音と状態保存、正常終了0を確認しました。未対応単音は`InvalidScore`と詳細理由で拒否され、revisionは不変でした。既存の全55試験もDebug / Releaseとも通過しています。これは合成fixtureであり、Kontaktの音高・コード・混在演奏の証明ではありません。
 
 [#38側の限定実機記録](https://github.com/soymushroom/humming-stream/blob/c66bf731625bd5d6869cee51ae0dcb7e8db69cf5/docs/verification/issue-8-score-save-cycle.md)では、production Releaseホスト、専用状態コピー、私的な単一E2 map、新規DBを使用し、初回追記発音、NoteOff、明示stop後の94ゼロブロック保存、終了、状態復元後の明示再演・再保存を確認しています。2回のホスト終了コードは0、元状態hashは不変、取得PCMのE2は宣言した±15 cent以内でした。単音map単位のDebug / Release各16試験と、統合側各11試験も同記録に区別されています。
 
 追加の担当者報告（証跡ID `kontakt-browser-09R3Vf`）では、実Kontaktからmainと同一のPcmClient / AudioWorkletへ接続し、実ChromeのStartクリックで開始しました。私的なE2 / normal、新規DB・状態コピー限定で、463 packet / 231424出力framesを記録し、非ゼロ出力と送受・出力の同一peakを確認しています。この成功runではgap / invalid / drop / underrun / recoveryがすべて0、stop後のコピー保存とホスト終了は成功し、元hashは不変でした。ただしChromeは`--mute-audio`で、OS機器設定は変更せず、**物理スピーカーでの聴取は未実施**です。
 
-初回GUIの確認では、Kontakt子editorの遅れた拡大にホスト外枠が追従せず、client高さ89pxに対しeditor679pxとなる表示切れを発見しました。[PR #39](https://github.com/soymushroom/humming-stream/pull/39)は子boundsの変更へ追従する修正で、production-hostの遅延拡大・縮小回帰を含むGUI / 起動6試験がDebug / Releaseとも通過しています。修正版の実Kontakt freshコピー（`kontakt-gui-inspect-0sSgfZ`）もclient743px = editor679px + 安全panel64pxとなり、明示stop後のGUI close保存・終了0と元hash不変を確認しました。#39の統合前の版では、このGUI手順の表示に支障があります。
+初回GUIの確認では、Kontakt子editorの遅れた拡大にホスト外枠が追従せず、client高さ89pxに対しeditor679pxとなる表示切れを発見しました。[PR #39](https://github.com/soymushroom/humming-stream/pull/39)は子boundsの変更へ追従する修正で、production-hostの遅延拡大・縮小回帰を含むGUI / 起動6試験がDebug / Releaseとも通過しています。修正版の実Kontakt freshコピー（`kontakt-gui-inspect-0sSgfZ`）もclient743px = editor679px + 安全panel64pxとなり、明示stop後のGUI close保存・終了0と元hash不変を確認しました。#39を含まない旧版では、このGUI手順の表示に支障があります。
 
 別の読取り試行でMaster Tune `440.00 Hz`とInstrument Tune `0.00`を写真確認しました。別MIDI transpose画面は未確認で、「移調なし」「全設定確認済み」とは断定しません。この試行はその後の歯車操作後にhelperの通常閉鎖が失敗し、自分の状態コピーhostだけを終了したため、正常終了の証拠から除外しています。前段のfreshコピーの正常終了とは別の試行です。
 

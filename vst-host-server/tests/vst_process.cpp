@@ -209,6 +209,76 @@ std::string readMcpResponse(const Process& process, HANDLE pipe, int id)
     return response;
 }
 
+struct ChildBoundsCheck { RECT client; unsigned children = 0; bool fits = true; };
+BOOL CALLBACK checkChildBounds(HWND child, LPARAM data)
+{
+    if (!IsWindowVisible(child)) return TRUE;
+    auto& check = *reinterpret_cast<ChildBoundsCheck*>(data);
+    RECT bounds{};
+    ++check.children;
+    check.fits &= GetWindowRect(child, &bounds) &&
+        bounds.left >= check.client.left && bounds.top >= check.client.top &&
+        bounds.right <= check.client.right && bounds.bottom <= check.client.bottom;
+    return TRUE;
+}
+
+bool editorResizeRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd)
+{
+    const auto prefix = L"Local\\humming-editor-resize-" + std::to_wstring(GetCurrentProcessId());
+    const auto request = CreateEventW(nullptr, FALSE, FALSE, (prefix + L"-request").c_str());
+    const bool requestCreated = request && GetLastError() != ERROR_ALREADY_EXISTS;
+    const auto resized = CreateEventW(nullptr, FALSE, FALSE, (prefix + L"-resized").c_str());
+    const bool resizedCreated = resized && GetLastError() != ERROR_ALREADY_EXISTS;
+    if (!requestCreated || !resizedCreated)
+    { if (request) CloseHandle(request); if (resized) CloseHandle(resized); return false; }
+    Process process;
+    SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_EDITOR_RESIZE", prefix.c_str());
+    const bool started = process.start(host, plugin, cwd, true);
+    SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_EDITOR_RESIZE", nullptr);
+    const auto window = started ? waitForWindow(process) : nullptr;
+    bool ok = window != nullptr;
+    for (const bool growing : {true, false})
+    {
+        RECT before{}, after{};
+        bool followed = false;
+        if (!window || process.exited() || !GetClientRect(window, &before) || !SetEvent(request) ||
+            WaitForSingleObject(resized, 5000) != WAIT_OBJECT_0)
+        { ok = false; break; }
+        for (int i = 0; i < 100 && !process.exited(); ++i)
+        {
+            if (!GetClientRect(window, &after)) break;
+            const auto widthChange = after.right - before.right;
+            const auto heightChange = after.bottom - before.bottom;
+            ChildBoundsCheck check{after};
+            MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&check.client), 2);
+            EnumChildWindows(window, checkChildBounds, reinterpret_cast<LPARAM>(&check));
+            followed = check.children && check.fits &&
+                (growing ? widthChange > 100 && heightChange > 100
+                         : widthChange < -100 && heightChange < -100);
+            if (followed) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (!followed)
+        {
+            std::cerr << "editor resize not followed: " << before.right << 'x' << before.bottom
+                      << " -> " << after.right << 'x' << after.bottom << '\n';
+            ok = false;
+            break;
+        }
+    }
+    if (started)
+    {
+        const bool ready = stopAndWaitReady(process, window);
+        ok &= ready;
+        if (ready) PostMessageW(window, WM_CLOSE, 0, 0);
+        if (!ready || !process.wait()) { process.terminate(); ok = false; }
+        ok &= process.succeeded() && !read(std::filesystem::path(cwd) / L"hummingbird_state.bin").empty();
+    }
+    CloseHandle(request);
+    CloseHandle(resized);
+    return ok;
+}
+
 bool guiRun(const std::wstring& host, const std::wstring& plugin, const std::wstring& cwd, bool failFirst = false)
 {
     Process process;
@@ -1103,11 +1173,18 @@ int wmain(int argc, wchar_t** argv)
     const bool recoveryOnly = argc == 5 && std::wstring(argv[4]) == L"--safe-gui-recovery";
     const bool mcpGuiOnly = argc == 5 && std::wstring(argv[4]) == L"--mcp-gui";
     const bool responseFailuresOnly = argc == 5 && std::wstring(argv[4]) == L"--response-failures";
+    const bool editorResizeOnly = argc == 5 && std::wstring(argv[4]) == L"--editor-resize";
     if (argc != 4 && !guiFailureOnly && !safeHostOnly && !safeGuiOnly && !reentrantOnly &&
-        !recoveryOnly && !responseFailuresOnly && !mcpGuiOnly) return 1;
+        !recoveryOnly && !responseFailuresOnly && !mcpGuiOnly && !editorResizeOnly) return 1;
     const auto cwd = std::filesystem::current_path() / (L"synthetic-host-" + std::to_wstring(GetCurrentProcessId()));
     if (!std::filesystem::create_directory(cwd)) return 1;
     const auto state = cwd / L"hummingbird_state.bin";
+    if (editorResizeOnly)
+    {
+        const bool ok = editorResizeRun(argv[1], argv[2], cwd.wstring());
+        std::filesystem::remove_all(cwd);
+        return ok ? 0 : 1;
+    }
     if (mcpGuiOnly)
     {
         const bool ok = mcpRun(argv[3], argv[2], cwd.wstring(), false, 0, false, true, true);
