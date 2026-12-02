@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
@@ -237,6 +238,73 @@ void initialPausedAppend(const HummingbirdProfile& profile)
                "initial appended plan sounds on resume");
     require(written == 3 && output[2].number == 40 && output[2].sampleOffset == 96 &&
             runtime.lastError().empty(), "paused initial append retains the new note and preparation margin");
+}
+
+void explicitMappingAndLegacyDatabase()
+{
+    const std::string path = "explicit_mapping_runtime.sqlite";
+    std::remove(path.c_str());
+    HummingbirdProfile profile{5, 96, 17, -1, -1, 23, 1000us, {}, {}, {}, {{"C4", 11}}};
+    const HummingbirdMidi converter(profile);
+    std::string id;
+    {
+        ScoreStream stream(path, converter.capabilities());
+        const auto appended = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+            {"0/1", "1/1", "singleNote", "C4", "normal"}}}}}}, 0);
+        require(appended.revision == 1, "new DB accepts mapped score");
+        id = appended.inserted[0].id;
+        PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+        auto& api = runtime.commands();
+        const auto caps = api.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->size() == 1 &&
+                caps["singleNotes"][0] == "C4", "new DB advertises only the mapped pitch");
+        require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start mapped score");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] { return processedRender(runtime, 128, output, written, consumed) && written; },
+                   "new DB renders explicitly mapped input key");
+        require(written == 3 && output[2].message == MidiMessage::noteOn &&
+                output[2].number == 11 && output[2].sampleOffset == 96,
+                "score runtime uses mapped input without deriving an octave");
+    }
+    sqlite3* db = nullptr;
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy runtime fixture");
+    require(sqlite3_exec(db,
+        "ALTER TABLE metadata RENAME TO previous_metadata;"
+        "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+        "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
+        "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK, "create untagged runtime fixture");
+    sqlite3_close(db);
+    {
+        ScoreStream stream(path, converter.capabilities());
+        PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+        auto& api = runtime.commands();
+        require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "legacy start is synchronously accepted");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] {
+            processedRender(runtime, 128, output, written, consumed);
+            for (std::size_t i = 0; i < written; ++i)
+                require(output[i].message != MidiMessage::noteOn, "legacy notation must emit no new NoteOn");
+            return !runtime.lastError().empty();
+        }, "legacy mapped notation is rejected before rendering");
+        const auto status = api.executeJson(R"({"type":"getPlaybackStatus"})");
+        require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation",
+                "legacy single-note failure is public");
+        const auto caps = api.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
+                caps["singleNoteRange"].isVoid(), "legacy DB does not advertise mapped single notes");
+        const auto saved = api.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
+        require(saved["measure"]["notes"][0]["notation"] == "C4" && stream.revision() == 1,
+                "failed legacy replay preserves original notation and revision");
+    }
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
 }
 
 void targetProfileScheduling()
@@ -1151,7 +1219,7 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
     require(!runtime.shutdownReady(), "host failure cannot confirm stop");
 }
 
-int main(int argc, char** argv)
+int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
     if (argc == 2 && std::string(argv[1]) == "--paused-skip")
@@ -1167,6 +1235,11 @@ int main(int argc, char** argv)
         initialPausedAppend(profile);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--explicit-note-map")
+    {
+        explicitMappingAndLegacyDatabase();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--capture-stop")
     {
         captureStopOrdering(profile);
@@ -1178,6 +1251,7 @@ int main(int argc, char** argv)
     initialAppendPlayback(profile);
     initialAppendSkipsStoredScore(profile);
     initialPausedAppend(profile);
+    explicitMappingAndLegacyDatabase();
     targetProfileScheduling();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
@@ -1272,4 +1346,9 @@ int main(int argc, char** argv)
     playbackStoredDataFailure(profile, 2);
     hostFailureLatches(profile, false);
     hostFailureLatches(profile, true);
+}
+catch (const std::exception& error)
+{
+    std::cerr << "unexpected exception: " << error.what() << '\n';
+    return 1;
 }

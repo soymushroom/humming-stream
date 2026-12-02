@@ -26,6 +26,11 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
            (midiByte(profile_.singleMinPitch) && midiByte(profile_.singleMaxPitch) &&
             profile_.singleMinPitch <= profile_.singleMaxPitch)),
           "invalid single-note configuration");
+    check(profile_.singleNoteMappings.empty() ||
+          (profile_.singleMinPitch == -1 && profile_.singleMaxPitch == -1),
+          "cannot combine explicit pitch mappings with a synthetic range");
+    for (const auto& [notation, key] : profile_.singleNoteMappings)
+        check(singleNotePitch(notation).has_value() && midiByte(key), "invalid single-note mapping");
     check(midiByte(profile_.autoSustainOff), "missing or invalid Auto Sustain off value");
     check(profile_.stageGap.count() > 0 &&
           profile_.stageGap.count() <= std::numeric_limits<std::chrono::microseconds::rep>::max() / 2,
@@ -57,6 +62,8 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
 {
     NotationCapabilities result;
     result.singleNoteArticulations.insert("normal");
+    for (const auto& [notation, key] : profile_.singleNoteMappings)
+        result.singleNotes.insert(notation);
     for (const char letter : std::string("ABCDEFG"))
         for (const auto* accidental : {"", "#", "b"})
             for (int octave = -3; octave <= 8; ++octave)
@@ -114,7 +121,8 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
         const auto key = profile_.singleInstrumentKey;
         emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -gap);
         emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, {});
-        trigger = *singleNotePitch(note.notation);
+        trigger = profile_.singleNoteMappings.empty() ? *singleNotePitch(note.notation) :
+                  profile_.singleNoteMappings.at(note.notation);
     }
     else
     {

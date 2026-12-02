@@ -61,8 +61,8 @@ HummingbirdProfile parse(const YAML::Node& root)
     result.stageGap = std::chrono::microseconds(gap * 1000);
     const auto pitches = midi["singleNoteMappings"];
     uniqueKeys(pitches);
-    if (pitches.size() != 0)
-        throw std::invalid_argument("single-note pitch mappings are not yet supported");
+    for (const auto& entry : pitches)
+        result.singleNoteMappings.emplace(entry.first.as<std::string>(), entry.second.as<int>());
     keys(midi["controllers"], {"autoSustain"});
     if (midi["controllers"]["autoSustain"].as<int>() != 54)
         throw std::invalid_argument("unsupported Auto Sustain controller");

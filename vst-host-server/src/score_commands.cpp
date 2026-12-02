@@ -145,7 +145,7 @@ std::vector<ScoreOperation> operations(const V& v)
 }
 
 ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p, PluginStateService* state)
-    : stream(s), capabilities(std::move(c)), playback(p), pluginState(state) {}
+    : stream(s), capabilities(s.compatibleCapabilities(std::move(c))), playback(p), pluginState(state) {}
 
 juce::var ScoreCommands::execute(const juce::var& command)
 {
