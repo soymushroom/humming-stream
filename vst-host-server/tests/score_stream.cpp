@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <thread>
+#include <utility>
 
 using namespace humming;
 
@@ -29,38 +30,98 @@ void expect(const char* code, F action)
 
 void legacySingleNotesStayUnsupported()
 {
-    const std::string path = "legacy_pitch_score_test.sqlite";
+    const NotationCapabilities capabilities{{{"C", {"normal"}}}, {"E3"}, {"normal"}};
+    const MeasureData mixed{"4/4", {
+        {"0/1", "1/1", "singleNote", "E3", "normal"},
+        {"1/1", "1/1", "chord", "C", "normal"}}};
+    const MeasureData chordOnly{"4/4", {{"0/1", "1/1", "chord", "C", "normal"}}};
+
+    for (const auto& [kind, legacyValue] : std::vector<std::pair<std::string, std::string>>{
+             {"untagged", ""}, {"scientific", "scientific-pitch-v1"}, {"unknown", "future-notation-v9"}})
+    {
+        const auto path = "legacy_" + kind + "_score_test.sqlite";
+        std::remove(path.c_str());
+        std::string id;
+        {
+            ScoreStream fresh(path, capabilities);
+            id = fresh.applyScoreBatch({AppendMeasures{{mixed}}}, 0).inserted[0].id;
+            fresh.updateTempoMap(90, {}, {}, 1);
+        }
+
+        sqlite3* db = nullptr;
+        require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open score notation fixture");
+        if (kind == "untagged")
+        {
+            require(sqlite3_exec(db,
+                "ALTER TABLE metadata RENAME TO previous_metadata;"
+                "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
+                "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
+                "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "create untagged metadata");
+        }
+        else
+        {
+            const auto update = "UPDATE metadata SET single_note_notation='" + legacyValue + "' WHERE id=1";
+            require(sqlite3_exec(db, update.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+                    "set legacy notation metadata");
+        }
+        sqlite3_close(db);
+
+        {
+            ScoreStream legacy(path, capabilities);
+            const auto loaded = legacy.getMeasure(id);
+            require(legacy.revision() == 2 && loaded.data.notes.size() == 2 &&
+                    loaded.data.notes[0].notation == "E3" &&
+                    loaded.data.notes[1].notation == "C" &&
+                    legacy.getTempoMap().defaultBpm == 90,
+                    "legacy notes and tempo remain readable without reinterpretation");
+            expect("InvalidScore", [&] { legacy.applyScoreBatch({AppendMeasures{{mixed}}}, 2); });
+            expect("InvalidScore", [&] {
+                legacy.applyScoreBatch({ReplaceMeasureRange{id, 1, {mixed}}}, 2);
+            });
+            require(legacy.revision() == 2, "rejected single-note writes preserve revision");
+            legacy.applyScoreBatch({AppendMeasures{{chordOnly}}}, 2);
+            require(legacy.updateTempoMap(96.5, {}, {}, 3) == 4 &&
+                    legacy.getTempoMap().defaultBpm == 96.5,
+                    "chord and tempo writes remain available");
+            const auto stillSaved = legacy.getMeasure(id);
+            const auto finalPage = legacy.listMeasures({}, 10);
+            const auto lastMeasure = legacy.getMeasure(finalPage.measures.back().id);
+            require(stillSaved.data.notes.size() == 2 &&
+                    stillSaved.data.notes[0].notation == "E3" &&
+                    stillSaved.data.notes[1].notation == "C" &&
+                    lastMeasure.data.notes.size() == chordOnly.notes.size() &&
+                    lastMeasure.data.notes[0].notation == "C",
+                    "legacy saved notes are unchanged after compatible writes");
+        }
+
+        std::remove(path.c_str());
+        std::remove((path + "-wal").c_str());
+        std::remove((path + "-shm").c_str());
+    }
+}
+
+void newDatabaseUsesHummingbirdKeyLabels()
+{
+    const std::string path = "new_key_label_score_test.sqlite";
     std::remove(path.c_str());
-    const NotationCapabilities capabilities{{{"C", {"normal"}}}, {"C4"}, {"normal"}};
-    const MeasureData single{"4/4", {{"0/1", "1/1", "singleNote", "C4", "normal"}}};
-    Measure saved;
     {
+        const NotationCapabilities capabilities{{}, {"E3", "C7"}, {"normal"}};
         ScoreStream stream(path, capabilities);
-        saved = stream.applyScoreBatch({AppendMeasures{{single}}}, 0).inserted[0];
     }
+
     sqlite3* db = nullptr;
-    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy fixture");
-    require(sqlite3_exec(db,
-        "ALTER TABLE metadata RENAME TO previous_metadata;"
-        "CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);"
-        "INSERT INTO metadata SELECT id,revision FROM previous_metadata;"
-        "DROP TABLE previous_metadata;", nullptr, nullptr, nullptr) == SQLITE_OK, "create legacy metadata");
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open fresh database");
+    sqlite3_stmt* statement = nullptr;
+    require(sqlite3_prepare_v2(db, "SELECT single_note_notation FROM metadata WHERE id=1",
+                               -1, &statement, nullptr) == SQLITE_OK,
+            "prepare notation metadata query");
+    const bool identified = sqlite3_step(statement) == SQLITE_ROW &&
+        std::string(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0))) ==
+            "hummingbird-key-label-v1";
+    sqlite3_finalize(statement);
     sqlite3_close(db);
-    for (int reopen = 0; reopen < 2; ++reopen)
-    {
-        ScoreStream stream(path, capabilities);
-        const auto loaded = stream.getMeasure(saved.id);
-        require(stream.revision() == 1 && loaded.id == saved.id && loaded.orderKey == saved.orderKey &&
-                loaded.data.timeSignature == "4/4" && loaded.data.notes.size() == 1 &&
-                loaded.data.notes[0].beatOffset == "0/1" && loaded.data.notes[0].duration == "1/1" &&
-                loaded.data.notes[0].kind == "singleNote" && loaded.data.notes[0].notation == "C4" &&
-                loaded.data.notes[0].articulation == "normal", "legacy score remains readable and unchanged");
-        expect("InvalidScore", [&] { stream.applyScoreBatch({AppendMeasures{{single}}}, 1); });
-        expect("InvalidScore", [&] { stream.applyScoreBatch({ReplaceMeasureRange{saved.id, 1, {single}}}, 1); });
-        require(stream.revision() == 1 && stream.listMeasures({}, 10).measures.size() == 1 &&
-                stream.readAhead(saved.id, 1)->measures[0].data.notes[0].notation == "C4",
-                "rejected legacy single-note writes preserve score and revision");
-    }
+    require(identified, "new database atomically identifies Hummingbird key labels");
     std::remove(path.c_str());
     std::remove((path + "-wal").c_str());
     std::remove((path + "-shm").c_str());
@@ -69,6 +130,7 @@ void legacySingleNotesStayUnsupported()
 int main() try
 {
     legacySingleNotesStayUnsupported();
+    newDatabaseUsesHummingbirdKeyLabels();
     const std::string path = "score_stream_test.sqlite";
     std::remove(path.c_str());
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
