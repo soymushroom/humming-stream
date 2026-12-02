@@ -1,7 +1,8 @@
 # Issue #4: Auto Sustain and NoteOff
 
-Status: partial verification; the score scheduler and Kontakt shutdown errors remain
-unverified. Do not treat this report as approval of the complete playback path.
+Status: verified for the isolated input-64 setting below, with the limited
+production-score follow-up recorded at the end. Other notes, chord endings and
+the cause of Kontakt's diagnostics are not established by this report.
 
 ## Environment
 
@@ -41,11 +42,11 @@ exist. Sample positions are calculated at
 |---|---|
 | 60.0 s | CC 54 = 127 |
 | 60.2–60.3 s | E1 (40) on/off, selecting no legato |
-| 61.0–62.0 s | E3 (64) on/off, velocity 100 |
+| 61.0–62.0 s | Hummingbird key label E3 (64) on/off, velocity 100 |
 | 66.0 s | CC 120 = 0 |
 | 68.0 s | CC 54 = 0 |
 | 68.2–68.3 s | E1 (40) on/off |
-| 69.0–70.0 s | E3 (64) on/off, velocity 100 |
+| 69.0–70.0 s | Hummingbird key label E3 (64) on/off, velocity 100 |
 | 74.0 s | CC 120 = 0 |
 
 ## Observations
@@ -67,3 +68,38 @@ at shutdown in each run. Their cause and impact are unknown. The test injects MI
 directly and does not verify NoteOff scheduling through the score application.
 A `PresetSlotManager::selectSlot: slot not found` message also appeared in the
 repeat run; its impact is unknown.
+
+## Production-score follow-up
+
+The [limited score/save/restore record](https://github.com/soymushroom/humming-stream/blob/c66bf731625bd5d6869cee51ae0dcb7e8db69cf5/docs/verification/issue-8-score-save-cycle.md)
+uses production Release integration `9040513`, a copied verification state,
+fresh DB, channel 1, selection 40, CC24 = 0, CC54 = 127, 100 ms selection gap
+and velocity 100. Its private scientific `E2` mapping uses input 64; the older
+`E3` labels above are Hummingbird key labels, not scientific score pitches.
+
+The score requests `normal`, offset `0/1`, duration `2/1` at 120 BPM: a one-second
+note. Initial append and explicit replay after saved-state restoration each
+produced a finite nonzero signal, then exact-zero PCM before the later explicit
+stop. Both hosts exited zero and the source state hash remained unchanged.
+
+Analysis of the preserved stereo captures `kontakt-cycle-5On0sf/score-1.f32`
+and `score-2.f32` gives:
+
+| Capture | Frames | First / last nonzero frame | Trailing exact-zero frames |
+| --- | --- | --- | --- |
+| Initial append | 205824 | 6849 / 58206 | 147617 |
+| Restored replay | 215552 | 5313 / 56670 | 158881 |
+
+Both nonzero spans are 1.069958 seconds. RMS from 1.2 to 2.0 seconds after
+detected onset is exactly zero in both captures. Thus the score path ends the
+observed note with a release tail; it does not make the waveform zero at the
+exact musical end sample. No physical-speaker timing or direct interception
+of Kontakt's internal MIDI processing is claimed. Exact scheduled MIDI offsets
+are covered separately by the scheduler's synthetic tests.
+
+The subsequent explicit stop invalidated earlier silence, and the production
+all-output-channel gate still required its own processed stop receipt and
+94 consecutive finite exact-zero blocks before saving. This is separate from
+the stereo release observation. General chord/NoteOff behavior remains outside
+this one-key result; `PresetSlotManager` / `VirtualUnlock` diagnostics remain
+unexplained rather than silently treated as resolved.
