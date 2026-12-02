@@ -1,9 +1,12 @@
 # Issue #12: single-note pitch observation
 
-Status: partial. The MIDI 96 spectral observations do not establish its
+Status: comparison recorded; mixed playback is not released.
+The historical MIDI 96 spectral observations do not establish its
 fundamental pitch or a score-to-key range mapping. The later low-key probe adds
 time-domain evidence for MIDI 64 only; it does not establish chord agreement
-or release readiness. The public profile remains empty.
+or release readiness. The [production comparison](issue-3-production-comparison.md)
+later records C/G strums and single-note candidates in the same process;
+mixed playback remains outside the release scope.
 
 ## Configuration
 
@@ -87,3 +90,10 @@ other keys. Input 67 shows more channel/window variation and is not published
 as a map here. Playback through the score runtime, NoteOff/stop, safe save,
 restore and replay with an explicitly guarded map are still required. The
 `PresetSlotManager`/`VirtualUnlock` diagnostics remain unexplained.
+
+The later [score/save/restore experiment](issue-8-score-save-cycle.md) completed
+those E2-only runtime checks. The production comparison also found a C3
+candidate whose early periodicity estimate exceeded the declared 15-cent
+tolerance. Nearby spectral components alone do not prove chord/single
+agreement, considering voicings, harmonics and channel/window variation.
+That candidate is not adopted, and this report does not approve mixed playback.

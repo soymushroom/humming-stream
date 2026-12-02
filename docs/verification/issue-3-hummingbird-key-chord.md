@@ -1,9 +1,12 @@
 # Issue #3: Hummingbird key and chord verification
 
-Status: partial. The C/G recognition and Strum observations apply only to the
-configuration below. User Chord selection, other chords and other
+Status: assignments recorded for the adopted no-legato single-note setting.
+The C/G recognition and Strum observations apply only to the configuration below.
+Later production-host observations correlate User Chord
+1/2 selection with their GUI names; arbitrary roots, other chords and other
 performance settings remain unverified. Unverified mappings are not release
-profile values.
+profile values. See the [production follow-up](issue-3-production-comparison.md)
+for the separate score-driven observations and limits.
 
 ## Configuration and GUI observations
 

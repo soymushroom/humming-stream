@@ -2,7 +2,7 @@
 
 Windows上でKontakt / HummingbirdをVST3としてホストし、永続化した楽譜をMCPまたはローカルWebSocket APIから操作する実験的なアプリケーションです。ブラウザーへの音声配信はPCM / AudioWorkletを使用し、仮想MIDIケーブルや仮想オーディオドライバーは使いません。
 
-> 明示的な単音map読込・旧DB保護（[PR #38](https://github.com/soymushroom/humming-stream/pull/38)）とGUI表示修正（[PR #39](https://github.com/soymushroom/humming-stream/pull/39)）はmain `2b61860`へ統合済みです。ただし公開`hummingbird.yaml`の単音・コードmapは空であり、ビルドしただけでは楽譜の単音・コードは発音できません。未測定値を補ったり、過去のオクターブ換算で埋めたりしないでください。
+> 明示単音map・旧DB保護（[PR #38](https://github.com/soymushroom/humming-stream/pull/38)）とGUI表示修正（[PR #39](https://github.com/soymushroom/humming-stream/pull/39)）を含む版を使用してください。公開`hummingbird.yaml`の範囲は、検証した保存構成での**科学的音高`E2` / `normal`→入力64だけ**です。コード、他の単音・奏法、コード／単音混在演奏は未公開です。ビルドだけではパッチ設定や実音高を確認できず、未測定値を過去のオクターブ換算で埋めないでください。
 
 設計の正本は[初期計画](docs/initial-plan.md)、音高などの用語は[GLOSSARY](GLOSSARY.md)です。下位READMEには実装途中の履歴もあるため、現行の起動・PCM配信については本書と実装を参照してください。
 
@@ -68,6 +68,8 @@ Set-Location -LiteralPath $project
 起動直後や末尾到達の`WaitingForData`、`Paused`、ブラウザーで無音、という条件だけでは保存できません。保存時にも停止・無音条件を再確認します。音が出続けてreadyにならない場合は、条件を緩めたり元データを消したりせず、状態を調査してください。
 
 保存ファイルの形式検査は行いますが、Kontaktが意味的に同じ音色・設定を復元したことまでは、JUCEの復元APIの戻り値だけでは確認できません。後述の再演・PCM測定が別途必要です。
+
+限定mapの測定対象はKontakt 8 Player 8.14.1 / Hummingbird 1.26の`Hummingbird_stereo`保存状態です。channel 1、velocity 100、no-legato選択40、100ms間隔、CC24 = 0、CC54 = 127を使用しました。表示名だけで同じ構成とは判断しません。初回のパッチ読込み後は上記の保存・正常終了を済ませ、復元したヘッドレスホストで再演を確認します。パッチ・調律・移調・キー・奏法・保存状態を変えた場合は、[測定条件と許容差](docs/verification/issue-8-score-save-cycle.md)に従い専用コピーで再検証してください。ホストが設定一致を自動検出することはありません。
 
 ## 通常のヘッドレス起動
 
@@ -168,6 +170,14 @@ GUIなしのMCPホストはstdin EOFで受理済み保存の完了を待って�
 
 譜面のノートは`kind`・`notation`・`articulation`と分数文字列の`beatOffset`・`duration`を持ちます。拍の単位は四分音符なので、120 BPMで`duration: "2/1"`は1秒です。楽譜にMIDI番号や`requestId`を埋め込まず、譜面・テンポ変更の古い書込みは`expectedRevision`で拒否します。完全な操作・テンポ仕様は[計画のコマンド契約](docs/initial-plan.md#コマンド契約)を参照してください。
 
+VSTホスト・新規DBのcapabilitiesに`E2`と`normal`が現れることを確認した後、専用の新しい小節の`notes`配列へ入れる発音確認用ノートは次です。前述の空小節を実データと取り違えず、現在のrevisionで追記します。score-only serverの既定capabilitiesとは区別してください。
+
+```json
+{"kind":"singleNote","notation":"E2","articulation":"normal","beatOffset":"0/1","duration":"2/1"}
+```
+
+取得PCMの基準はE2 = 約82.4069Hz、宣言許容差±15 centです。最大FFTピークだけでなく孤立反復・周期と倍音・左右と時間窓を確認します。他音域やC3候補を試すためにmapを広げる手順ではありません。
+
 要求成功は非同期の計画反映や発音成功を保証しません。`getPlaybackStatus.lastError`を確認し、非nullなら原因を調査します。明示stopと新しいstatusによるエラー解除確認前にstart / resume / skipを繰り返さないでください。通信timeoutは「操作が失敗した」とは限らず、結果不明です。接続を破棄し、再接続後に譜面・テンポ・statusを取得してから判断し、変更要求を無条件に再送しません。
 
 | 保存時のエラー | 扱い |
@@ -238,7 +248,7 @@ for (const [label, run] of [
 
 `schemaVersion: 2`の`singleNoteMappings`は、測定済みの科学的音高表記と入力キーを明示的に対応させます。表記は完全一致で、異名同音や隣接音を推測しません。科学的音高は実音高・A4 = 440 Hz基準であり、Kontakt / Hummingbirdのキーラベルや入力MIDI番号とは別です。将来mapを追加しても、旧単音譜面を無言で新しい意味に読み替えてはいけません。
 
-公開profileの単音・コードmapは空のままです。私的な一鍵の測定値を一般配布用mapへ転記する手順は設けません。
+公開profileは、保存構成に根拠を対応付けた`E2` / `normal`→64だけを採用し、連続音域は公開しません。コードmapは空です。候補のC3→72、他音域、異名同音やUser Chordを利用者が推測で追加する手順は設けません。
 
 ## 確認済みの範囲と再検証責任
 
@@ -251,6 +261,8 @@ for (const [label, run] of [
 初回GUIの確認では、Kontakt子editorの遅れた拡大にホスト外枠が追従せず、client高さ89pxに対しeditor679pxとなる表示切れを発見しました。[PR #39](https://github.com/soymushroom/humming-stream/pull/39)は子boundsの変更へ追従する修正で、production-hostの遅延拡大・縮小回帰を含むGUI / 起動6試験がDebug / Releaseとも通過しています。修正版の実Kontakt freshコピー（`kontakt-gui-inspect-0sSgfZ`）もclient743px = editor679px + 安全panel64pxとなり、明示stop後のGUI close保存・終了0と元hash不変を確認しました。#39を含まない旧版では、このGUI手順の表示に支障があります。
 
 別の読取り試行でMaster Tune `440.00 Hz`とInstrument Tune `0.00`を写真確認しました。別MIDI transpose画面は未確認で、「移調なし」「全設定確認済み」とは断定しません。この試行はその後の歯車操作後にhelperの通常閉鎖が失敗し、自分の状態コピーhostだけを終了したため、正常終了の証拠から除外しています。前段のfreshコピーの正常終了とは別の試行です。
+
+[後続のproduction比較](docs/verification/issue-3-production-comparison.md)は、最初のコードで不足したhost pre-rollを[PR #41](https://github.com/soymushroom/humming-stream/pull/41)で修正した後、同じ状態・同じプロセスでC/Gストラム、候補C3、E2、User Chord1/2を観測しています。E2は左右・2窓とも許容差内でしたが、C3候補には+18.13 centがあり不採用。GUI名と有音フレット配置を対応付けても任意ルート変更方式は未確定で、**整合確認に至らず混在は対象外**です。比較の実施を混在成功とは扱いません。
 
 これは**一鍵・同一状態に限る観測**です。全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。上記成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。GUIウィンドウが開くこと、形式的に状態復元できること、UIの模擬試験が通ることも、実音検証の代わりにはなりません。
 
