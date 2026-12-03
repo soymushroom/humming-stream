@@ -11,6 +11,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function syntheticRoot() {
   const root = path.join(repo, "build-vp", `.serve-test-${process.pid}-${randomUUID()}`);
+  await mkdir(root);
   await mkdir(path.join(root, "build-vp", "Release"), { recursive: true });
   await mkdir(path.join(root, "node_modules", "vite", "bin"), { recursive: true });
   await mkdir(path.join(root, "vst-host-server", "instruments"), { recursive: true });
