@@ -178,10 +178,14 @@ if(BUILD_TESTING)
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_dependencies(humming_vst_process_test humming_vst_host humming_vst_test_host humming_synthetic_vst_VST3)
   add_executable(humming_vst_profile_process_test tests/vst_profile_process.cpp)
-  add_dependencies(humming_vst_profile_process_test humming_vst_host humming_synthetic_vst_VST3)
+  target_compile_definitions(humming_vst_profile_process_test PRIVATE
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+  add_dependencies(humming_vst_profile_process_test humming_vst_host humming_vst_test_host humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_profile_process COMMAND humming_vst_profile_process_test
     "$<TARGET_FILE:humming_vst_host>"
-    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>")
+  set_tests_properties(humming_vst_profile_process PROPERTIES TIMEOUT 150)
   add_executable(humming_vst_default_startup_test tests/vst_default_startup.cpp)
   target_link_libraries(humming_vst_default_startup_test PRIVATE juce::juce_audio_processors ws2_32)
   target_compile_definitions(humming_vst_default_startup_test PRIVATE

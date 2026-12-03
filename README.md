@@ -38,6 +38,26 @@ cmake --build .\build --config Release --target humming_vst_host humming_stream_
 
 ビルドはアプリケーションの起動や実機での発音確認ではありません。全CTestの実行にはGUI・実プロセスを起動する試験も含まれるため、共有環境で無条件に実行しないでください。
 
+## UIとヘッドレスホストの一括起動
+
+依存導入とReleaseビルドを済ませてから、リポジトリルートで実行します。serveはビルドや依存導入を行いません。
+
+```powershell
+vp install --frozen-lockfile
+vp run build
+vp run serve
+```
+
+既定では `projects\default` に譜面DBとホスト状態を保存します。この領域はGit管理外で、次回もそのまま再利用されます。別のproject、Kontakt VST3、またはprofileは指定できます。相対パスはリポジトリルート基準です。
+
+```powershell
+vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
+```
+
+serveはUIとヘッドレスVSTホストだけを起動し、KontaktのGUI設定は行いません。ライフサイクルは「事前確認→UI起動→ホスト起動→実行→停止確認→ホスト保存・終了→UI終了」です。`Ctrl+C`の確認をキャンセルすると実行状態に戻ります。終了するにはブラウザーUIでStopを実行し、Playback stateがStoppedになったことを確認してから承認してください。ホストは終了時にも既存の保存条件を再確認します。保存失敗や終了を確認できないタイムアウトは非成功です。停止要求後120秒以内に終了を確認できない場合も、状態取得中の可能性があるためホストを強制終了せず、終了するまでserveを稼働させます（vpはスクリプト終了時に子孫プロセスを終了させることがあります）。制御パイプEOFにも安全なホスト終了経路を要求します。起動失敗時と終了時に停止するのは、このserveコマンドが起動したプロセスだけです。同じprojectはホストの既存排他ロックにより同時に所有できません。
+
+初回Kontakt GUI設定、個別の `--gui` / `--serve` 起動、およびMCPクライアントによるホスト起動は従来どおり別手順です。MCPホストとserveを同じprojectに重ねて起動しないでください。初回GUI設定と保存条件は[独立したproject領域](#独立したproject領域を作る)を参照してください。
+
 ## 独立したproject領域を作る
 
 **実行時の作業ディレクトリがproject領域です。** ホストはここに`score_stream.db`、`score_archive`、`hummingbird_state.bin`と保存・復旧関連ファイルを置きます。`--db`や`--state`で保存先を指定するCLIはありません。

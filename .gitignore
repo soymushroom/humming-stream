@@ -6,3 +6,4 @@ web-ui/*.tsbuildinfo
 /node_modules/
 /build-vp/
 /build/
+/projects/

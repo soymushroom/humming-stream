@@ -50,6 +50,22 @@ vp run dev
 
 dev serverの既定URLは `http://127.0.0.1:5173`、APIの既定URLは `ws://127.0.0.1:8765` です。UIは編集、直接MIDI、PCM再生を行いません。UIを開いただけでは音は出ません。
 
+## UIとヘッドレスホストの一括serve
+
+Releaseホストが `build-vp\Release\humming_vst_host.exe` にあり、ルート依存が導入済みであることを確認してから、リポジトリルートで `vp run serve` を実行します。Releaseがない場合はserveが理由を表示して終了します。serveは暗黙のビルドや依存導入をしません。
+
+```powershell
+vp run serve
+vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
+vp run test:serve
+```
+
+既定project `projects\default` はGit管理外で、DB・状態ファイルを保持します。明示projectはリポジトリ外、または無視対象の `projects\` 以下に置きます。相対パスはリポジトリルート基準です。serveはUIを先に起動し、準備完了した後にヘッドレスホストを起動します。停止要求後120秒以内にホスト終了を確認できない場合も、保存中の可能性があるため強制終了せず、ホストが終了するまでserveを稼働させます。vpがスクリプト終了時に子孫を終了する場合があるためです。ホスト側の既存状態ファイル排他ロックがprojectの単独所有を守ります。MCPクライアント起動、初回Kontakt GUI設定、個別起動コマンドは変更しません。
+
+状態遷移は事前確認→UI起動→ホスト起動→実行→停止確認→ホスト終了→UI終了です。停止を断ると実行状態に戻ります。保存前にブラウザーUIでStopを実行し、Playback stateがStoppedになったことを確認してください。承認時はserveの制御入力が既存のホスト終了・保存経路を呼び出し、ホストが保存条件を再確認します。保存失敗・タイムアウト・非ゼロ終了はエラーであり、成功扱いしません。ホスト終了のタイムアウト時は状態取得の安全を優先して強制終了せず、serve終了時の制御パイプEOFもホストに同じ安全な終了経路を要求します。UIの停止確認もできない場合はserveを失敗扱いします。起動失敗時もserveが停止を要求するのは自身が起動したプロセスに限ります。
+
+起動失敗や予期しない子プロセス終了の後片付けでは、所有UIの停止とホストの安全な終了待ちを並行して行います。ホストが保存中でも不要なUIを残しません。標準出力・標準エラーの接続切断はログ出力を止めるだけで、保存中のホストを巻き込むserveのクラッシュを起こさないよう扱います。
+
 リポジトリルートから `Set-Location .\web-audio; npm test` でNodeテストを実行します。AudioWorkletを使うブラウザー統合テストは[Web Audio README](../web-audio/README.md)の手順を参照してください。
 
 ## 分離したprojectの起動

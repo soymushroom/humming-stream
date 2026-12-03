@@ -42,7 +42,7 @@ jobs:
             $changed = @(git diff --name-only @diffArgs)
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine changed paths.' }
             $run = $null -ne ($changed | Where-Object {
-              $_ -notmatch '\.md$' -and $_ -match '^(web-ui/|vst-host-server/|package\.json$|package-lock\.json$|\.gitignore$|\.github/workflows/score-ui\.yml$)'
+              $_ -notmatch '\.md$' -and $_ -match '^(scripts/|web-ui/|vst-host-server/|package\.json$|package-lock\.json$|\.gitignore$|\.github/workflows/score-ui\.yml$)'
             } | Select-Object -First 1)
           }
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -84,3 +84,6 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: web-ui
         run: vp run test
+      - name: Test combined serve lifecycle
+        if: steps.scope.outputs.run == 'true'
+        run: vp run test:serve
