@@ -50,6 +50,20 @@ vp run dev
 
 dev serverの既定URLは `http://127.0.0.1:5173`、APIの既定URLは `ws://127.0.0.1:8765` です。UIは編集、直接MIDI、PCM再生を行いません。UIを開いただけでは音は出ません。
 
+## UIとヘッドレスホストの一括serve
+
+Releaseホストが `build-vp\Release\humming_vst_host.exe` にあり、ルート依存が導入済みであることを確認してから、リポジトリルートで `vp run serve` を実行します。Releaseがない場合はserveが理由を表示して終了します。serveは暗黙のビルドや依存導入をしません。
+
+```powershell
+vp run serve
+vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
+vp run test:serve
+```
+
+既定project `projects\default` はGit管理外で、DB・状態ファイルを保持します。明示projectはリポジトリ外、または無視対象の `projects\` 以下に置きます。相対パスはリポジトリルート基準です。serveはUIを先に起動し、準備完了した後にヘッドレスホストを起動します。ホスト側の既存状態ファイル排他ロックがprojectの単独所有を守ります。MCPクライアント起動、初回Kontakt GUI設定、個別起動コマンドは変更しません。
+
+状態遷移は事前確認→UI起動→ホスト起動→実行→停止確認→ホスト終了→UI終了です。停止を断ると実行状態に戻ります。保存前にブラウザーUIでStopを実行してホストの保存条件が成立するまで待ってください。承認時はserveの制御入力が既存のホスト終了・保存経路を呼び出します。保存失敗・タイムアウト後の強制終了・非ゼロ終了はエラーであり、成功扱いしません。起動失敗時もserveが止めるのは自身が起動したプロセスに限ります。
+
 リポジトリルートから `Set-Location .\web-audio; npm test` でNodeテストを実行します。AudioWorkletを使うブラウザー統合テストは[Web Audio README](../web-audio/README.md)の手順を参照してください。
 
 ## 分離したprojectの起動

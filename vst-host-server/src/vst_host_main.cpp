@@ -17,10 +17,12 @@
 #include <io.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <new>
+#include <thread>
 
 namespace
 {
@@ -99,7 +101,7 @@ public:
     void initialise(const juce::String&) override
     {
         auto args = juce::JUCEApplicationBase::getCommandLineParameterArray();
-        bool gui = false;
+        bool gui = false, controlledShutdown = false;
         bool serve = args.isEmpty(), mcp = false;
         int port = 8765;
         bool portSet = false;
@@ -109,6 +111,7 @@ public:
             if (args[i] == "--gui") gui = true;
             else if (args[i] == "--serve") serve = true;
             else if (args[i] == "--mcp") { serve = true; mcp = true; }
+            else if (args[i] == "--controlled-shutdown") controlledShutdown = true;
             else if (args[i] == "--port" && i + 1 < args.size())
             {
                 const auto value = args[++i];
@@ -127,8 +130,10 @@ public:
                 if (profilePath.isNotEmpty() || args[i + 1].isEmpty()) { fail("invalid profile path"); return; }
                 profilePath = args[++i];
             }
-            else { fail("usage: humming_vst_host [--plugin <VST3 path>] [--profile <path>] [--gui] [--serve|--mcp] [--port N]"); return; }
+            else { fail("usage: humming_vst_host [--plugin <VST3 path>] [--profile <path>] [--gui] [--serve|--mcp] [--controlled-shutdown] [--port N]"); return; }
         }
+        if (controlledShutdown && (!serve || mcp || gui))
+        { fail("--controlled-shutdown requires --serve and cannot be combined with --gui or --mcp"); return; }
         if (path.isEmpty())
         {
 #ifdef HUMMING_TEST_DEFAULT_PLUGIN
@@ -155,6 +160,7 @@ public:
         gui_ = gui;
         serve_ = serve;
         mcp_ = mcp;
+        controlledShutdown_ = controlledShutdown;
         port_ = port;
         stateFile_ = juce::File::getCurrentWorkingDirectory().getChildFile("hummingbird_state.bin");
         try { stateLock_ = std::make_unique<humming::PluginStateLock>(stateFile_); }
@@ -334,6 +340,7 @@ public:
                         });
                     }
                     startTimer(100);
+                    if (!startControlledShutdown()) { fail("cannot start controlled shutdown input"); return; }
                 }
                 catch (const std::exception& e) { fail(juce::String("host initialization failed: ") + e.what()); }
             });
@@ -342,6 +349,8 @@ public:
     void shutdown() override
     {
         stopTimer();
+        controlledShutdownStopping_ = true;
+        if (controlledShutdownThread_.joinable()) controlledShutdownThread_.join();
         statusStopping_ = true;
         if (statusThread_.joinable()) statusThread_.join();
         if (state_) state_->shutdown();
@@ -369,6 +378,53 @@ public:
         if (netReady_) ix::uninitNetSystem();
     }
 private:
+    bool startControlledShutdown()
+    {
+        if (!controlledShutdown_) return true;
+        const auto input = GetStdHandle(STD_INPUT_HANDLE);
+        if (!input || input == INVALID_HANDLE_VALUE) return false;
+        DWORD available = 0;
+        if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) return false;
+        controlledShutdownStopping_ = false;
+        controlledShutdownThread_ = std::thread([this, input] {
+            std::string command;
+            while (!controlledShutdownStopping_)
+            {
+                DWORD available = 0;
+                if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) break;
+                if (available == 0)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    continue;
+                }
+                char buffer[128]{};
+                DWORD count = 0;
+                if (!ReadFile(input, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))),
+                              &count, nullptr) || count == 0)
+                    break;
+                for (DWORD i = 0; i < count; ++i)
+                {
+                    if (buffer[i] == '\n')
+                    {
+                        if (!command.empty() && command.back() == '\r') command.pop_back();
+                        if (command == "stop")
+                        {
+                            bool expected = false;
+                            if (controlledShutdownAccepted_.compare_exchange_strong(expected, true))
+                                controlledShutdownRequested_ = true;
+                        }
+                        else if (!command.empty()) std::cerr << "unknown controlled shutdown command\n";
+                        command.clear();
+                    }
+                    else if (command.size() < 128) command.push_back(buffer[i]);
+                    else command.clear();
+                }
+            }
+        });
+        std::cout << "HUMMING_HOST_READY" << std::endl;
+        return true;
+    }
+
     void fail(const juce::String& text)
     {
         std::cerr << text << '\n';
@@ -660,6 +716,11 @@ private:
     }
     void timerCallback() override
     {
+        if (controlledShutdownRequested_.exchange(false))
+        {
+            saveAndQuit();
+            return;
+        }
 #ifdef HUMMING_HOST_TESTING
         wchar_t exitEvent[256]{};
         if (GetEnvironmentVariableW(L"HUMMING_TEST_EXIT_EVENT", exitEvent, 256))
@@ -862,7 +923,10 @@ private:
     bool guiConfirmationNeeded_ = false, guiConfirmationActive_ = false;
     bool guiAnswerEventPending_ = false, guiCancelEventPending_ = false;
     bool guiRenderNoticeSettled_ = false, guiQuitCommitted_ = false;
-    bool serve_ = false, mcp_ = false, netReady_ = false;
+    bool serve_ = false, mcp_ = false, netReady_ = false, controlledShutdown_ = false;
+    std::atomic<bool> controlledShutdownStopping_{false}, controlledShutdownRequested_{false};
+    std::atomic<bool> controlledShutdownAccepted_{false};
+    std::thread controlledShutdownThread_;
     enum class GuiStatus { checking, notStopped, stopping, waiting, ready, failed, playbackError, recovery, saving, unavailable };
     std::atomic<GuiStatus> guiStatus_{GuiStatus::checking};
     std::atomic<bool> statusStopping_{false};

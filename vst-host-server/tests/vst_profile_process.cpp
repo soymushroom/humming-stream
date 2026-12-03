@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -31,6 +32,99 @@ bool rejected(const std::wstring& host, const std::wstring& plugin,
     const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
     return ok && contents == "untouched" && !std::filesystem::exists(cwd / L"score_stream.db");
 }
+
+bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
+{
+    const auto cwd = std::filesystem::current_path() /
+        (L"controlled-host-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    const bool ownsDirectory = std::filesystem::create_directory(cwd);
+    if (!ownsDirectory) return false;
+
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE childInput = nullptr, parentInput = nullptr;
+    HANDLE parentOutput = nullptr, childOutput = nullptr;
+    PROCESS_INFORMATION process{};
+    bool ok = false;
+    if (CreatePipe(&childInput, &parentInput, &security, 0) &&
+        CreatePipe(&parentOutput, &childOutput, &security, 0) &&
+        SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0) &&
+        SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0))
+    {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = childInput;
+        startup.hStdOutput = childOutput;
+        startup.hStdError = childOutput;
+        const auto profile = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH).wstring();
+        auto command = L"\"" + host + L"\" --serve --controlled-shutdown --plugin \"" + plugin +
+                       L"\" --profile \"" + profile + L"\"";
+        if (CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                           nullptr, cwd.c_str(), &startup, &process))
+        {
+            CloseHandle(childInput);
+            childInput = nullptr;
+            CloseHandle(childOutput);
+            childOutput = nullptr;
+
+            std::string output;
+            bool ready = false;
+            const auto deadline = GetTickCount64() + 15000;
+            while (GetTickCount64() < deadline && WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
+            {
+                DWORD available = 0;
+                if (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &available, nullptr) && available > 0)
+                {
+                    char buffer[256]{};
+                    DWORD count = 0;
+                    if (ReadFile(parentOutput, buffer,
+                                 std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
+                    {
+                        output.append(buffer, count);
+                        if (output.find("HUMMING_HOST_READY") != std::string::npos)
+                        {
+                            ready = true;
+                            break;
+                        }
+                    }
+                }
+                Sleep(25);
+            }
+            DWORD written = 0;
+            const bool sent = ready && WriteFile(parentInput, "stop\n", 5, &written, nullptr) && written == 5;
+            const bool exited = sent && WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
+            if (!exited)
+            {
+                TerminateProcess(process.hProcess, 1);
+                WaitForSingleObject(process.hProcess, 5000);
+            }
+            DWORD code = 0;
+            const bool hasCode = GetExitCodeProcess(process.hProcess, &code) != FALSE;
+            DWORD available = 0;
+            if (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &available, nullptr) && available > 0)
+            {
+                char buffer[1024]{};
+                DWORD count = 0;
+                if (ReadFile(parentOutput, buffer,
+                             std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
+                    output.append(buffer, count);
+            }
+            ok = ready && sent && exited && hasCode && code != 0 &&
+                 output.find("PluginState") != std::string::npos &&
+                 !std::filesystem::exists(cwd / L"hummingbird_state.bin");
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+    }
+
+    if (childInput) CloseHandle(childInput);
+    if (parentInput) CloseHandle(parentInput);
+    if (parentOutput) CloseHandle(parentOutput);
+    if (childOutput) CloseHandle(childOutput);
+    std::filesystem::remove_all(cwd);
+    return ok;
+}
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -44,7 +138,11 @@ int wmain(int argc, wchar_t** argv)
     const bool ok = rejected(argv[1], argv[2], cwd, L"") &&
                     rejected(argv[1], argv[2], cwd, L"--profile missing.yaml") &&
                     rejected(argv[1], argv[2], cwd, L"--profile bad.yaml") &&
-                    rejected(argv[1], argv[2], cwd, L"--profile \"\"");
+                    rejected(argv[1], argv[2], cwd, L"--profile \"\"") &&
+                    rejected(argv[1], argv[2], cwd, L"--controlled-shutdown") &&
+                    rejected(argv[1], argv[2], cwd, L"--mcp --controlled-shutdown") &&
+                    rejected(argv[1], argv[2], cwd, L"--serve --gui --controlled-shutdown") &&
+                    controlledShutdown(argv[1], argv[2]);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
     std::filesystem::remove(cwd);

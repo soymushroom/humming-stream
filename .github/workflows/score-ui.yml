@@ -84,3 +84,6 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: web-ui
         run: vp run test
+      - name: Test combined serve lifecycle
+        if: steps.scope.outputs.run == 'true'
+        run: vp run test:serve
