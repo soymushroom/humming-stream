@@ -295,7 +295,7 @@ public:
                     wchar_t stopReadyName[256]{};
                     const bool testStopReady = GetEnvironmentVariableW(
                         L"HUMMING_TEST_MCP_STOP_READY_EVENT", stopReadyName, 256) > 0;
-                    if (testStopReady) { captureGate_->requestStop(); monitorStatus = true; }
+                    if (testStopReady) monitorStatus = true;
                     const std::wstring testStopReadyName(stopReadyName);
 #endif
                     if (monitorStatus)
@@ -341,6 +341,9 @@ public:
                     }
                     startTimer(100);
                     if (!startControlledShutdown()) { fail("cannot start controlled shutdown input"); return; }
+#ifdef HUMMING_HOST_TESTING
+                    if (testStopReady) captureGate_->requestStop();
+#endif
                 }
                 catch (const std::exception& e) { fail(juce::String("host initialization failed: ") + e.what()); }
             });
