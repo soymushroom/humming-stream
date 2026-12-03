@@ -1,0 +1,9 @@
+{
+  "name": "humming-stream",
+  "private": true,
+  "packageManager": "npm@11.12.1",
+  "workspaces": ["web-ui"],
+  "scripts": {
+    "build": "npm run build --workspace humming-stream-score-ui && cmake -S vst-host-server -B build-vp -G \"Visual Studio 17 2022\" -A x64 && cmake --build build-vp --config Release --target humming_vst_host --parallel 1"
+  }
+}

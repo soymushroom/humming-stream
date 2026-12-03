@@ -10,12 +10,19 @@ Windows上でKontakt / HummingbirdをVST3としてホストし、永続化した
 
 - Windows 10 / 11、Git、CMake 3.24以降、C++20をビルドできるMSVCとWindows SDK。IDE自体は不要ですが、Windows SDKだけでは不足します。計画の第一候補はVS 2026 Build Toolsで、依存ライブラリが未対応ならVS 2022 Build Toolsを使います。以下のコマンドはVS 2022用です。
 - 正規にインストールし、利用可能にしたKontakt 8のVST3とHummingbird。プラグイン、音源、サンプルはこのリポジトリには含まれません。
-- Web UIにはNode.js / npm。固定済みVite / ReactプラグインのNode要件は`^20.19.0 || >=22.12.0`です。例えばNode.js 24を使用できます。
+- Web UIにはNode.js / npmと固定版Vite+ CLI。導入手順は[Web UI README](web-ui/README.md)を参照してください。固定済みVite / ReactプラグインのNode要件は`^20.19.0 || >=22.12.0`です。例えばNode.js 24を使用できます。
 - PCMの手動確認にはAudioWorkletに対応するブラウザーと48 kHzのAudioContext。後述の静的配信例だけはPython 3も使います。
 
 ## ビルド
 
-VS 2022のC++ビルド環境とCMakeを利用できるPowerShellで、リポジトリのルートから実行します。
+VS 2022のC++ビルド環境とCMakeを利用できるPowerShellで、リポジトリのルートから実行します。Web UIとVSTホストReleaseを一括ビルドします。
+
+```powershell
+vp install --frozen-lockfile
+vp run build
+```
+
+生成先は `web-ui\dist` と `build-vp\Release\humming_vst_host.exe` です。score-onlyサーバーは含みません。以下の個別ビルドは引き続き利用でき、後述の起動例もこちらの `build` を使います。
 
 ```powershell
 cmake -S .\vst-host-server -B .\build -G "Visual Studio 17 2022" -A x64
@@ -197,11 +204,11 @@ VSTホスト・新規DBのcapabilitiesに`E3`と`normal`が現れることを確
 別のPowerShellをリポジトリのルートで開きます。ホストは前節までの専用projectから起動したものを使います。
 
 ```powershell
+vp install --frozen-lockfile
 Set-Location .\web-ui
-npm ci
-npm run check
-npm run build
-npm run dev
+vp run check
+vp run build
+vp run dev
 ```
 
 Viteが表示するURL（既定`http://127.0.0.1:5173`）をブラウザーで開きます。設定は`strictPort: true`なので、使用中なら別ポートへ自動移動せず失敗します。接続先APIの既定は`ws://127.0.0.1:8765`です。ホスト側ポートを変える場合は、アプリ読込前の`window.__SCORE_WS_URL__`設定が必要です。

@@ -1,7 +1,7 @@
 # Score UI
 
 React/Vite score visualizer and playback controls for the local WebSocket API.
-Install the globally pinned Vite+ CLI and use npm's lockfile for dependencies:
+Install the globally pinned Vite+ CLI and use the root npm workspace lockfile:
 
 Run these PowerShell commands from `web-ui`:
 
@@ -15,13 +15,17 @@ finally {
   Remove-Item Env:VP_NODE_MANAGER
   Remove-Item Env:VP_PM_MANAGER
 }
-npm ci
+Set-Location ..
+vp install --frozen-lockfile
+Set-Location .\web-ui
 vp run dev
 ```
 
 The pinned CLI also runs `vp run build`, `vp run check`, and `vp run test`.
-CI installs the same version from `.vite-plus-version` and keeps npm with the
-existing lockfile. The default endpoint is
+CI installs the same version from `.vite-plus-version` and uses the root
+lockfile. From the repository root, `vp run build` builds the UI and the
+Windows VST host Release; `vp run build` in this directory builds only the UI.
+The default endpoint is
 `ws://127.0.0.1:8765`; it can be overridden with `window.__SCORE_WS_URL__`
 before the app loads. The UI only reads measures and sends playback/tempo
 commands; it does not edit the score, send MIDI, or play PCM.
