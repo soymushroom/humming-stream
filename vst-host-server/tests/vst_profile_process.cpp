@@ -183,7 +183,10 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     bool captureStarted = false;
     bool hostStayedAliveDuringCapture = false;
     bool exited = false;
+    bool hostReady = false;
+    bool readySignaled = false;
     DWORD code = 1;
+    std::string output;
     if (ok)
         ok = CreatePipe(&childInput, &parentInput, &security, 0) &&
              CreatePipe(&parentOutput, &childOutput, &security, 0) &&
@@ -211,8 +214,6 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
         CloseHandle(childOutput);
         childOutput = nullptr;
 
-        std::string output;
-        bool hostReady = false;
         const auto deadline = GetTickCount64() + 15000;
         while (GetTickCount64() < deadline &&
                WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
@@ -229,11 +230,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                     hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
                 }
             }
-            if (hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0) break;
+            readySignaled = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
+            if (readySignaled) break;
             Sleep(25);
         }
 
-        ready = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
+        readySignaled = WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
+        ready = hostReady && readySignaled;
         if (ready)
         {
             CloseHandle(parentInput);
@@ -272,10 +275,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     CloseHandle(releaseEvent);
     CloseHandle(endEvent);
     if (!ok)
-        std::cerr << "parent EOF shutdown failed: ready=" << ready
+        std::cerr << "parent EOF shutdown failed: hostReady=" << hostReady
+                  << " readySignaled=" << readySignaled
+                  << " ready=" << ready
                   << " captureStarted=" << captureStarted
                   << " hostStayedAliveDuringCapture=" << hostStayedAliveDuringCapture
-                  << " exited=" << exited << " code=" << code << '\n';
+                  << " exited=" << exited << " code=" << code
+                  << " output=" << output << '\n';
     return ok;
 }
 
