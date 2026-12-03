@@ -242,11 +242,17 @@ the contained state: JUCE's restoration API does not report that result.
 
 For example, from the repository root, prepare an isolated project and use
 absolute executable/profile paths (do not run until the operator is ready to
-load the real plugin):
+load the real plugin). This example assumes the Debug build in the short
+`hs14-build` directory shown in the Windows instructions below. If using
+[`docs/development.md`](../docs/development.md) instead, set `$build` to the
+repository's `build` directory and `$configuration` to `Release` to match
+those commands:
 
 ```powershell
 $repo = (Resolve-Path .).Path
-$hostExe = Join-Path $repo 'build\Debug\humming_vst_host.exe'
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$configuration = 'Debug'
+$hostExe = Join-Path $build "$configuration\humming_vst_host.exe"
 $profile = Join-Path $repo 'vst-host-server\instruments\hummingbird.yaml'
 $project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $project | Out-Null
@@ -413,11 +419,13 @@ From the repository root, invoke the bundled CMake and CTest directly. A short b
 ```powershell
 $cmake = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
 $ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe'
-& $cmake -S vst-host-server -B C:\Users\$env:USERNAME\hs14-build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_CXX_STANDARD=20 -DFETCHCONTENT_BASE_DIR=C:\Users\$env:USERNAME\hs14-deps
-& $cmake --build C:\Users\$env:USERNAME\hs14-build --config Debug --parallel 2
-& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Debug --output-on-failure
-& $cmake --build C:\Users\$env:USERNAME\hs14-build --config Release --parallel 2
-& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Release --output-on-failure
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$deps = Join-Path $env:USERPROFILE 'hs14-deps'
+& $cmake -S vst-host-server -B $build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_CXX_STANDARD=20 "-DFETCHCONTENT_BASE_DIR=$deps"
+& $cmake --build $build --config Debug --parallel 2
+& $ctest --test-dir $build -C Debug --output-on-failure
+& $cmake --build $build --config Release --parallel 2
+& $ctest --test-dir $build -C Release --output-on-failure
 ```
 
 The Windows backend GitHub Actions workflow also fetches dependencies and builds and tests both configurations on a fresh Windows 2022 runner.
@@ -429,7 +437,8 @@ executable from there:
 
 ```powershell
 $repo = (Resolve-Path .).Path
-$server = Join-Path $repo 'build\Debug\humming_stream_server.exe'
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$server = Join-Path $build 'Debug\humming_stream_server.exe'
 $project = Join-Path (Split-Path $repo -Parent) ('humming-score-project-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $project | Out-Null
 Set-Location -LiteralPath $project
