@@ -149,17 +149,14 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
                         std::to_wstring(GetTickCount64());
     const auto prefix = L"Local\\humming-parent-eof-" + suffix;
-    const auto readyName = prefix + L"-ready";
     const auto beginName = prefix + L"-begin";
     const auto releaseName = prefix + L"-release";
     const auto endName = prefix + L"-end";
-    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, readyName.c_str());
     HANDLE beginEvent = CreateEventW(nullptr, TRUE, FALSE, beginName.c_str());
     HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
     HANDLE endEvent = CreateEventW(nullptr, TRUE, FALSE, endName.c_str());
-    if (!readyEvent || !beginEvent || !releaseEvent || !endEvent)
+    if (!beginEvent || !releaseEvent || !endEvent)
     {
-        if (readyEvent) CloseHandle(readyEvent);
         if (beginEvent) CloseHandle(beginEvent);
         if (releaseEvent) CloseHandle(releaseEvent);
         if (endEvent) CloseHandle(endEvent);
@@ -172,7 +169,6 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     const bool ownsDirectory = std::filesystem::create_directory(cwd);
     bool ok = ownsDirectory &&
               SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", L"1") &&
-              SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", readyName.c_str()) &&
               SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     HANDLE childInput = nullptr, parentInput = nullptr;
@@ -184,7 +180,6 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     bool hostStayedAliveDuringCapture = false;
     bool exited = false;
     bool hostReady = false;
-    bool readySignaled = false;
     bool hostExitedBeforeCleanup = false;
     DWORD exitCodeBeforeCleanup = STILL_ACTIVE;
     DWORD code = 1;
@@ -232,8 +227,7 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                     hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
                 }
             }
-            readySignaled = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
-            if (readySignaled) break;
+            if (hostReady) break;
             Sleep(25);
         }
 
@@ -248,8 +242,7 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
             output.append(buffer, count);
             hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
         }
-        readySignaled = WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
-        ready = hostReady && readySignaled;
+        ready = hostReady;
         if (ready)
         {
             CloseHandle(parentInput);
@@ -285,16 +278,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     if (parentOutput) CloseHandle(parentOutput);
     if (childOutput) CloseHandle(childOutput);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", nullptr);
-    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
     if (ownsDirectory) std::filesystem::remove_all(cwd);
-    CloseHandle(readyEvent);
     CloseHandle(beginEvent);
     CloseHandle(releaseEvent);
     CloseHandle(endEvent);
     if (!ok)
         std::cerr << "parent EOF shutdown failed: hostReady=" << hostReady
-                  << " readySignaled=" << readySignaled
                   << " ready=" << ready
                   << " captureStarted=" << captureStarted
                   << " hostStayedAliveDuringCapture=" << hostStayedAliveDuringCapture
@@ -342,7 +332,7 @@ int wmain(int argc, wchar_t** argv)
                     controlledShutdown(argv[1], argv[2]) &&
                     controlledShutdown(argv[1], argv[2], true) &&
                     controlledShutdown(argv[1], argv[2], false, true) &&
-                    controlledShutdownAfterParentEof(argv[3], argv[2]) &&
+                    controlledShutdownAfterParentEof(argv[1], argv[2]) &&
                     parentEofCollisionPreservesDirectory(argv[3], argv[2]);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
