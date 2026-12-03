@@ -185,6 +185,8 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     bool exited = false;
     bool hostReady = false;
     bool readySignaled = false;
+    bool hostExitedBeforeCleanup = false;
+    DWORD exitCodeBeforeCleanup = STILL_ACTIVE;
     DWORD code = 1;
     std::string output;
     if (ok)
@@ -235,6 +237,17 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
             Sleep(25);
         }
 
+        DWORD remaining = 0;
+        while (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &remaining, nullptr) && remaining > 0)
+        {
+            char buffer[256]{};
+            DWORD count = 0;
+            if (!ReadFile(parentOutput, buffer,
+                          std::min<DWORD>(remaining, static_cast<DWORD>(sizeof(buffer))), &count, nullptr) ||
+                count == 0) break;
+            output.append(buffer, count);
+            hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
+        }
         readySignaled = WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
         ready = hostReady && readySignaled;
         if (ready)
@@ -242,6 +255,8 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
             CloseHandle(parentInput);
             parentInput = nullptr;
         }
+        hostExitedBeforeCleanup = WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0;
+        if (hostExitedBeforeCleanup) GetExitCodeProcess(process.hProcess, &exitCodeBeforeCleanup);
         captureStarted = ready &&
             WaitForSingleObject(beginEvent, 15000) == WAIT_OBJECT_0;
         hostStayedAliveDuringCapture = captureStarted &&
@@ -251,8 +266,11 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
             WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
         if (!exited)
         {
-            TerminateProcess(process.hProcess, 1);
-            WaitForSingleObject(process.hProcess, 5000);
+            if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
+            {
+                TerminateProcess(process.hProcess, 1);
+                WaitForSingleObject(process.hProcess, 5000);
+            }
         }
         const bool hasCode = GetExitCodeProcess(process.hProcess, &code) != FALSE;
         ok = ready && captureStarted && hostStayedAliveDuringCapture && exited && hasCode && code == 0 &&
@@ -281,6 +299,8 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                   << " captureStarted=" << captureStarted
                   << " hostStayedAliveDuringCapture=" << hostStayedAliveDuringCapture
                   << " exited=" << exited << " code=" << code
+                  << " hostExitedBeforeCleanup=" << hostExitedBeforeCleanup
+                  << " exitCodeBeforeCleanup=" << exitCodeBeforeCleanup
                   << " output=" << output << '\n';
     return ok;
 }
