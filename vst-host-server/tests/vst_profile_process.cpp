@@ -142,11 +142,133 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
     if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
     return ok;
 }
+
+bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstring& plugin)
+{
+    const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
+                        std::to_wstring(GetTickCount64());
+    const auto prefix = L"Local\\humming-parent-eof-" + suffix;
+    const auto readyName = prefix + L"-ready";
+    const auto beginName = prefix + L"-begin";
+    const auto releaseName = prefix + L"-release";
+    const auto endName = prefix + L"-end";
+    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, readyName.c_str());
+    HANDLE beginEvent = CreateEventW(nullptr, TRUE, FALSE, beginName.c_str());
+    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
+    HANDLE endEvent = CreateEventW(nullptr, TRUE, FALSE, endName.c_str());
+    if (!readyEvent || !beginEvent || !releaseEvent || !endEvent)
+    {
+        if (readyEvent) CloseHandle(readyEvent);
+        if (beginEvent) CloseHandle(beginEvent);
+        if (releaseEvent) CloseHandle(releaseEvent);
+        if (endEvent) CloseHandle(endEvent);
+        return false;
+    }
+
+    const auto cwd = std::filesystem::current_path() /
+        (L"parent-eof-host-" + suffix);
+    bool ok = std::filesystem::create_directory(cwd) &&
+              SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", readyName.c_str()) &&
+              SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE childInput = nullptr, parentInput = nullptr;
+    HANDLE parentOutput = nullptr, childOutput = nullptr;
+    PROCESS_INFORMATION process{};
+    bool processCreated = false;
+    if (ok)
+        ok = CreatePipe(&childInput, &parentInput, &security, 0) &&
+             CreatePipe(&parentOutput, &childOutput, &security, 0) &&
+             SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0) &&
+             SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0);
+    if (ok)
+    {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = childInput;
+        startup.hStdOutput = childOutput;
+        startup.hStdError = childOutput;
+        const auto profile = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH).wstring();
+        auto command = L"\"" + host + L"\" --serve --controlled-shutdown --plugin \"" + plugin +
+                       L"\" --profile \"" + profile + L"\"";
+        processCreated = CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, cwd.c_str(), &startup, &process) != FALSE;
+        ok = processCreated;
+    }
+    if (processCreated)
+    {
+        CloseHandle(childInput);
+        childInput = nullptr;
+        CloseHandle(childOutput);
+        childOutput = nullptr;
+
+        std::string output;
+        bool hostReady = false;
+        const auto deadline = GetTickCount64() + 15000;
+        while (GetTickCount64() < deadline &&
+               WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
+        {
+            DWORD available = 0;
+            if (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &available, nullptr) && available > 0)
+            {
+                char buffer[256]{};
+                DWORD count = 0;
+                if (ReadFile(parentOutput, buffer,
+                             std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
+                {
+                    output.append(buffer, count);
+                    hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
+                }
+            }
+            if (hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0) break;
+            Sleep(25);
+        }
+
+        const bool ready = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
+        if (ready)
+        {
+            CloseHandle(parentInput);
+            parentInput = nullptr;
+        }
+        const bool captureStarted = ready &&
+            WaitForSingleObject(beginEvent, 15000) == WAIT_OBJECT_0;
+        const bool hostStayedAliveDuringCapture = captureStarted &&
+            WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT;
+        if (captureStarted) SetEvent(releaseEvent);
+        const bool exited = hostStayedAliveDuringCapture &&
+            WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
+        if (!exited)
+        {
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, 5000);
+        }
+        DWORD code = 1;
+        const bool hasCode = GetExitCodeProcess(process.hProcess, &code) != FALSE;
+        ok = ready && captureStarted && hostStayedAliveDuringCapture && exited && hasCode && code == 0 &&
+             WaitForSingleObject(endEvent, 0) == WAIT_OBJECT_0 &&
+             std::filesystem::exists(cwd / L"hummingbird_state.bin");
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+
+    if (childInput) CloseHandle(childInput);
+    if (parentInput) CloseHandle(parentInput);
+    if (parentOutput) CloseHandle(parentOutput);
+    if (childOutput) CloseHandle(childOutput);
+    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
+    SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
+    std::filesystem::remove_all(cwd);
+    CloseHandle(readyEvent);
+    CloseHandle(beginEvent);
+    CloseHandle(releaseEvent);
+    CloseHandle(endEvent);
+    return ok;
+}
 }
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 3) return 1;
+    if (argc != 4) return 1;
     const auto cwd = std::filesystem::current_path() /
         (L"profile-host-" + std::to_wstring(GetCurrentProcessId()));
     if (!std::filesystem::create_directory(cwd)) return 1;
@@ -161,10 +283,11 @@ int wmain(int argc, wchar_t** argv)
                     rejected(argv[1], argv[2], cwd, L"--serve --gui --controlled-shutdown") &&
                     controlledShutdown(argv[1], argv[2]) &&
                     controlledShutdown(argv[1], argv[2], true) &&
-                    controlledShutdown(argv[1], argv[2], false, true);
+                    controlledShutdown(argv[1], argv[2], false, true) &&
+                    controlledShutdownAfterParentEof(argv[3], argv[2]);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
     std::filesystem::remove(cwd);
-    if (!ok) std::cerr << "invalid profile modified state or allowed startup\n";
+    if (!ok) std::cerr << "profile validation or controlled shutdown safety test failed\n";
     return ok ? 0 : 1;
 }
