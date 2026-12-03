@@ -143,33 +143,31 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
     return ok;
 }
 
-bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstring& plugin)
+bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstring& plugin,
+                                      const std::filesystem::path& directoryOverride = {})
 {
     const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
                         std::to_wstring(GetTickCount64());
     const auto prefix = L"Local\\humming-parent-eof-" + suffix;
-    const auto readyName = prefix + L"-ready";
     const auto beginName = prefix + L"-begin";
     const auto releaseName = prefix + L"-release";
     const auto endName = prefix + L"-end";
-    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, readyName.c_str());
     HANDLE beginEvent = CreateEventW(nullptr, TRUE, FALSE, beginName.c_str());
     HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
     HANDLE endEvent = CreateEventW(nullptr, TRUE, FALSE, endName.c_str());
-    if (!readyEvent || !beginEvent || !releaseEvent || !endEvent)
+    if (!beginEvent || !releaseEvent || !endEvent)
     {
-        if (readyEvent) CloseHandle(readyEvent);
         if (beginEvent) CloseHandle(beginEvent);
         if (releaseEvent) CloseHandle(releaseEvent);
         if (endEvent) CloseHandle(endEvent);
         return false;
     }
 
-    const auto cwd = std::filesystem::current_path() /
-        (L"parent-eof-host-" + suffix);
-    bool ok = std::filesystem::create_directory(cwd) &&
-              SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", readyName.c_str()) &&
-              SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
+    const auto cwd = directoryOverride.empty()
+        ? std::filesystem::current_path() / (L"parent-eof-host-" + suffix)
+        : directoryOverride;
+    const bool ownsDirectory = std::filesystem::create_directory(cwd);
+    bool ok = ownsDirectory && SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     HANDLE childInput = nullptr, parentInput = nullptr;
     HANDLE parentOutput = nullptr, childOutput = nullptr;
@@ -220,11 +218,11 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                     hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
                 }
             }
-            if (hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0) break;
+            if (hostReady) break;
             Sleep(25);
         }
 
-        const bool ready = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
+        const bool ready = hostReady;
         if (ready)
         {
             CloseHandle(parentInput);
@@ -255,14 +253,30 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     if (parentInput) CloseHandle(parentInput);
     if (parentOutput) CloseHandle(parentOutput);
     if (childOutput) CloseHandle(childOutput);
-    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
-    std::filesystem::remove_all(cwd);
-    CloseHandle(readyEvent);
+    if (ownsDirectory) std::filesystem::remove_all(cwd);
     CloseHandle(beginEvent);
     CloseHandle(releaseEvent);
     CloseHandle(endEvent);
     return ok;
+}
+
+bool parentEofCollisionPreservesDirectory(const std::wstring& host, const std::wstring& plugin)
+{
+    const auto cwd = std::filesystem::current_path() /
+        (L"parent-eof-collision-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    const bool ownsDirectory = std::filesystem::create_directory(cwd);
+    if (!ownsDirectory) return false;
+
+    const auto sentinel = cwd / L"keep.txt";
+    { std::ofstream out(sentinel, std::ios::binary); out << "unowned fixture"; }
+    const bool rejectedCollision = !controlledShutdownAfterParentEof(host, plugin, cwd);
+    std::ifstream input(sentinel, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const bool preserved = rejectedCollision && contents == "unowned fixture";
+    std::filesystem::remove_all(cwd);
+    return preserved;
 }
 }
 
@@ -284,7 +298,8 @@ int wmain(int argc, wchar_t** argv)
                     controlledShutdown(argv[1], argv[2]) &&
                     controlledShutdown(argv[1], argv[2], true) &&
                     controlledShutdown(argv[1], argv[2], false, true) &&
-                    controlledShutdownAfterParentEof(argv[3], argv[2]);
+                    controlledShutdownAfterParentEof(argv[3], argv[2]) &&
+                    parentEofCollisionPreservesDirectory(argv[3], argv[2]);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
     std::filesystem::remove(cwd);

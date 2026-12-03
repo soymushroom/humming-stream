@@ -169,6 +169,10 @@ function describeOutcome(outcome) {
   return `exit code ${outcome.code}`;
 }
 
+function failedOutcome(outcome) {
+  return outcome?.error || (outcome?.code !== undefined && outcome.code !== null && outcome.code !== 0);
+}
+
 async function waitForUi(life, { signal, probeUi, timeoutMs }) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -233,6 +237,11 @@ async function stopUi(life, dependencies) {
     forced = true;
     life.child.kill("SIGKILL");
     outcome = await waitForExit(life, dependencies.killWaitMs);
+    if (!outcome) {
+      life.child.unref?.();
+      life.child.stdin?.unref?.();
+      life.child.stdout?.unref?.();
+    }
   }
   return { outcome, forced };
 }
@@ -272,6 +281,9 @@ async function stopHost(life, dependencies, startupCleanup = false) {
       error,
       "VST host did not exit after graceful shutdown; it was left running to protect in-flight state capture.",
     ].filter(Boolean).join(" ");
+    life.child.unref?.();
+    life.child.stdin?.unref?.();
+    life.child.stdout?.unref?.();
   }
   return { outcome, error };
 }
@@ -281,7 +293,7 @@ async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
   if (host) {
     const stopped = await stopHost(host, dependencies, startupCleanup);
     if (stopped.error) errors.push(stopped.error);
-    if (stopped.outcome && (stopped.outcome.error || stopped.outcome.code !== 0)) {
+    if (failedOutcome(stopped.outcome)) {
       errors.push(`VST host shutdown failed (${describeOutcome(stopped.outcome)}).`);
     }
     if (!stopped.outcome) errors.push("VST host process could not be confirmed stopped.");
@@ -290,6 +302,9 @@ async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
     const stopped = await stopUi(ui, dependencies);
     if (stopped.forced) errors.push("Web UI required forced termination.");
     if (!stopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
+    if (failedOutcome(stopped.outcome)) {
+      errors.push(`Web UI shutdown failed (${describeOutcome(stopped.outcome)}).`);
+    }
   }
   return errors;
 }
@@ -372,7 +387,7 @@ export async function startServe(options, dependencies = {}) {
         const errors = [];
         const stopped = await stopHost(host, deps);
         if (stopped.error) errors.push(stopped.error);
-        if (stopped.outcome && (stopped.outcome.error || stopped.outcome.code !== 0)) {
+        if (failedOutcome(stopped.outcome)) {
           errors.push(`VST host shutdown failed (${describeOutcome(stopped.outcome)}).`);
         }
         if (!stopped.outcome) errors.push("VST host process could not be confirmed stopped.");
@@ -381,6 +396,9 @@ export async function startServe(options, dependencies = {}) {
         const uiStopped = await stopUi(ui, deps);
         if (uiStopped.forced) errors.push("Web UI required forced termination.");
         if (!uiStopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
+        if (failedOutcome(uiStopped.outcome)) {
+          errors.push(`Web UI shutdown failed (${describeOutcome(uiStopped.outcome)}).`);
+        }
         state = errors.length ? "failed" : "stopped";
         const result = { code: errors.length ? 1 : 0, errors };
         resolveDone(result);

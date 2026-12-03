@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseServeArgs, resolveServePaths, runServeCli, startServe } from "./serve.mjs";
 
@@ -14,6 +15,7 @@ async function syntheticRoot() {
   await mkdir(root);
   await mkdir(path.join(root, "build-vp", "Release"), { recursive: true });
   await mkdir(path.join(root, "node_modules", "vite", "bin"), { recursive: true });
+  await mkdir(path.join(root, "web-ui"), { recursive: true });
   await mkdir(path.join(root, "vst-host-server", "instruments"), { recursive: true });
   await writeFile(path.join(root, "build-vp", "Release", "humming_vst_host.exe"), "synthetic host");
   await writeFile(path.join(root, "node_modules", "vite", "bin", "vite.js"), "synthetic UI");
@@ -26,8 +28,30 @@ async function removeSyntheticRoot(root) {
   await rm(root, { recursive: true, force: true });
 }
 
+async function waitForFile(file, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      return await readFile(file, "utf8");
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  return null;
+}
+
 class FakeChild extends EventEmitter {
-  constructor({ host, ready, exitCode, respondToStop = true, stopDelayMs = 0, writeError = null }) {
+  constructor({
+    host,
+    ready,
+    exitCode,
+    respondToStop = true,
+    stopDelayMs = 0,
+    writeError = null,
+    killReturn = true,
+    killDelayMs = 0,
+    killExitCode = null,
+  }) {
     super();
     this.stdout = new EventEmitter();
     this.stdin = new EventEmitter();
@@ -48,13 +72,17 @@ class FakeChild extends EventEmitter {
         return true;
     };
     this.killCalls = [];
+    this.killReturn = killReturn;
+    this.killDelayMs = killDelayMs;
+    this.killExitCode = killExitCode;
     if (ready) setImmediate(() => this.stdout.emit("data", Buffer.from("HUMMING_HOST_READY\n")));
   }
 
   kill(signal) {
     this.killCalls.push(signal);
-    setImmediate(() => this.exitWith(null, signal));
-    return true;
+    const signalCode = this.killExitCode == null ? signal : null;
+    setTimeout(() => this.exitWith(this.killExitCode, signalCode), this.killDelayMs);
+    return this.killReturn;
   }
 
   exitWith(code = 0, signal = null) {
@@ -72,6 +100,9 @@ function fakeDependencies({
   hostStopDelayMs = 0,
   hostWriteError = null,
   hostExitBeforeReady = true,
+  uiKillReturn = true,
+  uiKillDelayMs = 0,
+  uiKillExitCode = null,
   portOccupied = false,
 } = {}) {
   const children = [];
@@ -89,6 +120,9 @@ function fakeDependencies({
         respondToStop: hostRespondsToStop,
         stopDelayMs: hostStopDelayMs,
         writeError: hostWriteError,
+        killReturn: uiKillReturn,
+        killDelayMs: uiKillDelayMs,
+        killExitCode: uiKillExitCode,
       });
       children.push({ child, args, options, host });
       if (host && !hostReady && hostExitBeforeReady) setImmediate(() => child.exitWith(hostExitCode));
@@ -356,6 +390,25 @@ test("a UI exit during host shutdown makes the shutdown fail", async () => {
   }
 });
 
+test("a delayed nonzero UI exit after a rejected kill makes shutdown fail", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies({
+    uiKillReturn: false,
+    uiKillDelayMs: 20,
+    uiKillExitCode: 7,
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    const result = await controller.requestStop(true);
+    assert.equal(result.code, 1);
+    assert.match(result.errors.join(" "), /Web UI shutdown failed \(exit code 7\)/);
+    assert.equal(children[0].child.killCalls.length, 1);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
 test("unexpected host exit fails the command and cleans up its owned UI", async () => {
   const root = await syntheticRoot();
   const { children, dependencies } = fakeDependencies();
@@ -395,6 +448,7 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
       resolve(false);
     }, { once: true });
   });
+
   try {
     const command = runServeCli([], dependencies);
     await isReady;
@@ -405,6 +459,84 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
     assert.equal(promptAborted, true);
     assert.equal(signals.listenerCount("SIGINT"), 0);
   } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("host timeout releases launcher references without terminating the host", async () => {
+  const root = await syntheticRoot();
+  const marker = path.join(root, "synthetic-host");
+  const runnerSource = `
+    import { EventEmitter } from "node:events";
+    import { spawn } from "node:child_process";
+    import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
+    const root = ${JSON.stringify(root)};
+    const signals = new EventEmitter();
+    let uiStarted = false;
+    const hostSource = ${JSON.stringify(`
+      const { writeFileSync } = require("node:fs");
+      writeFileSync(process.env.SERVE_TEST_MARKER + ".alive", "yes");
+      process.stdout.write("HUMMING_HOST_READY" + String.fromCharCode(10));
+      process.stdin.on("data", () => {});
+      setTimeout(() => {
+        writeFileSync(process.env.SERVE_TEST_MARKER + ".exited", "yes");
+        process.exit(7);
+      }, 4500);
+    `)};
+    const dependencies = {
+      repositoryRoot: root,
+      platform: "win32",
+      signalEmitter: signals,
+      probeUi: async () => uiStarted,
+      spawnProcess: (_executable, _args, options) => {
+        const host = Array.isArray(options.stdio) && options.stdio[0] === "pipe";
+        const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => {}, 10000)"], {
+          ...options,
+          stdio: host ? [options.stdio[0], options.stdio[1], "ignore"] : options.stdio,
+          detached: host || options.detached,
+        });
+        if (host) child.stdout.once("data", () => {
+          setTimeout(() => signals.emit("SIGINT"), 5);
+        });
+        else uiStarted = true;
+        return child;
+      },
+      hostStopTimeoutMs: 100,
+      hostControlWriteTimeoutMs: 50,
+      uiStopTimeoutMs: 100,
+      killWaitMs: 100,
+      askToStop: async () => true,
+      writeOutput: () => {},
+      writeHostOutput: () => {},
+      writeError: () => {},
+    };
+    runServeCli([], dependencies).then((code) => { process.exitCode = code; });
+  `;
+  const runner = spawn(process.execPath, ["--input-type=module", "-e", runnerSource], {
+    env: { ...process.env, SERVE_TEST_MARKER: marker },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  runner.stderr.setEncoding("utf8");
+  runner.stderr.on("data", (chunk) => { stderr += chunk; });
+  try {
+    const result = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 2_500);
+      runner.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal });
+      });
+    });
+    const aliveMarker = await waitForFile(`${marker}.alive`, 500);
+    const exitedMarker = await waitForFile(`${marker}.exited`, 50);
+    assert.ok(result, `launcher stayed alive past the host timeout; host alive=${aliveMarker}; host exited=${exitedMarker}; stderr: ${stderr}`);
+    assert.equal(result.code, 1);
+    assert.equal(aliveMarker, "yes", stderr);
+    assert.equal(exitedMarker, null);
+    assert.equal(await waitForFile(`${marker}.exited`, 5_000), "yes");
+  } finally {
+    if (runner.exitCode === null) runner.kill("SIGKILL");
+    if (await waitForFile(`${marker}.alive`, 100)) await waitForFile(`${marker}.exited`, 5_000);
     await removeSyntheticRoot(root);
   }
 });

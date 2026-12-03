@@ -291,19 +291,9 @@ public:
                         if (mcp_) startMcp();
                     }
                     bool monitorStatus = gui_;
-#ifdef HUMMING_HOST_TESTING
-                    wchar_t stopReadyName[256]{};
-                    const bool testStopReady = GetEnvironmentVariableW(
-                        L"HUMMING_TEST_MCP_STOP_READY_EVENT", stopReadyName, 256) > 0;
-                    if (testStopReady) { captureGate_->requestStop(); monitorStatus = true; }
-                    const std::wstring testStopReadyName(stopReadyName);
-#endif
                     if (monitorStatus)
                     {
                         statusThread_ = std::thread([this
-#ifdef HUMMING_HOST_TESTING
-                                                     , testStopReadyName
-#endif
                                                     ] {
                             while (!statusStopping_)
                             {
@@ -328,13 +318,6 @@ public:
                                     else status = GuiStatus::waiting;
                                 }
                                 guiStatus_ = status;
-#ifdef HUMMING_HOST_TESTING
-                                if (status == GuiStatus::ready && !testStopReadyName.empty())
-                                {
-                                    const auto event = OpenEventW(EVENT_MODIFY_STATE, FALSE, testStopReadyName.c_str());
-                                    if (event) { SetEvent(event); CloseHandle(event); }
-                                }
-#endif
                                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                             }
                         });
