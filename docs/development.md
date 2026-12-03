@@ -6,10 +6,21 @@
 
 - Windows 10/11、Git、CMake 3.24以降、C++20対応のMSVCとWindows SDKが必要です。Visual Studio IDEは不要です。CIはVisual Studio 2022 generatorを使います。依存ライブラリに応じて利用可能なBuild Toolsを選びます。
 - Kontakt 8とProminy Hummingbirdは利用者が正規に用意します。既定VST3パスは `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` です。
-- Web UIはnpmのlockfileで依存を固定し、`.vite-plus-version` に記録したVite+ CLIを開発・CIで使います。CLIの導入手順は[Web UI README](../web-ui/README.md)を参照してください。
+- Web UIはルートのnpm workspaceとlockfileで依存を固定し、`web-ui/.vite-plus-version` に記録したVite+ CLIを開発・CIで使います。CLIの導入手順は[Web UI README](../web-ui/README.md)を参照してください。
 - `web-audio` は独立したES moduleです。`npm test` でNodeテストを実行でき、ブラウザー統合テストはREADME記載のコマンドで別途実行します。
 
-## Backendのbuildとtest
+## 一括build
+
+VS 2022のC++ツール、Windows SDK、CMakeがPATHから利用できる状態で、リポジトリルートから実行します。
+
+```powershell
+vp install --frozen-lockfile
+vp run build
+```
+
+`vp install` も通常のロック済み導入に使えます。CIではlockfileのずれを拒否するため `--frozen-lockfile` を指定します。ビルドは `web-ui/dist` と `build-vp/Release/humming_vst_host.exe` を生成し、score-onlyサーバーは含みません。初回CMake configureにはネットワーク接続が必要です。`build-vp` は専用キャッシュであり、既存の `build` やprojectデータは削除しません。
+
+## Backendの個別buildとtest
 
 リポジトリルートのPowerShellで実行します。
 
@@ -27,11 +38,10 @@ CTestにはGUIや実プロセスを起動する試験が含まれます。共有
 
 ## Web UIの現在のコマンド
 
-`web-ui` ディレクトリでnpmのlockfileから依存を復元し、固定版Vite+ CLI経由でscriptsを実行します。
+ルートで上記の依存導入を行い、`web-ui` ディレクトリで固定版Vite+ CLI経由でscriptsを実行します。
 
 ```powershell
 Set-Location .\web-ui
-npm ci
 vp run check
 vp run build
 vp run test
