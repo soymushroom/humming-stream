@@ -459,19 +459,30 @@ test("an intentional UI termination signal is accepted after host save-close", a
   }
 });
 
-test("a host timeout never force-terminates a process that may still be capturing state", async () => {
+test("a host timeout keeps the launcher alive until the host exits", async () => {
   const root = await syntheticRoot();
   const { children, dependencies } = fakeDependencies({ hostRespondsToStop: false });
   dependencies.repositoryRoot = root;
+  dependencies.hostStopTimeoutMs = 25;
   try {
     const controller = await startServe({}, dependencies);
-    const result = await controller.requestStop(true);
+    const stopping = controller.requestStop(true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(children[1].child.killCalls, []);
+    assert.equal(children[1].child.exitCode, undefined);
+    let settled = false;
+    stopping.finally(() => { settled = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    children[1].child.exitWith(7);
+    const result = await stopping;
     assert.equal(result.code, 1);
-    assert.match(result.errors.join(" "), /left running to protect in-flight state capture/);
+    assert.match(result.errors.join(" "), /VST host did not exit within 0.025s/);
+    assert.match(result.errors.join(" "), /exit code 7/);
     assert.equal(controller.state, "failed");
     assert.deepEqual(children[1].child.killCalls, []);
     assert.equal(children[0].child.killCalls.length, 1);
-    assert.equal(children[1].child.exitCode, undefined);
+    assert.equal(children[1].child.exitCode, 7);
   } finally {
     await removeSyntheticRoot(root);
   }
@@ -484,11 +495,15 @@ test("an asynchronous host control-pipe EPIPE is reported without an unhandled s
     hostWriteError: Object.assign(new Error("broken pipe"), { code: "EPIPE" }),
   });
   dependencies.repositoryRoot = root;
+  dependencies.hostStopTimeoutMs = 25;
   try {
     const controller = await startServe({}, dependencies);
-    const result = await controller.requestStop(true);
+    const stopping = controller.requestStop(true);
+    setTimeout(() => children[1].child.exitWith(7), 50);
+    const result = await stopping;
     assert.equal(result.code, 1);
     assert.match(result.errors.join(" "), /EPIPE|broken pipe/i);
+    assert.match(result.errors.join(" "), /VST host did not exit within 0.025s/);
     assert.deepEqual(children[1].child.killCalls, []);
     assert.equal(children[0].child.killCalls.length, 1);
   } finally {
@@ -605,31 +620,34 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
   }
 });
 
-test("host timeout releases launcher references without terminating the host", async () => {
+test("vp run serve keeps a startup-cleanup host alive until capture completes", { skip: process.platform !== "win32" }, async () => {
   const root = await syntheticRoot();
   const marker = path.join(root, "synthetic-host");
+  await mkdir(path.join(root, "scripts"), { recursive: true });
+  await writeFile(path.join(root, "package.json"), JSON.stringify({
+    name: "synthetic-vp-serve-test",
+    private: true,
+    scripts: { serve: "node scripts/serve-test-runner.mjs" },
+  }));
   const runnerSource = `
     import { EventEmitter } from "node:events";
     import { spawn } from "node:child_process";
     import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
     const root = ${JSON.stringify(root)};
-    const signals = new EventEmitter();
     let uiStarted = false;
     const hostSource = ${JSON.stringify(`
       const { writeFileSync } = require("node:fs");
       writeFileSync(process.env.SERVE_TEST_MARKER + ".alive", "yes");
       writeFileSync(process.env.SERVE_TEST_MARKER + ".capture-start", "yes");
-      process.stdout.write("HUMMING_HOST_READY" + String.fromCharCode(10));
       process.stdin.on("data", () => {});
       setTimeout(() => {
         writeFileSync(process.env.SERVE_TEST_MARKER + ".capture-complete", "yes");
         process.exit(7);
-      }, 4500);
+      }, 1200);
     `)};
     const dependencies = {
       repositoryRoot: root,
       platform: "win32",
-      signalEmitter: signals,
       probeUi: async () => uiStarted,
       spawnProcess: (_executable, _args, options) => {
         const host = Array.isArray(options.stdio) && options.stdio[0] === "pipe";
@@ -638,27 +656,31 @@ test("host timeout releases launcher references without terminating the host", a
           windowsHide: options.windowsHide,
           detached: options.detached,
         }));
-        const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => {}, 10000)"], {
+        const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => process.exit(23), 150)"], {
           ...options,
         });
-        if (host) child.stdout.once("data", () => {
-          setTimeout(() => signals.emit("SIGINT"), 5);
-        });
-        else uiStarted = true;
+        if (!host) uiStarted = true;
         return child;
       },
       hostStopTimeoutMs: 100,
+      startupHostStopTimeoutMs: 100,
       hostControlWriteTimeoutMs: 50,
       uiStopTimeoutMs: 100,
       killWaitMs: 100,
       askToStop: async () => true,
       writeOutput: () => {},
       writeHostOutput: () => {},
-      writeError: () => {},
+      writeError: (text) => process.stderr.write(text),
     };
-    runServeCli([], dependencies).then((code) => { process.exitCode = code; });
+    runServeCli([], dependencies).then(
+      (code) => { process.exitCode = code; },
+      (error) => { dependencies.writeError(error.message + "\\n"); process.exitCode = 1; },
+    );
   `;
-  const runner = spawn(process.execPath, ["--input-type=module", "-e", runnerSource], {
+  const runnerScript = path.join(root, "scripts", "serve-test-runner.mjs");
+  await writeFile(runnerScript, runnerSource);
+  const runner = spawn("vp", ["run", "serve"], {
+    cwd: root,
     env: { ...process.env, SERVE_TEST_MARKER: marker },
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -666,30 +688,35 @@ test("host timeout releases launcher references without terminating the host", a
   runner.stderr.setEncoding("utf8");
   runner.stderr.on("data", (chunk) => { stderr += chunk; });
   try {
+    const start = Date.now();
     const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 2_500);
+      const timer = setTimeout(() => resolve(null), 4_000);
       runner.once("exit", (code, signal) => {
         clearTimeout(timer);
-        resolve({ code, signal });
+        resolve({ code, signal, elapsedMs: Date.now() - start });
       });
     });
     const aliveMarker = await waitForFile(`${marker}.alive`, 500);
-    const exitedMarker = await waitForFile(`${marker}.exited`, 50);
-    assert.ok(result, `launcher stayed alive past the host timeout; host alive=${aliveMarker}; host exited=${exitedMarker}; stderr: ${stderr}`);
+    const captureStarted = await waitForFile(`${marker}.capture-start`, 500);
+    const captureCompleted = await waitForFile(`${marker}.capture-complete`, 100);
+    assert.ok(result, `vp run serve did not exit after startup cleanup; host alive=${aliveMarker}; capture started=${captureStarted}; capture completed=${captureCompleted}; stderr: ${stderr}`);
     assert.equal(result.code, 1);
+    assert.equal(captureCompleted, "yes", `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`);
+    assert.ok(result.elapsedMs >= 900, `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`);
     assert.equal(aliveMarker, "yes", stderr);
-    assert.equal(await waitForFile(`${marker}.capture-start`, 500), "yes");
+    assert.equal(captureStarted, "yes");
+    assert.match(stderr, /Web UI exited before VST host was ready/);
+    assert.match(stderr, /keeping vp run serve active until the host exits/);
     const hostSpawn = JSON.parse(stderr.match(/host spawn (.+)/)?.[1] ?? "null");
     assert.deepEqual(hostSpawn, {
       stdio: ["pipe", "pipe", "inherit"],
       windowsHide: true,
       detached: true,
     });
-    assert.equal(exitedMarker, null);
-    assert.equal(await waitForFile(`${marker}.capture-complete`, 5_000), "yes");
+    assert.equal(captureCompleted, "yes");
   } finally {
     if (runner.exitCode === null) runner.kill("SIGKILL");
-    if (await waitForFile(`${marker}.alive`, 100)) await waitForFile(`${marker}.capture-complete`, 5_000);
+    if (await waitForFile(`${marker}.alive`, 100)) await waitForFile(`${marker}.capture-complete`, 2_000);
     await removeSyntheticRoot(root);
   }
 });

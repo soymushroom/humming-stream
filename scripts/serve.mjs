@@ -331,24 +331,28 @@ async function stopHost(life, dependencies, startupCleanup = false) {
     }
   }
   if (life.controlError) error = `host control channel failed: ${life.controlError.message}`;
-  let outcome = await waitForExit(
-    life,
-    startupCleanup ? dependencies.startupHostStopTimeoutMs : dependencies.hostStopTimeoutMs,
-  );
+  const stopTimeoutMs = startupCleanup
+    ? dependencies.startupHostStopTimeoutMs
+    : dependencies.hostStopTimeoutMs;
+  let outcome = await waitForExit(life, stopTimeoutMs);
   if (life.controlError && !error?.includes("host control channel failed"))
     error = `host control channel failed: ${life.controlError.message}`;
   if (outcome?.code === 0 && !life.completionAcknowledged)
     await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
-  if (outcome) releaseHostOutput(life);
   if (!outcome) {
-    error = [
-      error,
-      "VST host did not exit after graceful shutdown; it was left running to protect in-flight state capture.",
-    ].filter(Boolean).join(" ");
-    life.child.unref?.();
-    life.child.stdin?.unref?.();
-    life.child.stdout?.unref?.();
+    const timeoutError = `VST host did not exit within ${stopTimeoutMs / 1000}s; keeping vp run serve active until the host exits to protect in-flight state capture.`;
+    error = [error, timeoutError].filter(Boolean).join(" ");
+    try {
+      dependencies.onHostStopTimeout?.(timeoutError);
+    } catch {
+      // A closed output pipe must not let the parent CLI tear down the host.
+    }
+    // vp may terminate detached descendants when its script exits.
+    outcome = await life.exitPromise;
   }
+  if (outcome?.code === 0 && !life.completionAcknowledged)
+    await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
+  if (outcome) releaseHostOutput(life);
   if (missingHostCompletion(outcome, life))
     error = [error, "VST host exited without confirming successful state save and close."].filter(Boolean).join(" ");
   return { outcome, error };
@@ -537,6 +541,17 @@ function askToStop(signal) {
   });
 }
 
+function writeStderrSafely(text) {
+  const ignoreError = () => {};
+  const cleanup = () => process.stderr.off("error", ignoreError);
+  process.stderr.once("error", ignoreError);
+  try {
+    process.stderr.write(text, cleanup);
+  } catch {
+    cleanup();
+  }
+}
+
 function printHelp() {
   process.stdout.write([
     "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path>]",
@@ -559,7 +574,7 @@ export async function runServeCli(argv, dependencies = {}) {
   const abort = new AbortController();
   const signalEmitter = dependencies.signalEmitter ?? process;
   const writeOutput = dependencies.writeOutput ?? ((text) => process.stdout.write(text));
-  const writeError = dependencies.writeError ?? ((text) => process.stderr.write(text));
+  const writeError = dependencies.writeError ?? writeStderrSafely;
   let controller = null;
   let prompting = false;
   let confirmationAbort = null;
@@ -594,6 +609,7 @@ export async function runServeCli(argv, dependencies = {}) {
       ...dependencies,
       signal: abort.signal,
       onLifecycleFailure: () => confirmationAbort?.abort(),
+      onHostStopTimeout: dependencies.onHostStopTimeout ?? ((message) => writeError(`${message}\n`)),
     });
     writeOutput(`UI and headless VST host are ready at ${uiUrl} (project: ${controller.project}). Press Ctrl+C to request shutdown.\n`);
     const result = await controller.done;
