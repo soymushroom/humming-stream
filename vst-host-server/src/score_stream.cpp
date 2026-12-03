@@ -241,11 +241,11 @@ public:
                 while (columns.step()) if (columns.text(1) == "single_note_notation") hasNotation = true;
             }
             if (newDatabase)
-                exec(db, "UPDATE metadata SET single_note_notation='scientific-pitch-v1' WHERE id=1");
+                exec(db, "UPDATE metadata SET single_note_notation='hummingbird-key-label-v1' WHERE id=1");
             if (hasNotation)
             {
                 Statement notation(db, "SELECT single_note_notation FROM metadata WHERE id=1");
-                scientificPitches = notation.step() && notation.text(0) == "scientific-pitch-v1";
+                keyLabelNotation = notation.step() && notation.text(0) == "hummingbird-key-label-v1";
             }
             capabilities = compatibleCapabilities(std::move(capabilities));
             bool hasArchive = false;
@@ -269,7 +269,7 @@ public:
 
     NotationCapabilities compatibleCapabilities(NotationCapabilities candidate) const
     {
-        if (!scientificPitches)
+        if (!keyLabelNotation)
         {
             candidate.singleNotes.clear();
             candidate.singleNoteArticulations.clear();
@@ -489,7 +489,7 @@ public:
     sqlite3* db = nullptr;
     std::mutex mutex;
     NotationCapabilities capabilities;
-    bool scientificPitches = false;
+    bool keyLabelNotation = false;
     StorageOptions options;
 };
 
