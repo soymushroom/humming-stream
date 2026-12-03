@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hostReadyMarker = "HUMMING_HOST_READY";
-const hostStoppedMarker = "HUMMING_HOST_STOPPED";
+const hostStoppedMarker = "\x1eHUMMING_HOST_STOPPED\x1f";
 const uiUrl = "http://127.0.0.1:5173/";
 const hostStartTimeoutMs = 120_000;
 const uiStartTimeoutMs = 30_000;
@@ -159,8 +159,11 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     let output = "";
     const handleLine = (line) => {
       if (line.includes(readyMarker)) resolveReady();
-      else if (line.trim() === hostStoppedMarker) life.completionAcknowledged = true;
-      else if (line) dependencies.writeHostOutput(`${line}\n`);
+      if (line.includes(hostStoppedMarker)) {
+        life.completionAcknowledged = true;
+        line = line.replace(hostStoppedMarker, "");
+      }
+      if (line) dependencies.writeHostOutput(`${line}\n`);
     };
     child.stdout.on("data", (chunk) => {
       output += chunk.toString();

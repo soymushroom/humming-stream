@@ -319,7 +319,7 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
-    if (ownsDirectory && processStopped) std::filesystem::remove_all(cwd);
+    if (ownsDirectory && (!processCreated || processStopped)) std::filesystem::remove_all(cwd);
     CloseHandle(readyEvent);
     CloseHandle(beginEvent);
     CloseHandle(releaseEvent);
@@ -360,6 +360,138 @@ bool parentEofCollisionPreservesDirectory(const std::wstring& host, const std::w
     std::filesystem::remove_all(cwd);
     return preserved;
 }
+
+bool forcedTerminationDuringTeardownHasNoAcknowledgement(const std::wstring& host,
+                                                         const std::wstring& plugin)
+{
+    const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
+                        std::to_wstring(GetTickCount64());
+    const auto prefix = L"Local\\humming-teardown-" + suffix;
+    const auto enteredName = prefix + L"-entered";
+    const auto releaseName = prefix + L"-release";
+    const auto saveReadyName = prefix + L"-save-ready";
+    const auto entered = CreateEventW(nullptr, TRUE, FALSE, enteredName.c_str());
+    const auto release = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
+    const auto saveReady = CreateEventW(nullptr, TRUE, FALSE, saveReadyName.c_str());
+    const auto cwd = std::filesystem::current_path() / (L"forced-teardown-" + suffix);
+    const bool ownsDirectory = std::filesystem::create_directory(cwd);
+    if (!entered || !release || !saveReady || !ownsDirectory)
+    {
+        if (entered) CloseHandle(entered);
+        if (release) CloseHandle(release);
+        if (saveReady) CloseHandle(saveReady);
+        if (ownsDirectory) std::filesystem::remove_all(cwd);
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE childInput = nullptr, parentInput = nullptr;
+    HANDLE parentOutput = nullptr, childOutput = nullptr;
+    PROCESS_INFORMATION process{};
+    bool processCreated = false;
+    bool processStopped = false;
+    bool ok = false;
+    std::string output;
+    const bool environmentSet =
+        SetEnvironmentVariableW(L"HUMMING_TEST_TEARDOWN_PREFIX", prefix.c_str()) != FALSE &&
+        SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", L"1") != FALSE &&
+        SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", saveReadyName.c_str()) != FALSE;
+    if (environmentSet &&
+        CreatePipe(&childInput, &parentInput, &security, 0) &&
+        CreatePipe(&parentOutput, &childOutput, &security, 0) &&
+        SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0) &&
+        SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0))
+    {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = childInput;
+        startup.hStdOutput = childOutput;
+        startup.hStdError = childOutput;
+        const auto profile = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH).wstring();
+        auto command = L"\"" + host + L"\" --serve --controlled-shutdown --plugin \"" + plugin +
+                       L"\" --profile \"" + profile + L"\"";
+        processCreated = CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, cwd.c_str(), &startup, &process) != FALSE;
+    }
+    SetEnvironmentVariableW(L"HUMMING_TEST_TEARDOWN_PREFIX", nullptr);
+    SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", nullptr);
+    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
+
+    bool ready = false;
+    bool sent = false;
+    bool teardownEntered = false;
+    bool terminatedWithZero = false;
+    bool saveCompleted = false;
+    DWORD exitCode = 1;
+    if (processCreated)
+    {
+        CloseHandle(childInput);
+        childInput = nullptr;
+        CloseHandle(childOutput);
+        childOutput = nullptr;
+        const auto readAvailable = [&] {
+            DWORD available = 0;
+            while (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &available, nullptr) && available > 0)
+            {
+                char buffer[512]{};
+                DWORD count = 0;
+                if (!ReadFile(parentOutput, buffer,
+                              std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr) ||
+                    count == 0) break;
+                output.append(buffer, count);
+            }
+        };
+        const auto readyDeadline = GetTickCount64() + 15000;
+        while (GetTickCount64() < readyDeadline &&
+               WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
+        {
+            readAvailable();
+            ready = output.find("HUMMING_HOST_READY") != std::string::npos;
+            if (ready) break;
+            Sleep(25);
+        }
+        const bool saveReadySignaled =
+            ready && WaitForSingleObject(saveReady, 15000) == WAIT_OBJECT_0;
+        DWORD written = 0;
+        sent = saveReadySignaled && WriteFile(parentInput, "stop\n", 5, &written, nullptr) && written == 5;
+        teardownEntered = sent && WaitForSingleObject(entered, 15000) == WAIT_OBJECT_0;
+        const auto stateFile = cwd / L"hummingbird_state.bin";
+        saveCompleted = teardownEntered && std::filesystem::exists(stateFile) &&
+                        std::filesystem::file_size(stateFile) > 0;
+        readAvailable();
+        if (teardownEntered)
+            terminatedWithZero = TerminateProcess(process.hProcess, 0) != FALSE;
+        else if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
+            TerminateProcess(process.hProcess, 1);
+        processStopped = WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
+        readAvailable();
+        if (processStopped)
+        {
+            const bool hasExitCode = GetExitCodeProcess(process.hProcess, &exitCode) != FALSE;
+            ok = ready && sent && teardownEntered && saveCompleted && terminatedWithZero && hasExitCode &&
+                 exitCode == 0 && output.find("HUMMING_HOST_STOPPED") == std::string::npos;
+        }
+        if (!ok)
+            std::cerr << "forced teardown termination check failed: ready=" << ready
+                      << " sent=" << sent << " teardownEntered=" << teardownEntered
+                      << " saveCompleted=" << saveCompleted
+                      << " terminatedWithZero=" << terminatedWithZero << " processStopped=" << processStopped
+                      << " exitCode=" << exitCode << " output=" << output << '\n';
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+
+    if (childInput) CloseHandle(childInput);
+    if (parentInput) CloseHandle(parentInput);
+    if (parentOutput) CloseHandle(parentOutput);
+    if (childOutput) CloseHandle(childOutput);
+    if (ownsDirectory && processStopped) std::filesystem::remove_all(cwd);
+    CloseHandle(entered);
+    CloseHandle(release);
+    CloseHandle(saveReady);
+    return ok;
+}
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -381,7 +513,8 @@ int wmain(int argc, wchar_t** argv)
                     controlledShutdown(argv[1], argv[2], true) &&
                     controlledShutdown(argv[1], argv[2], false, true) &&
                     controlledShutdownAfterParentEof(argv[3], argv[2]) &&
-                    parentEofCollisionPreservesDirectory(argv[3], argv[2]);
+                    parentEofCollisionPreservesDirectory(argv[3], argv[2]) &&
+                    forcedTerminationDuringTeardownHasNoAcknowledgement(argv[3], argv[2]);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
     std::filesystem::remove(cwd);

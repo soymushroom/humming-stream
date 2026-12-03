@@ -351,6 +351,9 @@ public:
     void systemRequestedQuit() override { saveAndQuit(); }
     void shutdown() override
     {
+#ifdef HUMMING_HOST_TESTING
+        pauseAtTestTeardown();
+#endif
         stopTimer();
         controlledShutdownStopping_ = true;
         if (controlledShutdownThread_.joinable()) controlledShutdownThread_.join();
@@ -379,6 +382,12 @@ public:
         plugin_.reset();
         stateLock_.reset();
         if (netReady_) ix::uninitNetSystem();
+        if (controlledShutdownSucceeded_)
+        {
+            static constexpr char stopped[] = "\x1e" "HUMMING_HOST_STOPPED" "\x1f";
+            if (!writeControlMessage(stopped, static_cast<DWORD>(sizeof(stopped) - 1)))
+                setApplicationReturnValue(1);
+        }
     }
 private:
     bool startControlledShutdown()
@@ -443,6 +452,24 @@ private:
         DWORD written = 0;
         return WriteFile(output, message, size, &written, nullptr) && written == size;
     }
+
+#ifdef HUMMING_HOST_TESTING
+    static void pauseAtTestTeardown()
+    {
+        wchar_t prefix[256]{};
+        const auto length = GetEnvironmentVariableW(L"HUMMING_TEST_TEARDOWN_PREFIX", prefix, 256);
+        if (length == 0 || length >= 256) return;
+        const auto name = std::wstring(prefix);
+        const auto entered = OpenEventW(EVENT_MODIFY_STATE, FALSE, (name + L"-entered").c_str());
+        const auto release = OpenEventW(SYNCHRONIZE, FALSE, (name + L"-release").c_str());
+        if (entered) { SetEvent(entered); CloseHandle(entered); }
+        if (release)
+        {
+            WaitForSingleObject(release, INFINITE);
+            CloseHandle(release);
+        }
+    }
+#endif
 
     void fail(const juce::String& text)
     {
@@ -535,12 +562,7 @@ private:
                 setApplicationReturnValue(1);
             }
             else if (render_ && render_->failed()) { saveAndQuit(); return; }
-            else if (controlledShutdown_)
-            {
-                static constexpr char stopped[] = "HUMMING_HOST_STOPPED\n";
-                if (!writeControlMessage(stopped, static_cast<DWORD>(sizeof(stopped) - 1)))
-                    setApplicationReturnValue(1);
-            }
+            else if (controlledShutdown_) controlledShutdownSucceeded_ = true;
             quit();
         });
     }
@@ -950,6 +972,7 @@ private:
     bool guiAnswerEventPending_ = false, guiCancelEventPending_ = false;
     bool guiRenderNoticeSettled_ = false, guiQuitCommitted_ = false;
     bool serve_ = false, mcp_ = false, netReady_ = false, controlledShutdown_ = false;
+    bool controlledShutdownSucceeded_ = false;
     std::atomic<bool> controlledShutdownStopping_{false}, controlledShutdownRequested_{false};
     std::atomic<bool> controlledShutdownAccepted_{false};
     std::thread controlledShutdownThread_;

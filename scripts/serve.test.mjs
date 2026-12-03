@@ -9,6 +9,8 @@ import test from "node:test";
 import { parseServeArgs, resolveServePaths, runServeCli, startServe } from "./serve.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const hostReadyFrame = "HUMMING_HOST_READY\n";
+const hostStoppedFrame = "\x1eHUMMING_HOST_STOPPED\x1f";
 
 async function syntheticRoot() {
   const root = path.join(repo, "build-vp", `.serve-test-${process.pid}-${randomUUID()}`);
@@ -50,7 +52,9 @@ class FakeChild extends EventEmitter {
     writeError = null,
     acknowledgeStop = true,
     acknowledgeAfterExit = false,
+    acknowledgementChunks = null,
     hostStopSignal = null,
+    acknowledgeWithSignal = false,
     killReturn = true,
     killDelayMs = 0,
     killExitCode = null,
@@ -71,12 +75,15 @@ class FakeChild extends EventEmitter {
       } else {
         if (host && respondToStop && text === "stop\n")
           setTimeout(() => {
-            const acknowledge = acknowledgeStop && exitCode === 0 && !hostStopSignal;
-            if (acknowledge && !this.acknowledgeAfterExit)
-              this.stdout.emit("data", Buffer.from("HUMMING_HOST_STOPPED\n"));
+            const acknowledge = acknowledgeStop &&
+              ((exitCode === 0 && !hostStopSignal) || acknowledgeWithSignal);
+            if (acknowledge && !this.acknowledgeAfterExit) {
+              const chunks = this.acknowledgementChunks ?? [hostStoppedFrame];
+              for (const chunk of chunks) this.stdout.emit("data", Buffer.from(chunk));
+            }
             this.exitWith(exitCode, hostStopSignal);
             if (acknowledge && this.acknowledgeAfterExit)
-              setTimeout(() => this.stdout.emit("data", Buffer.from("HUMMING_HOST_STOPPED\n")), 1);
+              setTimeout(() => this.stdout.emit("data", Buffer.from(hostStoppedFrame)), 1);
           }, stopDelayMs);
         setImmediate(() => callback?.());
       }
@@ -88,7 +95,8 @@ class FakeChild extends EventEmitter {
     this.killExitCode = killExitCode;
     this.killSignal = killSignal;
     this.acknowledgeAfterExit = acknowledgeAfterExit;
-    if (ready) setImmediate(() => this.stdout.emit("data", Buffer.from("HUMMING_HOST_READY\n")));
+    this.acknowledgementChunks = acknowledgementChunks;
+    if (ready) setImmediate(() => this.stdout.emit("data", Buffer.from(hostReadyFrame)));
   }
 
   kill(signal) {
@@ -116,7 +124,9 @@ function fakeDependencies({
   hostExitBeforeReady = true,
   hostAcknowledgesStop = true,
   hostAcknowledgesAfterExit = false,
+  hostAcknowledgementChunks = null,
   hostStopSignal = null,
+  hostAcknowledgesWithSignal = false,
   uiKillReturn = true,
   uiKillDelayMs = 0,
   uiKillExitCode = null,
@@ -140,7 +150,9 @@ function fakeDependencies({
         writeError: hostWriteError,
         acknowledgeStop: hostAcknowledgesStop,
         acknowledgeAfterExit: hostAcknowledgesAfterExit,
+        acknowledgementChunks: hostAcknowledgementChunks,
         hostStopSignal,
+        acknowledgeWithSignal: hostAcknowledgesWithSignal,
         killReturn: uiKillReturn,
         killDelayMs: uiKillDelayMs,
         killExitCode: uiKillExitCode,
@@ -372,6 +384,30 @@ test("a zero host exit without save-close acknowledgement is a shutdown failure"
   }
 });
 
+test("recognizes fragmented shutdown framing after an unterminated diagnostic", async () => {
+  const root = await syntheticRoot();
+  let forwardedOutput = "";
+  const { dependencies } = fakeDependencies({
+    hostAcknowledgementChunks: [
+      "synthetic diagnostic without newline ",
+      "\x1eHUMMING_HOST_",
+      "STOPPED\x1f",
+    ],
+  });
+  dependencies.repositoryRoot = root;
+  dependencies.writeHostOutput = (text) => { forwardedOutput += text; };
+  try {
+    const controller = await startServe({}, dependencies);
+    const result = await controller.requestStop(true);
+    assert.equal(result.code, 0);
+    assert.equal(controller.state, "stopped");
+    assert.match(forwardedOutput, /synthetic diagnostic without newline/);
+    assert.doesNotMatch(forwardedOutput, /HUMMING_HOST_STOPPED/);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
 test("a host terminated by a signal is reported as a lifecycle failure", async () => {
   const root = await syntheticRoot();
   const { children, dependencies } = fakeDependencies();
@@ -382,6 +418,24 @@ test("a host terminated by a signal is reported as a lifecycle failure", async (
     const result = await controller.done;
     assert.equal(result.code, 1);
     assert.match(result.errors.join(" "), /VST host exited unexpectedly \(signal SIGTERM\)/);
+    assert.equal(controller.state, "failed");
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a host signal after the shutdown acknowledgement remains a failure", async () => {
+  const root = await syntheticRoot();
+  const { dependencies } = fakeDependencies({
+    hostStopSignal: "SIGTERM",
+    hostAcknowledgesWithSignal: true,
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    const result = await controller.requestStop(true);
+    assert.equal(result.code, 1);
+    assert.match(result.errors.join(" "), /VST host shutdown failed \(signal SIGTERM\)/);
     assert.equal(controller.state, "failed");
   } finally {
     await removeSyntheticRoot(root);
