@@ -1,0 +1,96 @@
+# Score Stream/API契約
+
+この文書は現行の目標契約です。実装が反映されるまでは、未対応のpayloadや記法を送らないでください。
+
+MCPとWebSocketは同じ型付きコマンド、検証、結果を使います。ScoreStreamが譜面の唯一の更新窓口です。外部payloadは小さく保ち、拍位置・長さ・拍子を分数文字列、ノートを `kind` と `notation` で表します。楽譜にMIDIノート番号や `requestId` を含めず、書込みには `expectedRevision` を使います。
+
+## データ型と不変条件
+
+- `Measure { id: MeasureId, orderKey, timeSignature, notes }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。
+- 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
+- `ScoreNote { beatOffset, duration, kind, notation, articulation }`。`kind` は `chord` または `singleNote`。`notation` はコード記号、または現行HummingbirdプロファイルのNormal Keyラベルです。単音ラベルは入力キー識別であり、実音の周波数や発音オクターブではありません。
+- 同一譜面のイベント時間は重なってもかまいません。これはスケジューラが重なるMIDIイベントを扱う契約であり、Kontakt上で音響的に同時発音する保証ではありません。
+- `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
+- `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
+- `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
+
+### DB記法識別と旧DB
+
+新しいDB作成時に限り、`metadata.single_note_notation` に `hummingbird-key-label-v1` を同一トランザクションで記録します。科学的音高記法の旧DBを新形式へ自動変換したり、既存ノートをキーラベルとして読み替えたり、旧DBに識別を後付けしたりしません。旧形式の切替は[単音記法切替手順](score-notation-cutover.md)に従います。識別なし・未知規約のDBは読取りを維持し、非対応の単音書込みと再生を拒否します。
+
+## 書込みと検証
+
+すべての譜面変更は `applyScoreBatch(operations, expectedRevision)` で行います。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
+
+- `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
+- `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。
+- `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は連続範囲の小節全体を置換します。件数は一致し、IDと相対順序は維持します。単一小節の編集は `measureCount: 1` を使います。ノート単位の編集や拍子だけの編集コマンドは設けません。
+- 再生中の編集は未再生小節に限り、開始済み小節を含む要求は全体拒否します。拍子変更では新しい小節長に対してノート開始位置を再検証し、自動短縮・移動はしません。
+- `expectedRevision` はすべての譜面/テンポ書込みで必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
+- ディスク容量上限に達した場合は `StorageLimitReached` を返して追記を停止します。古い譜面を黙って削除して容量を空けません。
+
+## 読取り・テンポ・再生コマンド
+
+- `getPlaybackStatus()` は再生状態、位置、ScoreStream revision、未解除なら `lastError` を返します。
+- `listMeasures(afterOrderKey, limit)` は再生順に列挙し、次カーソルを返します。`getMeasure(measureId)` は小節を取得します。
+- `getTempoMap()` はテンポ情報、`getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法を返します。MIDI入力値など楽器固有値を記譜能力として公開しません。
+- `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。
+- `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から適用し、テンポマップ上のその位置を追加または更新します。revision検証は他の書込みと共通です。
+- `startPlayback(position)` は指定ScorePositionから再生します。位置をまたぐノートは残りの長さで再開します。起動時に保存済み譜面を自動再生しません。
+- `pausePlayback()` は位置と発音中ノートを保持し、`resumePlayback()` はPaused時のみ受け付けます。再開時は新しいノートを再発音せず、位置をまたぐノートの残り時間を維持します。
+- `stopPlayback()` は発音中ノートを終了しStoppedへ遷移します。`skipPlayback(direction, measureCount)` は前後の1/4/8小節へ移動し、範囲外は端へクランプします。スキップ時は発音中ノートを終了し、移動先まで継続するノートを残り時間で再開します。Playingは再生を継続し、Paused/Stopped/WaitingForDataは各状態を維持します。
+- 再生状態・skipの要求に `requestId` は含めず、これらは譜面revisionを変更しません。通常追記でWaitingForDataから再開するときは自動開始するため、直後に重ねてstartしません。
+- 状態は `Playing`、`Paused`、`Stopped`、`WaitingForData` です。ホストはSQLite、アーカイブ、ネットワークを再生スレッドから分離し、有限の先読みを使います。
+
+## JSON例
+
+```json
+{
+  "type": "applyScoreBatch",
+  "expectedRevision": 42,
+  "operations": [
+    {
+      "op": "appendMeasures",
+      "measures": [
+        {
+          "timeSignature": "4/4",
+          "notes": [
+            { "beatOffset": "0/1", "duration": "1/2", "kind": "singleNote", "notation": "E3", "articulation": "normal" },
+            { "beatOffset": "1/2", "duration": "1/8", "kind": "chord", "notation": "C", "articulation": "strumDown" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+MCPではWebSocketの `type` を除いた同じ引数を使います。
+
+## ホスト操作
+
+`savePluginState()` とWebSocketの `{"type":"saveState"}` は同じ保存処理を呼び出します。停止・無音確認、排他、回復記録とエラーの契約は[アーキテクチャ](architecture.md)に従います。直接MIDI送信は診断用途であり、譜面再生の主経路にしません。
+
+## 非同期再生エラー
+
+要求の成功応答は同期検証と受理のみを意味し、計画反映や発音成功を保証しません。この非同期失敗契約は初回開始だけでなく、resume、skip、再生中の譜面/テンポ変更、先読み継続、WaitingForDataからの追記後の自動再開にも適用します。`getPlaybackStatus` は副作用なく状態とエラーの整合したsnapshotを返し、常に `lastError` を含み、未解除エラーがない場合だけ `null` です。古いサーバー等でフィールドが欠ける場合は契約未対応として扱い、`null` と補完しません。同期的な要求拒否はその要求の通常エラーとして返し、既存の `lastError` を消したり置き換えたりしません。
+
+`PlaybackErrorView` は `code`、人向け `message`、対象snapshotの `revision`、判明している `position`、詳細 `details` を持ちます。これはstatus最上位の現在revisionとは別です。特定できない値は `null`、詳細がない場合は空配列です。ノート固有の検証失敗では元の小節IDとnoteIndexを返し、失敗箇所を現在位置や要求開始位置で偽って埋めません。代表的な分類は `UnsupportedNotation`、`InvalidScore`、`InvalidPosition`、`MeasureNotFound`、`RevisionConflict`、`ReadAheadLimitReached`、`PlaybackLimitReached`、`PlaybackScheduleConflict`、`StorageError`、`InternalError` です。分類はエラーメッセージ文字列から推測しません。
+
+```ts
+type PlaybackErrorView = {
+  code: string;
+  message: string;
+  revision: number | null;
+  position: ScorePositionView | null;
+  details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
+};
+```
+
+`code` は原因から分類します。プロファイル非対応は `UnsupportedNotation`、他の不正保存譜面は `InvalidScore`、不正位置/欠落小節は `InvalidPosition` / `MeasureNotFound`、古いsnapshotは `RevisionConflict`、先読み/再生資源の上限は `ReadAheadLimitReached` / `PlaybackLimitReached`、対応済みMIDIアクションや計画反映の競合は `PlaybackScheduleConflict`、保存データの読取り・破損は `StorageError` とします。分類不能な例外だけを `InternalError` とし、安全な説明をクライアントへ返して詳細はログに残します。
+
+受理後の処理が失敗した場合、候補計画を適用せず、エラーとStoppedへの移行を同じ同期状態として公開し、失敗計画からの新しい譜面由来MIDIを停止します。発行済みノートと保持中の選択キーを最初に処理可能なレンダーブロックで終了し、失敗済み計画の位置を進めません。位置が確定できなければ `null` とします。ホストがレンダー可能な間はPCMタイムラインを継続します。状態取得・通信失敗は成功やエラーなしを意味しません。
+
+`lastError` はプロセス内ラッチです。状態取得、再接続、編集、正常な保守処理や同期的な要求拒否では解除・置換しません。保持中は再生開始/resume/skipを `InvalidPlaybackState` で拒否しますが、譜面参照・修正とstopは利用できます。解除は失敗後に明示受理したstopに対応する停止処理と、管理下ノートおよび選択キーの終了を確認した後だけです。stop受理だけでは解除せず、停止処理中の新たな失敗も以前のエラーを消しません。クライアントは新しいstatusでStoppedかつ `lastError: null` を確認してから再開します。自動再試行・追記による自動再開は行いません。エラーは永続化を必須としませんが、プロセス再起動後も自動再生せず、次回開始時に再検証します。処理世代を使い、取り消された古い処理が現在状態やエラーを上書きしないようにします。
+
+契約検証は内部エラー文字列だけで済ませず、MCP/WebSocketの公開境界で行います。未対応単音の再生では、開始受理後のstatusに `Stopped` と `UnsupportedNotation` が現れ、元ノートは読取り可能で、失敗計画由来のMIDIを出さないことを確認します。状態取得や編集だけではエラー解除しないこと、再開始拒否、明示stop完了後だけの解除、容量・読取り・未知例外の分類、古い処理世代の無効化も検証します。

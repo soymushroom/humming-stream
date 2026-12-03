@@ -1,0 +1,80 @@
+# 開発・検証手順
+
+この文書は開発者・運用者向けです。利用者向けの概要は[README](../README.md)、現行要件は[requirements](requirements.md)、APIの全契約は[Score Stream契約](score-stream-contract.md)を参照してください。
+
+## 開発環境
+
+- Windows 10/11、Git、CMake 3.24以降、C++20対応のMSVCとWindows SDKが必要です。Visual Studio IDEは不要です。CIはVisual Studio 2022 generatorを使います。依存ライブラリに応じて利用可能なBuild Toolsを選びます。
+- Kontakt 8とProminy Hummingbirdは利用者が正規に用意します。既定VST3パスは `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` です。
+- Web UIは現在npmとlockfileを使います。Vite+移行後は、グローバル `vp` CLIの同一固定バージョンを開発・CIで使います。
+- `web-audio` は独立したES moduleであり、npmのdev/build/test scriptを持ちません。
+
+## Backendのbuildとtest
+
+リポジトリルートのPowerShellで実行します。
+
+```powershell
+cmake -S .\vst-host-server -B .\build -G "Visual Studio 17 2022" -A x64
+cmake --build .\build --config Release --target humming_vst_host humming_stream_server --parallel 1
+ctest --test-dir .\build -C Release --output-on-failure --no-tests=error
+```
+
+Debug構成では `--config Debug` と `ctest -C Debug` を使います。CIはDebug/ReleaseのbuildとCTestを実行します。初回configureはFetchContent依存を取得するためネットワーク接続が必要です。異なるgeneratorや構成のCMake cacheを使い回さないでください。
+
+CTestにはGUIや実プロセスを起動する試験が含まれます。共有環境や実機を使う検証は、所有者・実行範囲を確認してから行います。ビルド成功はKontaktの起動、発音、実音高、スピーカー出力を証明しません。
+
+状態保存の自動テストでは、Stopped以外の拒否、残響/非有限出力/状態変更による無音判定の無効化、94ブロック条件成立後の保存、取得/書込み中の再生・MIDI・状態変更の競合、遅延中のPCM位置、置換失敗後の旧状態保全、回復記録を確認します。1176/1177相当の残存ファイル、回復不能・確認不能時のファイル保持、未解決状態からの安全な起動拒否、GUI終了失敗・再試行も障害注入で検証します。実Kontaktの状態や発音は合成テストで確認済みと扱いません。
+
+## Web UIの現在のコマンド
+
+Vite+への移行が完了するまでは、既存npm scriptsを使います。
+
+```powershell
+Set-Location .\web-ui
+npm ci
+npm run check
+npm run build
+npm test
+npm run dev
+```
+
+dev serverの既定URLは `http://127.0.0.1:5173`、APIの既定URLは `ws://127.0.0.1:8765` です。UIは編集、直接MIDI、PCM再生を行いません。UIを開いただけでは音は出ません。
+
+## 分離したprojectの起動
+
+ホストの作業ディレクトリがproject保存領域です。そこに `score_stream.db`、`score_archive`、`hummingbird_state.bin` と回復関連ファイルが置かれます。DBを複数プロセスから同時に開かず、作業ディレクトリ全体を無断で削除しません。NKI、音源、パッチを上書きしません。
+
+リポジトリルートから、ビルド済みホストとprofileを絶対パスにし、別のprojectディレクトリで起動します。
+
+```powershell
+$repo = (Resolve-Path .).Path
+$hostExe = Join-Path $repo 'build\Release\humming_vst_host.exe'
+$profile = Join-Path $repo 'vst-host-server\instruments\hummingbird.yaml'
+$project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+Set-Location -LiteralPath $project
+& $hostExe --gui --serve --profile $profile
+```
+
+profileの既定値は作業ディレクトリ相対なので、分離projectでは `--profile` を指定します。Kontaktの場所が既定と違うときだけ `--plugin` に正確なVST3パスを指定します。`--serve` はWebSocket APIを有効にし、`--mcp` はMCPとWebSocketの両方を有効にします。別のMCPホストを同じprojectに追加起動しません。
+
+GUIで対象NKIを手動で選び、読込み完了後に操作します。状態保存前はホスト上のStopを実行し、管理下ノートの終了と全出力チャンネル94連続ゼロブロックによるReady状態を待ちます。停止やブラウザー無音だけで保存可能とは判断しません。詳細な状態保存契約は[アーキテクチャ](architecture.md)を参照してください。
+
+`--gui` ではKontaktエディターを開き、初回は利用者がNKIを読み込みます。GUIのStopでホストを停止し、Ready表示を待ってから保存または終了を選びます。保存拒否・失敗時は理由を確認し、通常のエラーなら停止/無音確認後に再試行できます。`PluginStateRecoveryRequired` の場合は再保存せず、エラーに示された対象・バックアップ・一時ファイル・回復記録を保全して手動復旧します。GUIを閉じる操作も同じ保存条件を通り、保存未完了時はウィンドウを維持します。
+
+通常のヘッドレス起動は同じprojectから次のように行います。
+
+```powershell
+Set-Location -LiteralPath $project
+& $hostExe --serve --profile $profile
+```
+
+起動時はWaitingForDataで、保存済み譜面を自動再演奏しません。明示的なScorePositionから再生します。末尾待機中の新規追記は自動再開するため、追記直後にstartを重ねません。
+
+起動時に未解決のプラグイン状態回復記録がある場合は、保存状態の通常復元より先に確認し、初回起動扱いで上書きせず停止します。回復記録がなく状態ファイルがあればプラグイン状態を復元します。保存状態がない初回起動ではGUIを使ってNKIを手動で読み込んでください。
+
+## 手動検証と履歴
+
+APIのMCP/WebSocket引数と例は[Score Stream契約](score-stream-contract.md)を参照してください。PCMクライアントの手動確認にはAudioWorklet対応ブラウザーが必要です。48 kHz以外のAudioContextは対象外です。PCM切断はホスト再生を停止しません。
+
+`docs/verification/` は過去の実行記録です。そこに記録された科学的音高の測定値や成功結果は履歴であり、現在のNormal Keyラベル記法、公開範囲、音響保証を示しません。
