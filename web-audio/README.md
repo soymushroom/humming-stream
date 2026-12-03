@@ -25,6 +25,35 @@ invalid or overlapping block, processor failure, or capacity overflow reports
 uses its first block's position as the new baseline. No score or
 transport-control UI is included.
 
+## Manual playback
+
+With the host serving PCM, run the following command from the repository root.
+It requires Python 3.
+
+```powershell
+python -m http.server 8000 --bind 127.0.0.1 --directory .\web-audio
+```
+
+Open `http://127.0.0.1:8000/` and run the following in the browser developer
+console. Click the displayed button to start audio from a user gesture.
+
+```js
+const { PcmClient } = await import("./src/pcm-client.js");
+const pcm = new PcmClient({ onState: (state) => console.log(state) });
+for (const [label, run] of [
+  ["PCM接続", () => pcm.start()],
+  ["PCM切断", () => pcm.stop()]
+]) {
+  const button = document.createElement("button");
+  button.textContent = label;
+  button.onclick = () => { void run().catch(console.error); };
+  document.body.append(button);
+}
+```
+
+For a nondefault host port, set the constructor's `url`. Only one PCM
+subscriber is allowed. Disconnecting PCM does not stop host playback.
+
 The receiver requests a 48 kHz AudioContext and rejects any context reporting a
 different rate rather than changing pitch. Browser autoplay policy, secure
 context requirements, and hardware/browser resampling are outside this module.

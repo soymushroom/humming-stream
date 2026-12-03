@@ -22,6 +22,8 @@ vp run build
 
 ## Backendの個別buildとtest
 
+`humming_stream_server.exe` はscore-onlyサーバーです。VST、再生エンジン、PCMはありません。VSTホストとは別のDB所有プロセスであり、実行中のホストへの中継ではありません。起動例とAPI上の制約は[backend README](../vst-host-server/README.md)を参照してください。
+
 リポジトリルートのPowerShellで実行します。
 
 ```powershell
