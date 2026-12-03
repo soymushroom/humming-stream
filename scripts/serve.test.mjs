@@ -721,6 +721,98 @@ test("vp run serve keeps a startup-cleanup host alive until capture completes", 
   }
 });
 
+for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
+  test(`vp capture remains safe with ${scenario}`, { skip: process.platform !== "win32" }, async () => {
+    const root = await syntheticRoot();
+    const marker = path.join(root, "probe");
+    await mkdir(path.join(root, "scripts"));
+    await writeFile(path.join(root, "package.json"), JSON.stringify({
+      private: true, scripts: { serve: "node scripts/probe.mjs" },
+    }));
+    const hostSource = `
+      const fs = require("node:fs");
+      const marker = process.env.SERVE_TEST_MARKER;
+      process.stdin.on("data", () => {
+        fs.writeFileSync(marker + ".capturing", "yes");
+        const timer = setInterval(() => {
+          process.stdout.write("capture diagnostic\\n");
+          if (fs.existsSync(marker + ".release")) {
+            clearInterval(timer);
+            fs.writeFileSync(marker + ".saved", "yes");
+            process.exit(7);
+          }
+        }, 30);
+      });
+      setTimeout(() => process.exit(9), 8000);
+    `;
+    await writeFile(path.join(root, "scripts", "probe.mjs"), `
+      import { spawn } from "node:child_process";
+      import fs from "node:fs";
+      import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
+      const marker = process.env.SERVE_TEST_MARKER;
+      process.on("uncaughtExceptionMonitor", error => fs.writeFileSync(marker + ".crashed", error.stack));
+      let uiStarted = false;
+      let diagnostics;
+      const deps = {
+        repositoryRoot: ${JSON.stringify(root)},
+        probeUi: async () => uiStarted,
+        spawnProcess: (_exe, _args, options) => {
+          const host = Array.isArray(options.stdio);
+          const child = spawn(process.execPath, ["-e", host ? ${JSON.stringify(hostSource)} : "setInterval(() => {}, 1000)"], options);
+          if (!host) {
+            uiStarted = true;
+            child.once("exit", () => fs.writeFileSync(marker + ".ui-stopped", "yes"));
+          }
+          return child;
+        },
+        hostStartTimeoutMs: 150,
+        startupHostStopTimeoutMs: 100,
+        uiStopTimeoutMs: 100,
+        killWaitMs: 100,
+        onHostStopTimeout: message => {
+          fs.writeFileSync(marker + ".timeout", "yes");
+          ${scenario === "stderr" ? 'diagnostics = setInterval(() => process.stderr.write(message + "\\n"), 30);' : ""}
+        },
+      };
+      runServeCli([], deps).catch(() => 1).then(code => {
+        clearInterval(diagnostics);
+        fs.writeFileSync(marker + ".launcher-done", "yes");
+        process.exitCode = code;
+      });
+    `);
+    const runner = spawn("vp", ["run", "serve"], {
+      cwd: root, env: { ...process.env, SERVE_TEST_MARKER: marker },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exited = new Promise((resolve) => runner.once("exit", resolve));
+    runner.stdout.resume();
+    runner.stderr.resume();
+    try {
+      assert.equal(await waitForFile(`${marker}.capturing`, 4000), "yes");
+      assert.equal(await waitForFile(`${marker}.timeout`, 1000), "yes");
+      if (scenario !== "startup-ui-cleanup") runner[scenario].destroy();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal(await waitForFile(`${marker}.crashed`, 50), null, "launcher crashed while host captured");
+      assert.equal(await waitForFile(`${marker}.launcher-done`, 50), null);
+      if (scenario === "startup-ui-cleanup")
+        assert.equal(await waitForFile(`${marker}.ui-stopped`, 100), "yes", "owned UI remained running while capture was blocked");
+      await writeFile(`${marker}.release`, "yes");
+      assert.equal(await waitForFile(`${marker}.saved`, 2000), "yes");
+      assert.equal(await exited, 1);
+    } finally {
+      await writeFile(`${marker}.release`, "yes");
+      let cleanupTimer;
+      try {
+        await Promise.race([exited, new Promise((resolve) => { cleanupTimer = setTimeout(resolve, 8500); })]);
+      } finally {
+        clearTimeout(cleanupTimer);
+      }
+      if (runner.exitCode === null) runner.kill("SIGKILL");
+      await removeSyntheticRoot(root);
+    }
+  });
+}
+
 test("a completed host frame is parsed before stdout closes and does not pin the launcher", async () => {
   const root = await syntheticRoot();
   const marker = path.join(root, "synthetic-host");

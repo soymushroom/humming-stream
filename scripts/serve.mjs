@@ -14,6 +14,22 @@ const uiStartTimeoutMs = 30_000;
 const hostStopTimeoutMs = 120_000;
 const uiStopTimeoutMs = 5_000;
 
+// Keep these listeners for the process lifetime, including queued write errors
+// after CLI completion. A logging failure must never end an active capture.
+const outputFailures = new WeakMap();
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (error) => { outputFailures.set(stream, error); });
+}
+
+function writeOutputSafely(stream, text) {
+  if (outputFailures.has(stream) || stream.destroyed) return;
+  try {
+    stream.write(text);
+  } catch (error) {
+    outputFailures.set(stream, error);
+  }
+}
+
 export function parseServeArgs(argv) {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
   const options = { project: null, plugin: null, profile: null, help: false };
@@ -360,6 +376,7 @@ async function stopHost(life, dependencies, startupCleanup = false) {
 
 async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
   const errors = [];
+  const uiStopping = stopUi(ui, dependencies).catch((error) => ({ error }));
   if (host) {
     const stopped = await stopHost(host, dependencies, startupCleanup);
     if (stopped.error) errors.push(stopped.error);
@@ -369,7 +386,8 @@ async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
     if (!stopped.outcome) errors.push("VST host process could not be confirmed stopped.");
   }
   if (ui) {
-    const stopped = await stopUi(ui, dependencies);
+    const stopped = await uiStopping;
+    if (stopped.error) errors.push(`Web UI shutdown failed (${stopped.error.message}).`);
     if (stopped.forced) errors.push("Web UI required forced termination.");
     if (!stopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
     if (failedOutcome(stopped.outcome, ui.stopRequested)) {
@@ -381,7 +399,7 @@ async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
 
 const defaultDependencies = {
   spawnProcess,
-  writeHostOutput: (text) => process.stdout.write(text),
+  writeHostOutput: (text) => writeOutputSafely(process.stdout, text),
   probeUi: async () => {
     try {
       const response = await fetch(uiUrl, { signal: AbortSignal.timeout(750) });
@@ -514,7 +532,7 @@ export async function startServe(options, dependencies = {}) {
 
 function askToStop(signal) {
   if (!process.stdin.isTTY) {
-    process.stderr.write("Cannot confirm shutdown without an interactive terminal; both services are still running.\n");
+    writeOutputSafely(process.stderr, "Cannot confirm shutdown without an interactive terminal; both services are still running.\n");
     return Promise.resolve(false);
   }
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
@@ -541,19 +559,8 @@ function askToStop(signal) {
   });
 }
 
-function writeStderrSafely(text) {
-  const ignoreError = () => {};
-  const cleanup = () => process.stderr.off("error", ignoreError);
-  process.stderr.once("error", ignoreError);
-  try {
-    process.stderr.write(text, cleanup);
-  } catch {
-    cleanup();
-  }
-}
-
 function printHelp() {
-  process.stdout.write([
+  writeOutputSafely(process.stdout, [
     "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path>]",
     "Paths are resolved from the repository root; the default project is projects/default.",
     "The Release host must already exist at build-vp/Release/humming_vst_host.exe.",
@@ -573,8 +580,8 @@ export async function runServeCli(argv, dependencies = {}) {
   }
   const abort = new AbortController();
   const signalEmitter = dependencies.signalEmitter ?? process;
-  const writeOutput = dependencies.writeOutput ?? ((text) => process.stdout.write(text));
-  const writeError = dependencies.writeError ?? writeStderrSafely;
+  const writeOutput = dependencies.writeOutput ?? ((text) => writeOutputSafely(process.stdout, text));
+  const writeError = dependencies.writeError ?? ((text) => writeOutputSafely(process.stderr, text));
   let controller = null;
   let prompting = false;
   let confirmationAbort = null;
@@ -628,7 +635,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   runServeCli(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   }).catch((error) => {
-    process.stderr.write(`${error.message}\n`);
+    writeOutputSafely(process.stderr, `${error.message}\n`);
     process.exitCode = 1;
   });
 }
