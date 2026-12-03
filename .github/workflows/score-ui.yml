@@ -2,13 +2,9 @@ name: Score UI
 
 on:
   push:
-    paths:
-      - "web-ui/**"
-      - ".github/workflows/score-ui.yml"
+    branches:
+      - main
   pull_request:
-    paths:
-      - "web-ui/**"
-      - ".github/workflows/score-ui.yml"
   workflow_dispatch:
 
 permissions:
@@ -22,14 +18,46 @@ jobs:
         working-directory: web-ui
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Detect UI changes
+        id: scope
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $run = $env:EVENT_NAME -eq 'workflow_dispatch'
+          $diffArgs = @()
+          if ($env:EVENT_NAME -eq 'pull_request') {
+            git fetch --no-tags --depth=1 origin $env:PR_BASE_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pull request base commit.' }
+            $diffArgs = @($env:PR_BASE_SHA, $env:GITHUB_SHA)
+          } elseif (-not $run) {
+            if ($env:BEFORE_SHA -match '^0+$') {
+              $run = $true
+            } else {
+              git fetch --no-tags --depth=1 origin $env:BEFORE_SHA
+              if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the previous push commit.' }
+              $diffArgs = @($env:BEFORE_SHA, $env:GITHUB_SHA)
+            }
+          }
+          if (-not $run) {
+            $changed = @(git diff --name-only @diffArgs)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not determine changed paths.' }
+            $run = $null -ne ($changed | Where-Object {
+              $_ -notmatch '\.md$' -and $_ -match '^(web-ui/|\.github/workflows/score-ui\.yml$)'
+            } | Select-Object -First 1)
+          }
+          "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Read Vite+ CLI version
         id: vp-version
+        if: steps.scope.outputs.run == 'true'
         run: |
           $version = (Get-Content .\.vite-plus-version -Raw).Trim()
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Vite+ version pin.' }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Setup pinned Vite+ CLI
-        if: steps.scope.outputs.run != 'false'
+        if: steps.scope.outputs.run == 'true'
         uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
           version: ${{ steps.vp-version.outputs.version }}
@@ -38,10 +66,14 @@ jobs:
           node-manager: false
           package-manager: false
       - name: Install locked dependencies
+        if: steps.scope.outputs.run == 'true'
         run: npm ci --no-audit --no-fund
       - name: Build
+        if: steps.scope.outputs.run == 'true'
         run: vp run build
       - name: Type check
+        if: steps.scope.outputs.run == 'true'
         run: vp run check
       - name: Test WebSocket and isolated browser
+        if: steps.scope.outputs.run == 'true'
         run: vp run test
