@@ -693,3 +693,98 @@ test("host timeout releases launcher references without terminating the host", a
     await removeSyntheticRoot(root);
   }
 });
+
+test("a completed host frame is parsed before stdout closes and does not pin the launcher", async () => {
+  const root = await syntheticRoot();
+  const marker = path.join(root, "synthetic-host");
+  const runnerSource = `
+    import { EventEmitter } from "node:events";
+    import { spawn } from "node:child_process";
+    import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
+    const root = ${JSON.stringify(root)};
+    const signals = new EventEmitter();
+    let uiStarted = false;
+    const uiSource = "setTimeout(() => {}, 750);";
+    const hostSource = ${JSON.stringify(`
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const marker = process.env.SERVE_TEST_MARKER;
+      process.stdout.write("HUMMING_HOST_READY\\n");
+      process.stdin.on("data", () => {
+        fs.writeFileSync(marker + ".stop-requested", "yes");
+        process.stdout.write(String.fromCharCode(30) + "HUMMING_HOST_STOPPED" + String.fromCharCode(31), () => {
+          const workerSource = "const fs=require('node:fs');const marker=process.env.SERVE_TEST_MARKER;fs.writeFileSync(marker+'.worker-started','yes');setTimeout(()=>fs.writeFileSync(marker+'.worker-exited','yes'),1300);";
+          spawn(process.execPath, ["-e", workerSource], {
+            stdio: ["ignore", 1, 2],
+            cwd: process.env.SystemRoot,
+            windowsHide: true,
+            env: process.env,
+          });
+          const startup = setInterval(() => {
+            if (fs.existsSync(marker + ".worker-started")) {
+              clearInterval(startup);
+              process.exit(0);
+            }
+          }, 10);
+        });
+      });
+    `)};
+    const dependencies = {
+      repositoryRoot: root,
+      platform: "win32",
+      signalEmitter: signals,
+      probeUi: async () => uiStarted,
+      spawnProcess: (_executable, _args, options) => {
+        const host = Array.isArray(options.stdio) && options.stdio[0] === "pipe";
+        const child = spawn(process.execPath, ["-e", host ? hostSource : uiSource], {
+          ...options,
+        });
+        if (host) child.stdout.once("data", () => setTimeout(() => signals.emit("SIGINT"), 5));
+        else uiStarted = true;
+        return child;
+      },
+      hostStopTimeoutMs: 1000,
+      hostControlWriteTimeoutMs: 50,
+      uiStopTimeoutMs: 100,
+      killWaitMs: 100,
+      askToStop: async () => true,
+      writeOutput: () => {},
+      writeHostOutput: () => {},
+      writeError: () => {},
+    };
+    runServeCli([], dependencies).then((code) => { process.exitCode = code; });
+  `;
+  const runner = spawn(process.execPath, ["--input-type=module", "-e", runnerSource], {
+    env: { ...process.env, SERVE_TEST_MARKER: marker },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  try {
+    assert.equal(await waitForFile(`${marker}.stop-requested`, 2_000), "yes");
+    const start = Date.now();
+    const result = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3_000);
+      runner.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, elapsedMs: Date.now() - start });
+      });
+    });
+    assert.ok(result, "launcher did not exit after its synthetic host exited");
+    assert.equal(result.code, 0);
+    assert.ok(result.elapsedMs < 1_000, `launcher took ${result.elapsedMs}ms to exit`);
+    assert.equal(await waitForFile(`${marker}.worker-started`, 500), "yes");
+    assert.equal(await waitForFile(`${marker}.worker-exited`, 50), null);
+  } finally {
+    if (runner.exitCode === null) runner.kill("SIGKILL");
+    await waitForFile(`${marker}.worker-exited`, 3_000);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await removeSyntheticRoot(root);
+        break;
+      } catch (cause) {
+        if (cause.code !== "EBUSY" || attempt === 9) throw cause;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+});

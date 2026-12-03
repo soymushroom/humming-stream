@@ -121,6 +121,7 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
   const child = dependencies.spawnProcess(executable, args, options);
   let resolveExit;
   let resolveReady;
+  let resolveCompletion;
   const life = {
     child,
     outcome: null,
@@ -130,16 +131,16 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     controlError: null,
     unexpectedDuringStop: null,
     stopRequested: false,
+    outputReleased: false,
     exitPromise: new Promise((resolve) => { resolveExit = resolve; }),
+    completionPromise: new Promise((resolve) => { resolveCompletion = resolve; }),
     readyPromise: readyMarker
       ? new Promise((resolve) => { resolveReady = resolve; })
       : Promise.resolve(),
   };
-  let resolveOutputEnd;
-  life.outputEndPromise = new Promise((resolve) => { resolveOutputEnd = resolve; });
   const markOutputEnd = () => {
     life.outputEnded = true;
-    resolveOutputEnd();
+    resolveCompletion(false);
   };
   child.stdout?.once?.("end", markOutputEnd);
   child.stdout?.once?.("close", markOutputEnd);
@@ -159,21 +160,31 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     let output = "";
     const handleLine = (line) => {
       if (line.includes(readyMarker)) resolveReady();
-      if (line.includes(hostStoppedMarker)) {
-        life.completionAcknowledged = true;
-        line = line.replace(hostStoppedMarker, "");
-      }
       if (line) dependencies.writeHostOutput(`${line}\n`);
     };
-    child.stdout.on("data", (chunk) => {
-      output += chunk.toString();
+    const handleOutput = (text = "", flush = false) => {
+      output += text;
+      let frameAt;
+      while ((frameAt = output.indexOf(hostStoppedMarker)) !== -1) {
+        const preceding = output.slice(0, frameAt);
+        const lines = preceding.split(/\r?\n/);
+        const partial = lines.pop() ?? "";
+        for (const line of lines) handleLine(line);
+        if (partial) handleLine(partial);
+        life.completionAcknowledged = true;
+        resolveCompletion(true);
+        output = output.slice(frameAt + hostStoppedMarker.length);
+      }
       const lines = output.split(/\r?\n/);
       output = lines.pop() ?? "";
       for (const line of lines) handleLine(line);
-    });
-    child.stdout.on("end", () => {
-      if (output) handleLine(output);
-    });
+      if (flush && output) {
+        handleLine(output);
+        output = "";
+      }
+    };
+    child.stdout.on("data", (chunk) => handleOutput(chunk.toString()));
+    child.stdout.on("end", () => handleOutput("", true));
   }
   return life;
 }
@@ -247,17 +258,23 @@ async function waitForExit(life, timeoutMs) {
   }
 }
 
-async function waitForHostOutputEnd(life, timeoutMs) {
-  if (life.outputEnded) return;
+async function waitForHostCompletion(life, timeoutMs) {
+  if (life.completionAcknowledged || life.outputEnded) return;
   let timer;
   try {
     await Promise.race([
-      life.outputEndPromise,
+      life.completionPromise,
       new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function releaseHostOutput(life) {
+  if (!life || life.outputReleased) return;
+  life.outputReleased = true;
+  life.child.stdout?.unref?.();
 }
 
 async function stopUi(life, dependencies) {
@@ -282,8 +299,9 @@ async function stopUi(life, dependencies) {
 async function stopHost(life, dependencies, startupCleanup = false) {
   if (!life) return { outcome: null, error: null };
   if (life.outcome?.code === 0 && !life.completionAcknowledged)
-    await waitForHostOutputEnd(life, dependencies.hostAckDrainTimeoutMs);
+    await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
   if (life.outcome) {
+    releaseHostOutput(life);
     return {
       outcome: life.outcome,
       error: missingHostCompletion(life.outcome, life)
@@ -320,7 +338,8 @@ async function stopHost(life, dependencies, startupCleanup = false) {
   if (life.controlError && !error?.includes("host control channel failed"))
     error = `host control channel failed: ${life.controlError.message}`;
   if (outcome?.code === 0 && !life.completionAcknowledged)
-    await waitForHostOutputEnd(life, dependencies.hostAckDrainTimeoutMs);
+    await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
+  if (outcome) releaseHostOutput(life);
   if (!outcome) {
     error = [
       error,
