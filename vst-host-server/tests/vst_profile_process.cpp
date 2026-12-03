@@ -149,14 +149,17 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
                         std::to_wstring(GetTickCount64());
     const auto prefix = L"Local\\humming-parent-eof-" + suffix;
+    const auto readyName = prefix + L"-ready";
     const auto beginName = prefix + L"-begin";
     const auto releaseName = prefix + L"-release";
     const auto endName = prefix + L"-end";
+    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, readyName.c_str());
     HANDLE beginEvent = CreateEventW(nullptr, TRUE, FALSE, beginName.c_str());
     HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
     HANDLE endEvent = CreateEventW(nullptr, TRUE, FALSE, endName.c_str());
-    if (!beginEvent || !releaseEvent || !endEvent)
+    if (!readyEvent || !beginEvent || !releaseEvent || !endEvent)
     {
+        if (readyEvent) CloseHandle(readyEvent);
         if (beginEvent) CloseHandle(beginEvent);
         if (releaseEvent) CloseHandle(releaseEvent);
         if (endEvent) CloseHandle(endEvent);
@@ -167,12 +170,20 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
         ? std::filesystem::current_path() / (L"parent-eof-host-" + suffix)
         : directoryOverride;
     const bool ownsDirectory = std::filesystem::create_directory(cwd);
-    bool ok = ownsDirectory && SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
+    bool ok = ownsDirectory &&
+              SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", L"1") &&
+              SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", readyName.c_str()) &&
+              SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", prefix.c_str());
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     HANDLE childInput = nullptr, parentInput = nullptr;
     HANDLE parentOutput = nullptr, childOutput = nullptr;
     PROCESS_INFORMATION process{};
     bool processCreated = false;
+    bool ready = false;
+    bool captureStarted = false;
+    bool hostStayedAliveDuringCapture = false;
+    bool exited = false;
+    DWORD code = 1;
     if (ok)
         ok = CreatePipe(&childInput, &parentInput, &security, 0) &&
              CreatePipe(&parentOutput, &childOutput, &security, 0) &&
@@ -218,29 +229,28 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                     hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
                 }
             }
-            if (hostReady) break;
+            if (hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0) break;
             Sleep(25);
         }
 
-        const bool ready = hostReady;
+        ready = hostReady && WaitForSingleObject(readyEvent, 0) == WAIT_OBJECT_0;
         if (ready)
         {
             CloseHandle(parentInput);
             parentInput = nullptr;
         }
-        const bool captureStarted = ready &&
+        captureStarted = ready &&
             WaitForSingleObject(beginEvent, 15000) == WAIT_OBJECT_0;
-        const bool hostStayedAliveDuringCapture = captureStarted &&
+        hostStayedAliveDuringCapture = captureStarted &&
             WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT;
         if (captureStarted) SetEvent(releaseEvent);
-        const bool exited = hostStayedAliveDuringCapture &&
+        exited = hostStayedAliveDuringCapture &&
             WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
         if (!exited)
         {
             TerminateProcess(process.hProcess, 1);
             WaitForSingleObject(process.hProcess, 5000);
         }
-        DWORD code = 1;
         const bool hasCode = GetExitCodeProcess(process.hProcess, &code) != FALSE;
         ok = ready && captureStarted && hostStayedAliveDuringCapture && exited && hasCode && code == 0 &&
              WaitForSingleObject(endEvent, 0) == WAIT_OBJECT_0 &&
@@ -253,11 +263,19 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     if (parentInput) CloseHandle(parentInput);
     if (parentOutput) CloseHandle(parentOutput);
     if (childOutput) CloseHandle(childOutput);
+    SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", nullptr);
+    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
     if (ownsDirectory) std::filesystem::remove_all(cwd);
+    CloseHandle(readyEvent);
     CloseHandle(beginEvent);
     CloseHandle(releaseEvent);
     CloseHandle(endEvent);
+    if (!ok)
+        std::cerr << "parent EOF shutdown failed: ready=" << ready
+                  << " captureStarted=" << captureStarted
+                  << " hostStayedAliveDuringCapture=" << hostStayedAliveDuringCapture
+                  << " exited=" << exited << " code=" << code << '\n';
     return ok;
 }
 
