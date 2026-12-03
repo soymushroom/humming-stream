@@ -1,11 +1,22 @@
-# C++ backend bootstrap
+# C++ backend
 
-This directory contains the backend bootstrap, score validation, and an initial
-SQLite-backed score editor, tempo map, archive segments and bounded snapshots.
-The WebSocket and MCP adapters share a command dispatcher. Playback and the
-plugin host are not enabled in the ordinary server; playback commands requiring
-the engine return `PlaybackUnavailable` unless a host explicitly injects a
-profile and render callback.
+This directory contains the SQLite-backed score stream, tempo map, archive,
+bounded read-ahead, playback runtime, VST host and shared WebSocket/MCP command
+dispatcher. There are two executables with deliberately different ownership:
+`humming_stream_server.exe` is score-only and returns `PlaybackUnavailable` for
+playback commands; `humming_vst_host.exe` loads the configured Hummingbird
+profile, owns the plugin and playback runtime, and can serve the WebSocket API
+and PCM stream. The host/API start-up and project-data safety instructions are
+in the [repository README](../README.md); current development commands are in
+[docs/development.md](../docs/development.md).
+
+The implementation notes below retain intermediate milestones and test
+observations. Statements describing a prototype as unwired or a feature as
+unimplemented refer to that particular component or earlier milestone, not to
+the current host as a whole. Use the linked current guides for operational
+behavior. Historical Kontakt measurements remain limited to the exact saved
+state and procedure recorded; they do not establish current key-label pitch,
+other configurations, or a general hardware guarantee.
 
 The default limits are 64 MiB of hot measure payloads, 1 GiB of archive files,
 and 128 measures / 8 MiB per read-ahead snapshot. They are conservative starting
@@ -77,8 +88,10 @@ tracks a conservative started-measure high-water mark for edit guards, resumes
 after an append, reads bounded snapshots and stores tempo at a supplied
 next-unrendered position. Every score writer and control operation must be
 serialized by the same owner. The supplied position is only reliable if the
-future render owner acknowledges it at a safe block boundary. This prototype is
-not wired into the production server.
+future render owner acknowledges it at a safe block boundary. This older
+control-thread prototype is not the production runtime; the host uses
+`PlaybackRuntime` and the score-only executable intentionally has no playback
+engine.
 
 `findHeldNotes` scans from the score head one bounded snapshot at a time,
 detects revision changes and computes remaining beat durations exactly across
@@ -119,8 +132,9 @@ the next unrendered position and cannot change the default tempo.
 The bounded clock converts rendered sample counts back to score positions off
 the render thread, including tempo and measure changes. At a window end the
 worker must replenish or enter waiting before further commands can use the
-clock. The ordinary executable supplies no playback configuration and still
-reports playback unavailable.
+clock. The score-only `humming_stream_server.exe` supplies no playback
+configuration and reports playback unavailable. `humming_vst_host.exe` supplies
+the profile, render callback and `PlaybackRuntimeOptions` described below.
 
 `prepareScorePlan` performs bounded `readAhead`, tempo integration and held-note
 lookup on a worker using an explicitly supplied profile. A revision-tagged plan
@@ -131,7 +145,9 @@ synthetic integration test manually coordinates these steps: it drives real
 score commands, publishes plans, changes tempo at a fenced boundary and appends
 data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
-The server does not install a target profile.
+The score-only executable exposes no notation capabilities by default and
+does not load this profile. `humming_vst_host.exe` loads the configured YAML
+profile and passes it into the runtime.
 
 `findAppended` detects the actual successor of the exhausted tail after a
 score-change notification, including coalesced writes. The worker must prepare
@@ -189,36 +205,61 @@ host that has already stopped callbacks. A test injects a synthetic profile
 through this same composition, exercises MCP commands and mock render output,
 conflicting writes, failure, read-ahead, stop and shutdown.
 
-These are not yet a complete playback engine: arbitrary-block replanning
-(including MIDI pre-roll and sample-rounding collisions) and non-silent behavior
-during fences remain incomplete. Most tests use synthetic profiles. One also
-loads the partial target YAML and checks single-note MIDI ordering and duration
-through the playback runtime without loading a plugin. #6 remains incomplete,
-and issues #3, #4 and integrated hardware validation remain outstanding.
+The production host has a playback runtime, but this does not imply gap-free
+audio or general hardware validation: scheduling conflicts are rejected rather
+than silently retimed, and render fences may produce gaps. Most automated tests
+use synthetic profiles. The profile-level runtime test checks single-note MIDI
+ordering and duration without loading a plugin. The bundled profile exposes
+Normal Key labels `E3–C7` as input-key identifiers and has no chord mappings;
+the labels do not establish sounding pitch. The issue #3, #4, #6, #7, #9 and
+#10 records document bounded milestones, not blanket validation of every
+feature, patch, key or output device. See [verification records](../docs/verification/README.md)
+and the [current score/API contract](../docs/score-stream-contract.md).
 
 ## Experimental VST3 host
 
-`humming_vst_host` is an experimental host. Run it from the repository root.
-By default it uses `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` and
-`vst-host-server\instruments\hummingbird.yaml`; `--plugin` and `--profile`
-override these paths. It does not scan plugin directories. `--gui` opens the
-plugin editor for manual patch selection. Use Stop and wait for the save-ready
-status before closing; the state file is `hummingbird_state.bin` in the working
-directory. Without `--gui`, startup is headless and restores that file if
-present, after the recovery check. No audio or MIDI device is opened.
-The host processes 48 kHz / 512-sample blocks on a separate thread and
-discards the output. State capture suspends processing at a block boundary.
+`humming_vst_host` is an experimental host. Run it from a dedicated, empty
+project directory, not from the repository: its working directory owns
+`score_stream.db`, `score_archive`, `hummingbird_state.bin` and recovery files.
+When using a separate project directory, pass `--profile` with the profile's
+absolute path; the default profile path is relative to the working directory.
+The default plugin is `C:\Program Files\Common Files\VST3\Kontakt 8.vst3`;
+`--plugin` overrides it. The host does not scan plugin directories. `--gui`
+opens the plugin editor for manual patch selection. Use Stop and wait for the
+save-ready status before closing. Without `--gui`, startup is headless and
+restores the project's state file if present, after the recovery check. No
+audio or MIDI device is opened.
+The host processes 48 kHz / 512-sample blocks on a separate thread. When
+`--serve` or `--mcp` enables the API, rendered PCM is published to the bounded
+queue and sent to a subscribed WebSocket client; the independent browser
+receiver is documented in [`web-audio/README.md`](../web-audio/README.md).
+Without API serving, PCM is not streamed. During state capture, plugin
+processing is suspended at a block boundary. When PCM serving is enabled, the
+render thread continues publishing silent blocks and advancing the PCM position.
 Before loading an existing state the host rejects malformed JUCE VST3 state
 envelopes without overwriting them. This is not proof that the plugin accepted
 the contained state: JUCE's restoration API does not report that result.
 
-For example, after building (do not run until the operator is ready to load
-the real plugin):
+For example, from the repository root, prepare an isolated project and use
+absolute executable/profile paths (do not run until the operator is ready to
+load the real plugin). This example assumes the Debug build in the short
+`hs14-build` directory shown in the Windows instructions below. If using
+[`docs/development.md`](../docs/development.md) instead, set `$build` to the
+repository's `build` directory and `$configuration` to `Release` to match
+those commands:
 
 ```powershell
-& .\build\Debug\humming_vst_host.exe --gui
-# Stop, wait for save readiness and close the editor; later start without arguments.
-& .\build\Debug\humming_vst_host.exe
+$repo = (Resolve-Path .).Path
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$configuration = 'Debug'
+$hostExe = Join-Path $build "$configuration\humming_vst_host.exe"
+$profile = Join-Path $repo 'vst-host-server\instruments\hummingbird.yaml'
+$project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+Set-Location -LiteralPath $project
+& $hostExe --gui --serve --profile $profile
+# Stop, wait for save readiness and close the editor; later start in this project with:
+& $hostExe --serve --profile $profile
 ```
 
 Starting without arguments enables the local score WebSocket API. With other
@@ -237,17 +278,21 @@ retrying. GUI-close saves use the same coordinator.
 it sends profile initialization and sample-offset MIDI to the plugin. A refused or
 partially consumed block still processes 512 plugin samples, while the
 unconsumed score does not advance. This can cause an audible gap or timing
-discontinuity; gap-free playback is not yet implemented. PCM is discarded,
-not streamed (#9). The host loads the specified profile, but its bundled
-profile does not claim unverified single-note or chord mappings. The regular
-score-only server has no playback engine.
+discontinuity; gap-free playback is not guaranteed. The host loads the
+specified profile and uses its explicit mappings. The bundled profile maps
+Normal Key labels `E3–C7` to MIDI input keys, with no chord mappings; these
+labels are not a claim about sounding pitch. The separate score-only server
+has no playback engine.
 
 Synthetic tests cover MIDI offsets and generated audio through a project-built
 VST3, save failures/concurrency, WebSocket and MCP saves, state restore,
-headless startup, and shutdown. A verification-only Kontakt/Hummingbird state
-copy was saved, restored and saved again; score playback, pitch mappings and
-audio quality remain unverified. A plugin may itself block inside `processBlock`
-or state capture; this host cannot guarantee third-party internals are nonblocking.
+headless startup, and shutdown. Limited real-Kontakt score playback and
+save/restore observations on verification copies are recorded in the
+[historical score/save cycle](../docs/verification/issue-8-score-save-cycle.md)
+and [PCM contract](../docs/pcm-stream-contract.md). They do not establish pitch
+for the current Normal Key labels, other patches/keys, or physical-speaker audio
+quality. A plugin may itself block inside `processBlock` or state capture; this
+host cannot guarantee third-party internals are nonblocking.
 
 ### State-save rendering and earlier interruption
 
@@ -328,30 +373,29 @@ The host cannot bound a slow `getStateInformation`. It does not assume that
 Kontakt permits concurrent state capture and processing.
 ## MIDI conversion boundary
 
-`HummingbirdMidi` is a standalone conversion library, not connected to the score
-server or a plugin. It accepts an explicit in-memory fixed profile and rejects
-incomplete or invalid assignments. `instruments/hummingbird.yaml` records the
-tested single-note instrument key, displayed Normal Key range, MIDI channel,
-velocity and Auto Sustain off value. It exposes no chords or strum articulations:
-their recognition observations are partial and issues #3 and #4 remain open.
-The 100 ms stage gap and simultaneous selection NoteOff/trigger NoteOn were
-tested for two single notes (see `docs/verification/issue-6-single-selection.md`);
-this is not a minimum or a verification of other notes. This profile is
-for the documented Kontakt state and is not proof of pitch alignment or release
-readiness. `loadHummingbirdProfile` loads the YAML; the existing server does not
-yet use it and its capabilities and score APIs are unchanged.
+`HummingbirdMidi` converts the fixed profile loaded by `humming_vst_host` into
+ordered MIDI actions used by the playback runtime. It rejects incomplete or
+invalid assignments. `instruments/hummingbird.yaml` currently records explicit
+single-note input-key mappings, the displayed Normal Key label range, MIDI
+channel, velocity, stage gap and Auto Sustain off value. It has no chord
+mappings, so the active profile does not expose chord notation or strum
+articulations. The measured 100 ms stage gap and selection/trigger ordering are
+limited to the procedures and notes in
+[`docs/verification/issue-6-single-selection.md`](../docs/verification/issue-6-single-selection.md);
+they are not a minimum for every note or a pitch guarantee. The profile does
+not validate the loaded Kontakt configuration or establish sounding pitch.
 
 The converter returns initialization CCs and per-note actions on a 1-based MIDI
 channel. Selection and shape NoteOns precede the score onset by one or two
 configured time gaps; their NoteOffs precede the next stage in vector order.
 The trigger starts at onset and its NoteOff is anchored to the score note's end,
-not the measure boundary. Issue #7 must resolve onset/end anchors using the tempo
-map, supply pre-roll for negative offsets, preserve equal-time order, and manage
-overlaps and active notes. Selection/shape state is channel-wide; conflicting
-pre-roll or simultaneous triggers cannot simply be interleaved as independent
-notes. The scheduler must resolve or reject such conflicts without silently
-altering score timing. The converter does not schedule notes, enforce playback
-state, verify Kontakt settings, or establish chord/single pitch alignment.
+not the measure boundary. The production playback runtime resolves score
+positions through the tempo map, supplies pre-roll, preserves event order, and
+tracks active notes. Selection/shape state is channel-wide; conflicting
+pre-roll or simultaneous triggers are rejected rather than silently retimed, so
+gap-free playback is not guaranteed. The converter itself does not schedule
+notes, enforce playback state, verify Kontakt settings, or establish
+chord/single pitch alignment.
 
 ## Locked dependencies
 
@@ -361,32 +405,44 @@ state, verify Kontakt settings, or establish chord/single pitch alignment.
 - IXWebSocket 11.4.5, fetched with CMake `FetchContent` at commit `c5a02f1066fb0fde48f80f51178429a27f689a39`.
 - yaml-cpp 0.8.0, fetched with CMake `FetchContent` at commit `f7320141120f720aecc4c32be25586e7da9eb978`.
 
-IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=OFF`, and `USE_ZLIB=OFF`. The future server is local-only and will bind to `ws://127.0.0.1:8765`. No system-wide installation is needed.
+IXWebSocket is configured with `USE_TLS=OFF`, `USE_OPEN_SSL=OFF`, `USE_MBED_TLS=OFF`, and `USE_ZLIB=OFF`. The WebSocket server binds to `ws://127.0.0.1:8765` by default. No system-wide installation is needed.
 
 ## Windows configure, build, and test
 
-The verified machine has Visual Studio 2022 Community MSVC 14.42, Windows SDK 10.0.22621.0, and the bundled CMake 3.29. Visual Studio 2026 Build Tools are not installed, so the documented Visual Studio 2022 fallback is used.
+The following environment details are a historical local verification record:
+Visual Studio 2022 Community MSVC 14.42, Windows SDK 10.0.22621.0, and bundled
+CMake 3.29. The repository's current supported setup and commands are in
+[docs/development.md](../docs/development.md).
 
 From the repository root, invoke the bundled CMake and CTest directly. A short build/dependency root avoids Windows path-length failures:
 
 ```powershell
 $cmake = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
 $ctest = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe'
-& $cmake -S vst-host-server -B C:\Users\$env:USERNAME\hs14-build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_CXX_STANDARD=20 -DFETCHCONTENT_BASE_DIR=C:\Users\$env:USERNAME\hs14-deps
-& $cmake --build C:\Users\$env:USERNAME\hs14-build --config Debug --parallel 2
-& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Debug --output-on-failure
-& $cmake --build C:\Users\$env:USERNAME\hs14-build --config Release --parallel 2
-& $ctest --test-dir C:\Users\$env:USERNAME\hs14-build -C Release --output-on-failure
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$deps = Join-Path $env:USERPROFILE 'hs14-deps'
+& $cmake -S vst-host-server -B $build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_CXX_STANDARD=20 "-DFETCHCONTENT_BASE_DIR=$deps"
+& $cmake --build $build --config Debug --parallel 2
+& $ctest --test-dir $build -C Debug --output-on-failure
+& $cmake --build $build --config Release --parallel 2
+& $ctest --test-dir $build -C Release --output-on-failure
 ```
 
 The Windows backend GitHub Actions workflow also fetches dependencies and builds and tests both configurations on a fresh Windows 2022 runner.
 
-Start the score server from this directory so `score_stream.db` and
-`score_archive` stay in the project directory:
+The score-only server stores `score_stream.db` and `score_archive` in its
+working directory. Do not start it from the repository or another project
+directory. Create a dedicated, empty project directory and launch the
+executable from there:
 
 ```powershell
-Set-Location vst-host-server
-& C:\Users\$env:USERNAME\hs14-build\Debug\humming_stream_server.exe
+$repo = (Resolve-Path .).Path
+$build = Join-Path $env:USERPROFILE 'hs14-build'
+$server = Join-Path $build 'Debug\humming_stream_server.exe'
+$project = Join-Path (Split-Path $repo -Parent) ('humming-score-project-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+Set-Location -LiteralPath $project
+& $server
 ```
 
 The WebSocket API listens only on `127.0.0.1:8765`; send a JSON command with a
@@ -407,10 +463,14 @@ revision; obtain a fresh revision before retrying a failed or uncertain write.
 Score and tempo payloads do not accept `requestId`. Commands are limited to
 1 MiB and JSON nesting depth 64.
 
+The score-only server's default capabilities are empty, so it rejects notes
+such as `E3`; the following example appends an empty measure. Use
+`humming_vst_host.exe` with its profile for supported single-note playback.
+
 For example:
 
 ```json
-{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]}
+{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}
 ```
 
 In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
@@ -421,5 +481,5 @@ storage usage, limits, and available disk space. Archival and snapshot
 replenishment are internal integration boundaries, not remote commands.
 # PCM streaming
 
-The provisional #9/#10 wire format, subscription, and backpressure contract is
+The implemented #9/#10 wire format, subscription, and backpressure contract is
 documented in [`docs/pcm-stream-contract.md`](../docs/pcm-stream-contract.md).

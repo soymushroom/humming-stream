@@ -1,6 +1,7 @@
-# PCM WebSocket contract (provisional, #9 → #10)
+# PCM WebSocket contract (#9/#10)
 
-This is an early interoperability decision, not a detail specified by the initial plan.
+This implemented wire contract was agreed for issues #9/#10; the initial plan
+did not specify these framing and reconnection details.
 The host's loopback WebSocket retains the existing Origin checks. A client sends
 `{"type":"subscribePcm"}` and receives `{"type":"pcmSubscription","ok":true}`
 before audio. At most one connection can subscribe; another receives `ok:false`.
@@ -32,7 +33,7 @@ disconnects a subscriber if a PCM send still has pending bytes after 250 ms
 (at the next 5 ms watchdog poll, subject to OS scheduling).
 With no concurrent control output, the blocking sender can have at most one
 4108-byte framed PCM message pending; the 64 KiB guard is normally not reached.
-This provisional latency bound is about 23 block periods at 48 kHz/512; it
+This implementation limit is about 23 block periods at 48 kHz/512; it
 favours reconnecting over delivering stale audio and can disconnect slow peers.
 Either limit initiates closure with code 1013; a peer that stops reading may
 observe an abnormal TCP/WebSocket close instead because the close frame itself
@@ -67,6 +68,11 @@ cannot satisfy the acquisition check. The receiver retains every frame in a FIFO
 Both tests preserve the stopped score and old state while writing is pending.
 These tests supplement, rather than replace, the existing capture and fault tests.
 
-The queue, transport and save integration do not establish completion of all
-#7/#8 requirements. Real Kontakt PCM streaming remains to be validated.
-AudioWorklet and browser gap handling belong to #10.
+A limited real-Kontakt-to-PcmClient/AudioWorklet run was recorded in the
+[issue #9](https://github.com/soymushroom/humming-stream/issues/9) and
+[issue #10](https://github.com/soymushroom/humming-stream/issues/10) closure
+comments. It verifies that specific saved state and test sequence, not every
+Kontakt configuration or uninterrupted playback; the browser run used muted
+output, so physical-speaker listening was not verified. Browser gap filling and
+bounded recovery are covered by the synthetic Node/Chrome tests described in
+[`web-audio/README.md`](../web-audio/README.md).

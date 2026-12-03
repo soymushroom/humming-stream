@@ -1,12 +1,12 @@
 # アーキテクチャ
 
-この文書は現行の目標アーキテクチャです。未実装の内容を実装済みと扱わず、出荷前にコード・manifest・workflowと照合します。
+この文書は現行実装の構成と明示された制約を説明します。設計上の未対応事項や検証範囲は、実装済みの機能・保証と区別して記載します。
 
 ## コンポーネント
 
 - **VSTホスト/ScoreStream**: C++20、CMake、JUCE、SQLiteで構成するWindowsローカルプロセスです。VST3の処理、楽譜ストリーム、再生計画、状態保存を所有します。
 - **MCP/WebSocketアダプター**: 同じ型付きコマンドを受け取り、同じScoreStreamとTempoMapを呼び出します。WebSocketはloopback上の `ws://127.0.0.1:8765` を既定とし、TLSを必要としません。
-- **Web UI/PCMクライアント**: React UIはMCP/WebSocket経由で状態と操作を扱います。ブラウザー音声はPCM WebSocketとAudioWorkletを使用し、譜面編集や直接MIDI送信を担いません。[PCM契約](pcm-stream-contract.md)を参照してください。
+- **Web UIとPCMレシーバー**: React UIはWebSocket経由で譜面表示、状態確認、再生・テンポ操作を行い、譜面編集や直接MIDI送信、PCM再生は行いません。PCMは別の`web-audio` ES moduleがWebSocketとAudioWorkletで受信します。レシーバーは現在React UIへ統合されていません。[PCM契約](pcm-stream-contract.md)を参照してください。
 
 複数VSTに共通する抽象ホストは、2種類目のVSTを追加するときまで作りません。初回は固定Hummingbirdプロファイルを一つ使い、利用者がキーやCC割当を編集する機能は設けません。
 
@@ -22,13 +22,15 @@
 
 ## 記譜からMIDIへの変換
 
-Hummingbirdプロファイルはコード記号とNormal Keyラベルを論理アクションへ対応付け、確認済みの入力キー/CC割当へ変換します。キー・スイッチ、発音ノート、CCは区別し、楽器またはコードの選択、形状選択、発音トリガーの順に必要な時間差を付けて送ります。コード楽器はHybrid設定を使い、起動時にCC #24へ0を送ります。コード形状とStrum KeyはKontakt側で選択可能な範囲に限り、Strum Keyはコードにだけ公開します。CC #53で形状を選ぶ場合は後続ノートに残る選択状態を解除または更新します。自動ストローク方向を使う場合はCC #58で方向、CC #57で拍位置の分解能を設定します。キー/CCの根拠は[公式マニュアル](https://prominy.com/data/pdf/manual/en/Hummingbird/Hummingbird_user_manual.pdf)と実際のKontakt設定です。
+`HummingbirdMidi`はプロファイルに定義された記譜・奏法を論理アクションからMIDIへ変換します。キー・スイッチ、発音ノート、CCを区別し、対応する場合は選択、形状選択、発音トリガーの順に時間差を付けて送ります。起動時にはCC #24=0とAuto Sustain無効値を初期化します。CC #53による形状選択と自動ストローク方向のCC #57/#58は、現在のプロファイルschemaとruntimeでは利用できません。
 
-直接MIDI送信は診断用途に限定し、譜面の生成・編集・再生の主経路にはしません。プロファイルで対応を確認できない記譜・奏法・アクションは推測せず拒否します。
+現在の同梱`hummingbird.yaml`は単音キーラベルだけを公開し、コード・形状・Strum Keyのmapは空です。このため通常のVSTホストで現在利用できるのは`E3–C7`の単音ラベルと`normal`奏法です。コード関連の変換処理や上記のキー/CC説明は、対応mapを持つ別プロファイルでのみ有効です。根拠は[公式マニュアル](https://prominy.com/data/pdf/manual/en/Hummingbird/Hummingbird_user_manual.pdf)、同梱profileと、構成を限定した[検証記録](verification/issue-3-production-comparison.md)です。
+
+現在のMCP/WebSocket APIは直接MIDI送信コマンドを公開せず、譜面再生を通じてMIDIを出力します。プロファイルで対応を確認できない記譜・奏法・アクションは推測せず拒否します。
 
 現行プロファイルの単音記法は `E3–C7` のHummingbird Normal Keyラベルです。値は入力キーの識別子であって、出力音の科学的音高ではありません。既定Instrument Select Key `E1`（MIDI 40）は単音・レガートなしのキー・スイッチであり、楽譜ラベルE1や発音指定ではありません。各単音の直前に単音楽器を選択し、選択とNormal Key発音の間に小さな時間差を設けます。新規DBは `metadata.single_note_notation` に `hummingbird-key-label-v1` を作成時トランザクションで記録します。旧・未知規約へ新しい識別を後付けしたり、保存済みデータを自動変換したりしません。
 
-HummingbirdのAuto SustainはNoteOff後も次のNoteOnまたはHold/Stop Keyまで音を伸ばします。譜面のイベント長をNoteOffに対応させるため、CC #54で無効化する設定を使い、対象Kontakt状態で有効値とNoteOff動作を確認してプロファイルに記録します。マニュアルは0–63をON、64–127をOFFと記載しますが、実際に使う値を確認し、推測しません。単音→コード/コード→単音の順次切替と停止動作を同一パッチで検証します。譜面イベントの時間的な重なりとKontaktでの音響上の同時重なりは別概念です。後者は未検証・非保証です。
+HummingbirdのAuto SustainはNoteOff後も次のNoteOnまたはHold/Stop Keyまで音を伸ばします。同梱profileはCC #54=127を無効値として設定し、マニュアルのOFF範囲(64–127)と一致します。対象保存状態でのNoteOffと、限定した楽譜再生・保存サイクルの測定は[過去の検証記録](verification/issue-4-auto-sustain.md)に残しています。この結果は同じ設定の他キー、他パッチ、全NoteOffの即時無音を保証しません。異なるprofileやKontakt設定では実際の値と動作を別途確認してください。譜面イベントの時間的な重なりとKontaktでの音響上の同時重なりは別概念であり、後者は保証しません。
 
 ## 再生と音声
 

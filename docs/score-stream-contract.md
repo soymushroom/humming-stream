@@ -1,6 +1,6 @@
 # Score Stream/API契約
 
-この文書は現行の目標契約です。実装が反映されるまでは、未対応のpayloadや記法を送らないでください。
+この文書は現在のMCP/WebSocket API契約です。実際に送れる記譜・奏法は接続先の `getNotationCapabilities()` が返す範囲に限られます。
 
 MCPとWebSocketは同じ型付きコマンド、検証、結果を使います。ScoreStreamが譜面の唯一の更新窓口です。外部payloadは小さく保ち、拍位置・長さ・拍子を分数文字列、ノートを `kind` と `notation` で表します。楽譜にMIDIノート番号や `requestId` を含めず、書込みには `expectedRevision` を使います。
 
@@ -13,6 +13,8 @@ MCPとWebSocketは同じ型付きコマンド、検証、結果を使います�
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
+
+現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` のみを公開し、コード・ストラムのmapはありません。そのため `kind: "chord"` は一般の型として定義されていますが、同梱profileを使うVSTホストでは受理されません。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。
 
 ### DB記法識別と旧DB
 
@@ -34,6 +36,7 @@ MCPとWebSocketは同じ型付きコマンド、検証、結果を使います�
 - `getPlaybackStatus()` は再生状態、位置、ScoreStream revision、未解除なら `lastError` を返します。
 - `listMeasures(afterOrderKey, limit)` は再生順に列挙し、次カーソルを返します。`getMeasure(measureId)` は小節を取得します。
 - `getTempoMap()` はテンポ情報、`getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法を返します。MIDI入力値など楽器固有値を記譜能力として公開しません。
+- `getStorageMetrics()` はホット譜面・アーカイブの使用量と上限、先読み上限、DB/アーカイブ領域の空き容量と必要な最低空き容量を返します。
 - `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。
 - `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から適用し、テンポマップ上のその位置を追加または更新します。revision検証は他の書込みと共通です。
 - `startPlayback(position)` は指定ScorePositionから再生します。位置をまたぐノートは残りの長さで再開します。起動時に保存済み譜面を自動再生しません。
@@ -55,8 +58,7 @@ MCPとWebSocketは同じ型付きコマンド、検証、結果を使います�
         {
           "timeSignature": "4/4",
           "notes": [
-            { "beatOffset": "0/1", "duration": "1/2", "kind": "singleNote", "notation": "E3", "articulation": "normal" },
-            { "beatOffset": "1/2", "duration": "1/8", "kind": "chord", "notation": "C", "articulation": "strumDown" }
+            { "beatOffset": "0/1", "duration": "1/2", "kind": "singleNote", "notation": "E3", "articulation": "normal" }
           ]
         }
       ]
@@ -69,7 +71,7 @@ MCPではWebSocketの `type` を除いた同じ引数を使います。
 
 ## ホスト操作
 
-`savePluginState()` とWebSocketの `{"type":"saveState"}` は同じ保存処理を呼び出します。停止・無音確認、排他、回復記録とエラーの契約は[アーキテクチャ](architecture.md)に従います。直接MIDI送信は診断用途であり、譜面再生の主経路にしません。
+`savePluginState()` とWebSocketの `{"type":"saveState"}` は同じ保存処理を呼び出します。停止・無音確認、排他、回復記録とエラーの契約は[アーキテクチャ](architecture.md)に従います。現在の公開APIは直接MIDI送信コマンドを提供しません。MIDI出力は譜面再生から行います。
 
 ## 非同期再生エラー
 
