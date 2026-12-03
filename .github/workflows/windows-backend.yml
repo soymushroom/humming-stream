@@ -42,7 +42,7 @@ jobs:
             $changed = @(git diff --name-only @diffArgs)
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine changed paths.' }
             $run = $null -ne ($changed | Where-Object {
-              $_ -match '^(vst-host-server/|\.github/workflows/windows-backend\.yml$)'
+              $_ -notmatch '\.md$' -and $_ -match '^(vst-host-server/|\.github/workflows/windows-backend\.yml$)'
             } | Select-Object -First 1)
           }
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
