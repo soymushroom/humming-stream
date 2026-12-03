@@ -33,13 +33,20 @@ bool rejected(const std::wstring& host, const std::wstring& plugin,
     return ok && contents == "untouched" && !std::filesystem::exists(cwd / L"score_stream.db");
 }
 
-bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
+bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
+                        bool parentEof = false, bool renderFailure = false)
 {
+    if (renderFailure &&
+        !SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", L"1")) return false;
     const auto cwd = std::filesystem::current_path() /
         (L"controlled-host-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
          std::to_wstring(GetTickCount64()));
     const bool ownsDirectory = std::filesystem::create_directory(cwd);
-    if (!ownsDirectory) return false;
+    if (!ownsDirectory)
+    {
+        if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
+        return false;
+    }
 
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     HANDLE childInput = nullptr, parentInput = nullptr;
@@ -82,7 +89,8 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
                                  std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
                     {
                         output.append(buffer, count);
-                        if (output.find("HUMMING_HOST_READY") != std::string::npos)
+                        if (output.find("HUMMING_HOST_READY") != std::string::npos &&
+                            (!renderFailure || output.find("plugin processing failed") != std::string::npos))
                         {
                             ready = true;
                             break;
@@ -92,7 +100,14 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
                 Sleep(25);
             }
             DWORD written = 0;
-            const bool sent = ready && WriteFile(parentInput, "stop\n", 5, &written, nullptr) && written == 5;
+            bool sent = ready;
+            if (sent && parentEof)
+            {
+                CloseHandle(parentInput);
+                parentInput = nullptr;
+            }
+            else if (sent)
+                sent = WriteFile(parentInput, "stop\n", 5, &written, nullptr) && written == 5;
             const bool exited = sent && WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
             if (!exited)
             {
@@ -110,8 +125,9 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
                              std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
                     output.append(buffer, count);
             }
+            const auto expectedOutput = renderFailure ? "plugin processing failed" : "PluginState";
             ok = ready && sent && exited && hasCode && code != 0 &&
-                 output.find("PluginState") != std::string::npos &&
+                 output.find(expectedOutput) != std::string::npos &&
                  !std::filesystem::exists(cwd / L"hummingbird_state.bin");
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
@@ -123,6 +139,7 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin)
     if (parentOutput) CloseHandle(parentOutput);
     if (childOutput) CloseHandle(childOutput);
     std::filesystem::remove_all(cwd);
+    if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
     return ok;
 }
 }
@@ -142,7 +159,9 @@ int wmain(int argc, wchar_t** argv)
                     rejected(argv[1], argv[2], cwd, L"--controlled-shutdown") &&
                     rejected(argv[1], argv[2], cwd, L"--mcp --controlled-shutdown") &&
                     rejected(argv[1], argv[2], cwd, L"--serve --gui --controlled-shutdown") &&
-                    controlledShutdown(argv[1], argv[2]);
+                    controlledShutdown(argv[1], argv[2]) &&
+                    controlledShutdown(argv[1], argv[2], true) &&
+                    controlledShutdown(argv[1], argv[2], false, true);
     std::filesystem::remove(cwd / L"hummingbird_state.bin");
     std::filesystem::remove(cwd / L"bad.yaml");
     std::filesystem::remove(cwd);

@@ -27,17 +27,25 @@ async function removeSyntheticRoot(root) {
 }
 
 class FakeChild extends EventEmitter {
-  constructor({ host, ready, exitCode, respondToStop = true }) {
+  constructor({ host, ready, exitCode, respondToStop = true, stopDelayMs = 0, writeError = null }) {
     super();
     this.stdout = new EventEmitter();
-    this.stdin = {
-      destroyed: false,
-      writes: [],
-      write: (text) => {
-        this.stdin.writes.push(text);
-        if (host && respondToStop && text === "stop\n") setImmediate(() => this.exitWith(exitCode));
+    this.stdin = new EventEmitter();
+    this.stdin.destroyed = false;
+    this.stdin.writes = [];
+    this.stdin.write = (text, callback) => {
+      this.stdin.writes.push(text);
+      if (host && writeError) {
+        setImmediate(() => {
+          this.stdin.emit("error", writeError);
+          callback?.(writeError);
+        });
+      } else {
+        if (host && respondToStop && text === "stop\n")
+          setTimeout(() => this.exitWith(exitCode), stopDelayMs);
+        setImmediate(() => callback?.());
+      }
         return true;
-      },
     };
     this.killCalls = [];
     if (ready) setImmediate(() => this.stdout.emit("data", Buffer.from("HUMMING_HOST_READY\n")));
@@ -57,7 +65,15 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function fakeDependencies({ hostReady = true, hostExitCode = 0, hostRespondsToStop = true, portOccupied = false } = {}) {
+function fakeDependencies({
+  hostReady = true,
+  hostExitCode = 0,
+  hostRespondsToStop = true,
+  hostStopDelayMs = 0,
+  hostWriteError = null,
+  hostExitBeforeReady = true,
+  portOccupied = false,
+} = {}) {
   const children = [];
   let uiSpawned = false;
   const dependencies = {
@@ -71,9 +87,11 @@ function fakeDependencies({ hostReady = true, hostExitCode = 0, hostRespondsToSt
         ready: host && hostReady,
         exitCode: hostExitCode,
         respondToStop: hostRespondsToStop,
+        stopDelayMs: hostStopDelayMs,
+        writeError: hostWriteError,
       });
       children.push({ child, args, options, host });
-      if (host && !hostReady) setImmediate(() => child.exitWith(hostExitCode));
+      if (host && !hostReady && hostExitBeforeReady) setImmediate(() => child.exitWith(hostExitCode));
       return child;
     },
     probeUi: async () => portOccupied || uiSpawned,
@@ -98,6 +116,11 @@ test("parses serve paths and rejects duplicate or unknown options", () => {
   assert.equal(parseServeArgs(["--", "--profile", "profile.yaml"]).profile, "profile.yaml");
   assert.throws(() => parseServeArgs(["--project", "one", "--project", "two"]), /only be specified once/);
   assert.throws(() => parseServeArgs(["--unsafe"]), /Unknown option/);
+});
+
+test("Score UI CI includes launcher scripts in its change filter", async () => {
+  const workflow = await readFile(path.join(repo, ".github", "workflows", "score-ui.yml"), "utf8");
+  assert.ok(workflow.includes("'^(scripts/|web-ui/|vst-host-server/"));
 });
 
 test("requires built dependencies before creating the default project", async () => {
@@ -260,7 +283,7 @@ test("a failed host save is reported and the owned UI process is stopped", async
   }
 });
 
-test("forced host termination is never reported as a successful shutdown", async () => {
+test("a host timeout never force-terminates a process that may still be capturing state", async () => {
   const root = await syntheticRoot();
   const { children, dependencies } = fakeDependencies({ hostRespondsToStop: false });
   dependencies.repositoryRoot = root;
@@ -268,10 +291,66 @@ test("forced host termination is never reported as a successful shutdown", async
     const controller = await startServe({}, dependencies);
     const result = await controller.requestStop(true);
     assert.equal(result.code, 1);
-    assert.match(result.errors.join(" "), /forced termination; its shutdown was not successful/);
+    assert.match(result.errors.join(" "), /left running to protect in-flight state capture/);
     assert.equal(controller.state, "failed");
-    assert.deepEqual(children[1].child.killCalls, ["SIGTERM"]);
+    assert.deepEqual(children[1].child.killCalls, []);
     assert.equal(children[0].child.killCalls.length, 1);
+    assert.equal(children[1].child.exitCode, undefined);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an asynchronous host control-pipe EPIPE is reported without an unhandled stream error", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies({
+    hostRespondsToStop: false,
+    hostWriteError: Object.assign(new Error("broken pipe"), { code: "EPIPE" }),
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    const result = await controller.requestStop(true);
+    assert.equal(result.code, 1);
+    assert.match(result.errors.join(" "), /EPIPE|broken pipe/i);
+    assert.deepEqual(children[1].child.killCalls, []);
+    assert.equal(children[0].child.killCalls.length, 1);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a UI exit while the host is starting aborts startup and cleans up owned children", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies({
+    hostReady: false,
+    hostExitBeforeReady: false,
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    const starting = startServe({}, dependencies);
+    while (children.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    children[0].child.exitWith(2);
+    await assert.rejects(starting, /Web UI exited before VST host was ready/);
+    assert.equal(children[1].child.stdin.writes[0], "stop\n");
+    assert.equal(children[0].child.killCalls.length, 0);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a UI exit during host shutdown makes the shutdown fail", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies({ hostStopDelayMs: 25 });
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    const stopping = controller.requestStop(true);
+    children[0].child.exitWith(1);
+    const result = await stopping;
+    assert.equal(result.code, 1);
+    assert.match(result.errors.join(" "), /Web UI exited unexpectedly during host shutdown/);
+    assert.equal(children[1].child.exitCode, 0);
   } finally {
     await removeSyntheticRoot(root);
   }
@@ -289,6 +368,42 @@ test("unexpected host exit fails the command and cleans up its owned UI", async 
     assert.match(result.errors.join(" "), /VST host exited unexpectedly \(exit code 2\)/);
     assert.equal(controller.state, "failed");
     assert.equal(children[0].child.killCalls.length, 1);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an unexpected child exit aborts an open shutdown confirmation", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies();
+  const signals = new EventEmitter();
+  let ready;
+  const isReady = new Promise((resolve) => { ready = resolve; });
+  let promptStarted;
+  const started = new Promise((resolve) => { promptStarted = resolve; });
+  let promptAborted = false;
+  dependencies.repositoryRoot = root;
+  dependencies.signalEmitter = signals;
+  dependencies.writeOutput = (text) => {
+    if (text.includes("are ready")) ready();
+  };
+  dependencies.writeError = () => {};
+  dependencies.askToStop = (signal) => new Promise((resolve) => {
+    promptStarted();
+    signal.addEventListener("abort", () => {
+      promptAborted = true;
+      resolve(false);
+    }, { once: true });
+  });
+  try {
+    const command = runServeCli([], dependencies);
+    await isReady;
+    signals.emit("SIGINT");
+    await started;
+    children[0].child.exitWith(2);
+    assert.equal(await command, 1);
+    assert.equal(promptAborted, true);
+    assert.equal(signals.listenerCount("SIGINT"), 0);
   } finally {
     await removeSyntheticRoot(root);
   }

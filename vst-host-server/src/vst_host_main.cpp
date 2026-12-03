@@ -388,10 +388,19 @@ private:
         controlledShutdownStopping_ = false;
         controlledShutdownThread_ = std::thread([this, input] {
             std::string command;
+            const auto requestShutdown = [this] {
+                bool expected = false;
+                if (controlledShutdownAccepted_.compare_exchange_strong(expected, true))
+                    controlledShutdownRequested_ = true;
+            };
             while (!controlledShutdownStopping_)
             {
                 DWORD available = 0;
-                if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) break;
+                if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr))
+                {
+                    requestShutdown();
+                    break;
+                }
                 if (available == 0)
                 {
                     std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -401,18 +410,17 @@ private:
                 DWORD count = 0;
                 if (!ReadFile(input, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))),
                               &count, nullptr) || count == 0)
+                {
+                    requestShutdown();
                     break;
+                }
                 for (DWORD i = 0; i < count; ++i)
                 {
                     if (buffer[i] == '\n')
                     {
                         if (!command.empty() && command.back() == '\r') command.pop_back();
                         if (command == "stop")
-                        {
-                            bool expected = false;
-                            if (controlledShutdownAccepted_.compare_exchange_strong(expected, true))
-                                controlledShutdownRequested_ = true;
-                        }
+                            requestShutdown();
                         else if (!command.empty()) std::cerr << "unknown controlled shutdown command\n";
                         command.clear();
                     }
@@ -453,6 +461,7 @@ private:
         }
         if (render_ && render_->failed())
         {
+            setApplicationReturnValue(1);
             if (!failureClose_.begin(static_cast<bool>(state_))) return;
             if (state_)
                 state_->finishPendingAndClose([this](const std::string& code, const std::string& message) {
