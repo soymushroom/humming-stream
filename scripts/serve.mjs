@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hostReadyMarker = "HUMMING_HOST_READY";
+const hostStoppedMarker = "HUMMING_HOST_STOPPED";
 const uiUrl = "http://127.0.0.1:5173/";
 const hostStartTimeoutMs = 120_000;
 const uiStartTimeoutMs = 30_000;
@@ -123,6 +124,8 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
   const life = {
     child,
     outcome: null,
+    completionAcknowledged: false,
+    outputEnded: false,
     onExit: null,
     controlError: null,
     unexpectedDuringStop: null,
@@ -132,6 +135,14 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
       ? new Promise((resolve) => { resolveReady = resolve; })
       : Promise.resolve(),
   };
+  let resolveOutputEnd;
+  life.outputEndPromise = new Promise((resolve) => { resolveOutputEnd = resolve; });
+  const markOutputEnd = () => {
+    life.outputEnded = true;
+    resolveOutputEnd();
+  };
+  child.stdout?.once?.("end", markOutputEnd);
+  child.stdout?.once?.("close", markOutputEnd);
   const finish = (outcome) => {
     if (life.outcome) return;
     life.outcome = outcome;
@@ -146,18 +157,19 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
 
   if (readyMarker) {
     let output = "";
+    const handleLine = (line) => {
+      if (line.includes(readyMarker)) resolveReady();
+      else if (line.trim() === hostStoppedMarker) life.completionAcknowledged = true;
+      else if (line) dependencies.writeHostOutput(`${line}\n`);
+    };
     child.stdout.on("data", (chunk) => {
       output += chunk.toString();
       const lines = output.split(/\r?\n/);
       output = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line.includes(readyMarker)) resolveReady();
-        else if (line) dependencies.writeHostOutput(`${line}\n`);
-      }
+      for (const line of lines) handleLine(line);
     });
     child.stdout.on("end", () => {
-      if (output && !output.includes(readyMarker)) dependencies.writeHostOutput(output);
-      if (output.includes(readyMarker)) resolveReady();
+      if (output) handleLine(output);
     });
   }
   return life;
@@ -169,8 +181,13 @@ function describeOutcome(outcome) {
   return `exit code ${outcome.code}`;
 }
 
-function failedOutcome(outcome) {
-  return outcome?.error || (outcome?.code !== undefined && outcome.code !== null && outcome.code !== 0);
+function failedOutcome(outcome, allowSignal = false) {
+  return outcome?.error || (!allowSignal && outcome?.signal != null) ||
+    (outcome?.code !== undefined && outcome.code !== null && outcome.code !== 0);
+}
+
+function missingHostCompletion(outcome, life) {
+  return outcome?.code === 0 && !life.completionAcknowledged;
 }
 
 async function waitForUi(life, { signal, probeUi, timeoutMs }) {
@@ -227,6 +244,19 @@ async function waitForExit(life, timeoutMs) {
   }
 }
 
+async function waitForHostOutputEnd(life, timeoutMs) {
+  if (life.outputEnded) return;
+  let timer;
+  try {
+    await Promise.race([
+      life.outputEndPromise,
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function stopUi(life, dependencies) {
   if (!life || life.outcome) return { outcome: life?.outcome ?? null, forced: false };
   life.stopRequested = true;
@@ -247,7 +277,17 @@ async function stopUi(life, dependencies) {
 }
 
 async function stopHost(life, dependencies, startupCleanup = false) {
-  if (!life || life.outcome) return { outcome: life?.outcome ?? null, error: null };
+  if (!life) return { outcome: null, error: null };
+  if (life.outcome?.code === 0 && !life.completionAcknowledged)
+    await waitForHostOutputEnd(life, dependencies.hostAckDrainTimeoutMs);
+  if (life.outcome) {
+    return {
+      outcome: life.outcome,
+      error: missingHostCompletion(life.outcome, life)
+        ? "VST host exited without confirming successful state save and close."
+        : null,
+    };
+  }
   let error = null;
   let writeTimer;
   if (life.child.stdin.destroyed) {
@@ -276,6 +316,8 @@ async function stopHost(life, dependencies, startupCleanup = false) {
   );
   if (life.controlError && !error?.includes("host control channel failed"))
     error = `host control channel failed: ${life.controlError.message}`;
+  if (outcome?.code === 0 && !life.completionAcknowledged)
+    await waitForHostOutputEnd(life, dependencies.hostAckDrainTimeoutMs);
   if (!outcome) {
     error = [
       error,
@@ -285,6 +327,8 @@ async function stopHost(life, dependencies, startupCleanup = false) {
     life.child.stdin?.unref?.();
     life.child.stdout?.unref?.();
   }
+  if (missingHostCompletion(outcome, life))
+    error = [error, "VST host exited without confirming successful state save and close."].filter(Boolean).join(" ");
   return { outcome, error };
 }
 
@@ -302,7 +346,7 @@ async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
     const stopped = await stopUi(ui, dependencies);
     if (stopped.forced) errors.push("Web UI required forced termination.");
     if (!stopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
-    if (failedOutcome(stopped.outcome)) {
+    if (failedOutcome(stopped.outcome, ui.stopRequested)) {
       errors.push(`Web UI shutdown failed (${describeOutcome(stopped.outcome)}).`);
     }
   }
@@ -325,6 +369,7 @@ const defaultDependencies = {
   hostStopTimeoutMs,
   startupHostStopTimeoutMs: 2_500,
   hostControlWriteTimeoutMs: 1_000,
+  hostAckDrainTimeoutMs: 1_000,
   uiStopTimeoutMs,
   killWaitMs: 1_000,
 };
@@ -354,7 +399,7 @@ export async function startServe(options, dependencies = {}) {
     host = makeChild(
       paths.host,
       ["--serve", "--controlled-shutdown", "--profile", paths.profile, ...(paths.plugin ? ["--plugin", paths.plugin] : [])],
-      { cwd: paths.project, stdio: ["pipe", "pipe", "inherit"], windowsHide: true },
+      { cwd: paths.project, stdio: ["pipe", "pipe", "inherit"], windowsHide: true, detached: true },
       deps,
       hostReadyMarker,
     );
@@ -396,7 +441,7 @@ export async function startServe(options, dependencies = {}) {
         const uiStopped = await stopUi(ui, deps);
         if (uiStopped.forced) errors.push("Web UI required forced termination.");
         if (!uiStopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
-        if (failedOutcome(uiStopped.outcome)) {
+        if (failedOutcome(uiStopped.outcome, ui.stopRequested)) {
           errors.push(`Web UI shutdown failed (${describeOutcome(uiStopped.outcome)}).`);
         }
         state = errors.length ? "failed" : "stopped";

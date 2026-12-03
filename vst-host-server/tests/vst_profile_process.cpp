@@ -126,9 +126,16 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
                     output.append(buffer, count);
             }
             const auto expectedOutput = renderFailure ? "plugin processing failed" : "PluginState";
+            const bool acknowledged = output.find("HUMMING_HOST_STOPPED") != std::string::npos;
             ok = ready && sent && exited && hasCode && code != 0 &&
                  output.find(expectedOutput) != std::string::npos &&
+                 !acknowledged &&
                  !std::filesystem::exists(cwd / L"hummingbird_state.bin");
+            if (!ok)
+                std::cerr << "controlled shutdown failed: parentEof=" << parentEof
+                          << " renderFailure=" << renderFailure << " ready=" << ready
+                          << " sent=" << sent << " exited=" << exited << " code=" << code
+                          << " acknowledged=" << acknowledged << " output=" << output << '\n';
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
         }
@@ -179,10 +186,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     HANDLE parentOutput = nullptr, childOutput = nullptr;
     PROCESS_INFORMATION process{};
     bool processCreated = false;
+    DWORD processCreateError = ERROR_SUCCESS;
+    bool pipesCreated = false;
     bool ready = false;
     bool captureStarted = false;
     bool hostStayedAliveDuringCapture = false;
     bool exited = false;
+    bool processStopped = true;
     bool hostReady = false;
     bool readySignaled = false;
     bool hostExitedBeforeCleanup = false;
@@ -190,10 +200,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     DWORD code = 1;
     std::string output;
     if (ok)
-        ok = CreatePipe(&childInput, &parentInput, &security, 0) &&
-             CreatePipe(&parentOutput, &childOutput, &security, 0) &&
-             SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0) &&
-             SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0);
+    {
+        pipesCreated = CreatePipe(&childInput, &parentInput, &security, 0) &&
+                       CreatePipe(&parentOutput, &childOutput, &security, 0) &&
+                       SetHandleInformation(parentInput, HANDLE_FLAG_INHERIT, 0) &&
+                       SetHandleInformation(parentOutput, HANDLE_FLAG_INHERIT, 0);
+        ok = pipesCreated;
+    }
     if (ok)
     {
         STARTUPINFOW startup{};
@@ -207,6 +220,8 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
                        L"\" --profile \"" + profile + L"\"";
         processCreated = CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
                                         nullptr, cwd.c_str(), &startup, &process) != FALSE;
+        if (!processCreated) processCreateError = GetLastError();
+        processStopped = !processCreated;
         ok = processCreated;
     }
     if (processCreated)
@@ -237,13 +252,13 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
             Sleep(25);
         }
 
-        DWORD remaining = 0;
-        while (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &remaining, nullptr) && remaining > 0)
+        DWORD outputAvailable = 0;
+        while (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &outputAvailable, nullptr) && outputAvailable > 0)
         {
             char buffer[256]{};
             DWORD count = 0;
             if (!ReadFile(parentOutput, buffer,
-                          std::min<DWORD>(remaining, static_cast<DWORD>(sizeof(buffer))), &count, nullptr) ||
+                          std::min<DWORD>(outputAvailable, static_cast<DWORD>(sizeof(buffer))), &count, nullptr) ||
                 count == 0) break;
             output.append(buffer, count);
             hostReady = output.find("HUMMING_HOST_READY") != std::string::npos;
@@ -268,17 +283,30 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
         if (captureStarted) SetEvent(releaseEvent);
         exited = hostStayedAliveDuringCapture &&
             WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
+        processStopped = exited;
         if (!exited)
         {
             if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
             {
                 TerminateProcess(process.hProcess, 1);
-                WaitForSingleObject(process.hProcess, 5000);
+                processStopped = WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
             }
+            else processStopped = true;
+        }
+        DWORD remaining = 0;
+        while (PeekNamedPipe(parentOutput, nullptr, 0, nullptr, &remaining, nullptr) && remaining > 0)
+        {
+            char buffer[256]{};
+            DWORD count = 0;
+            if (!ReadFile(parentOutput, buffer,
+                          std::min<DWORD>(remaining, static_cast<DWORD>(sizeof(buffer))), &count, nullptr) ||
+                count == 0) break;
+            output.append(buffer, count);
         }
         const bool hasCode = GetExitCodeProcess(process.hProcess, &code) != FALSE;
         ok = ready && captureStarted && hostStayedAliveDuringCapture && exited && hasCode && code == 0 &&
              WaitForSingleObject(endEvent, 0) == WAIT_OBJECT_0 &&
+             output.find("HUMMING_HOST_STOPPED") != std::string::npos &&
              std::filesystem::exists(cwd / L"hummingbird_state.bin");
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
@@ -291,13 +319,16 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_SILENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_REENTRY", nullptr);
-    if (ownsDirectory) std::filesystem::remove_all(cwd);
+    if (ownsDirectory && processStopped) std::filesystem::remove_all(cwd);
     CloseHandle(readyEvent);
     CloseHandle(beginEvent);
     CloseHandle(releaseEvent);
     CloseHandle(endEvent);
-    if (!ok)
-        std::cerr << "parent EOF shutdown failed: hostReady=" << hostReady
+    if (!ok && (directoryOverride.empty() || ownsDirectory))
+        std::cerr << "parent EOF shutdown failed: ownsDirectory=" << ownsDirectory
+                  << " pipesCreated=" << pipesCreated << " processCreated=" << processCreated
+                  << " processCreateError=" << processCreateError
+                  << " hostReady=" << hostReady
                   << " readySignaled=" << readySignaled
                   << " ready=" << ready
                   << " captureStarted=" << captureStarted
@@ -320,8 +351,11 @@ bool parentEofCollisionPreservesDirectory(const std::wstring& host, const std::w
     const auto sentinel = cwd / L"keep.txt";
     { std::ofstream out(sentinel, std::ios::binary); out << "unowned fixture"; }
     const bool rejectedCollision = !controlledShutdownAfterParentEof(host, plugin, cwd);
-    std::ifstream input(sentinel, std::ios::binary);
-    const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    std::string contents;
+    {
+        std::ifstream input(sentinel, std::ios::binary);
+        contents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
     const bool preserved = rejectedCollision && contents == "unowned fixture";
     std::filesystem::remove_all(cwd);
     return preserved;

@@ -432,8 +432,16 @@ private:
                 }
             }
         });
-        std::cout << "HUMMING_HOST_READY" << std::endl;
-        return true;
+        static constexpr char ready[] = "HUMMING_HOST_READY\n";
+        return writeControlMessage(ready, static_cast<DWORD>(sizeof(ready) - 1));
+    }
+
+    static bool writeControlMessage(const char* message, DWORD size)
+    {
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (!output || output == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        return WriteFile(output, message, size, &written, nullptr) && written == size;
     }
 
     void fail(const juce::String& text)
@@ -527,6 +535,12 @@ private:
                 setApplicationReturnValue(1);
             }
             else if (render_ && render_->failed()) { saveAndQuit(); return; }
+            else if (controlledShutdown_)
+            {
+                static constexpr char stopped[] = "HUMMING_HOST_STOPPED\n";
+                if (!writeControlMessage(stopped, static_cast<DWORD>(sizeof(stopped) - 1)))
+                    setApplicationReturnValue(1);
+            }
             quit();
         });
     }
