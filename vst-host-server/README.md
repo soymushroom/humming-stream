@@ -218,14 +218,17 @@ and the [current score/API contract](../docs/score-stream-contract.md).
 
 ## Experimental VST3 host
 
-`humming_vst_host` is an experimental host. Run it from the repository root.
-By default it uses `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` and
-`vst-host-server\instruments\hummingbird.yaml`; `--plugin` and `--profile`
-override these paths. It does not scan plugin directories. `--gui` opens the
-plugin editor for manual patch selection. Use Stop and wait for the save-ready
-status before closing; the state file is `hummingbird_state.bin` in the working
-directory. Without `--gui`, startup is headless and restores that file if
-present, after the recovery check. No audio or MIDI device is opened.
+`humming_vst_host` is an experimental host. Run it from a dedicated, empty
+project directory, not from the repository: its working directory owns
+`score_stream.db`, `score_archive`, `hummingbird_state.bin` and recovery files.
+When using a separate project directory, pass `--profile` with the profile's
+absolute path; the default profile path is relative to the working directory.
+The default plugin is `C:\Program Files\Common Files\VST3\Kontakt 8.vst3`;
+`--plugin` overrides it. The host does not scan plugin directories. `--gui`
+opens the plugin editor for manual patch selection. Use Stop and wait for the
+save-ready status before closing. Without `--gui`, startup is headless and
+restores the project's state file if present, after the recovery check. No
+audio or MIDI device is opened.
 The host processes 48 kHz / 512-sample blocks on a separate thread. When
 `--serve` or `--mcp` enables the API, rendered PCM is published to the bounded
 queue and sent to a subscribed WebSocket client; the independent browser
@@ -237,13 +240,20 @@ Before loading an existing state the host rejects malformed JUCE VST3 state
 envelopes without overwriting them. This is not proof that the plugin accepted
 the contained state: JUCE's restoration API does not report that result.
 
-For example, after building (do not run until the operator is ready to load
-the real plugin):
+For example, from the repository root, prepare an isolated project and use
+absolute executable/profile paths (do not run until the operator is ready to
+load the real plugin):
 
 ```powershell
-& .\build\Debug\humming_vst_host.exe --gui
-# Stop, wait for save readiness and close the editor; later start without arguments.
-& .\build\Debug\humming_vst_host.exe
+$repo = (Resolve-Path .).Path
+$hostExe = Join-Path $repo 'build\Debug\humming_vst_host.exe'
+$profile = Join-Path $repo 'vst-host-server\instruments\hummingbird.yaml'
+$project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+Set-Location -LiteralPath $project
+& $hostExe --gui --serve --profile $profile
+# Stop, wait for save readiness and close the editor; later start in this project with:
+& $hostExe --serve --profile $profile
 ```
 
 Starting without arguments enables the local score WebSocket API. With other
@@ -270,10 +280,13 @@ has no playback engine.
 
 Synthetic tests cover MIDI offsets and generated audio through a project-built
 VST3, save failures/concurrency, WebSocket and MCP saves, state restore,
-headless startup, and shutdown. A verification-only Kontakt/Hummingbird state
-copy was saved, restored and saved again; score playback, pitch mappings and
-audio quality remain unverified. A plugin may itself block inside `processBlock`
-or state capture; this host cannot guarantee third-party internals are nonblocking.
+headless startup, and shutdown. Limited real-Kontakt score playback and
+save/restore observations on verification copies are recorded in the
+[historical score/save cycle](../docs/verification/issue-8-score-save-cycle.md)
+and [PCM contract](../docs/pcm-stream-contract.md). They do not establish pitch
+for the current Normal Key labels, other patches/keys, or physical-speaker audio
+quality. A plugin may itself block inside `processBlock` or state capture; this
+host cannot guarantee third-party internals are nonblocking.
 
 ### State-save rendering and earlier interruption
 
@@ -441,10 +454,14 @@ revision; obtain a fresh revision before retrying a failed or uncertain write.
 Score and tempo payloads do not accept `requestId`. Commands are limited to
 1 MiB and JSON nesting depth 64.
 
+The score-only server's default capabilities are empty, so it rejects notes
+such as `E3`; the following example appends an empty measure. Use
+`humming_vst_host.exe` with its profile for supported single-note playback.
+
 For example:
 
 ```json
-{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E3","articulation":"normal"}]}]}]}
+{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}
 ```
 
 In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
@@ -455,5 +472,5 @@ storage usage, limits, and available disk space. Archival and snapshot
 replenishment are internal integration boundaries, not remote commands.
 # PCM streaming
 
-The provisional #9/#10 wire format, subscription, and backpressure contract is
+The implemented #9/#10 wire format, subscription, and backpressure contract is
 documented in [`docs/pcm-stream-contract.md`](../docs/pcm-stream-contract.md).
