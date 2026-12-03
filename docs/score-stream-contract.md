@@ -14,7 +14,7 @@ MCPとWebSocketは同じ型付きコマンド、検証、結果を使います�
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
 
-現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` のみを公開し、コード・ストラムのmapはありません。そのため `kind: "chord"` は一般の型として定義されていますが、同梱profileを使うVSTホストでは受理されません。送信前に接続先のcapabilitiesを確認してください。
+現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` のみを公開し、コード・ストラムのmapはありません。そのため `kind: "chord"` は一般の型として定義されていますが、同梱profileを使うVSTホストでは受理されません。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。
 
 ### DB記法識別と旧DB
 

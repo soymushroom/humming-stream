@@ -145,9 +145,9 @@ synthetic integration test manually coordinates these steps: it drives real
 score commands, publishes plans, changes tempo at a fenced boundary and appends
 data after waiting while a note remains held. A separately linked render-only
 test has no SQLite or network dependency and checks render-thread allocations.
-The score-only executable uses documented default capabilities rather than
-loading this profile. `humming_vst_host.exe` loads the configured YAML profile
-and passes it into the runtime.
+The score-only executable exposes no notation capabilities by default and
+does not load this profile. `humming_vst_host.exe` loads the configured YAML
+profile and passes it into the runtime.
 
 `findAppended` detects the actual successor of the exhausted tail after a
 score-change notification, including coalesced writes. The worker must prepare
