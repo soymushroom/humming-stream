@@ -6,8 +6,8 @@
 
 - Windows 10/11、Git、CMake 3.24以降、C++20対応のMSVCとWindows SDKが必要です。Visual Studio IDEは不要です。CIはVisual Studio 2022 generatorを使います。依存ライブラリに応じて利用可能なBuild Toolsを選びます。
 - Kontakt 8とProminy Hummingbirdは利用者が正規に用意します。既定VST3パスは `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` です。
-- Web UIは現在npmとlockfileを使います。Vite+移行後は、グローバル `vp` CLIの同一固定バージョンを開発・CIで使います。
-- `web-audio` は独立したES moduleであり、npmのdev/build/test scriptを持ちません。
+- Web UIはnpmのlockfileで依存を固定し、`.vite-plus-version` に記録したVite+ CLIを開発・CIで使います。CLIの導入手順は[Web UI README](../web-ui/README.md)を参照してください。
+- `web-audio` は独立したES moduleです。`npm test` でNodeテストを実行でき、ブラウザー統合テストはREADME記載のコマンドで別途実行します。
 
 ## Backendのbuildとtest
 
@@ -27,18 +27,20 @@ CTestにはGUIや実プロセスを起動する試験が含まれます。共有
 
 ## Web UIの現在のコマンド
 
-Vite+への移行が完了するまでは、既存npm scriptsを使います。
+`web-ui` ディレクトリでnpmのlockfileから依存を復元し、固定版Vite+ CLI経由でscriptsを実行します。
 
 ```powershell
 Set-Location .\web-ui
 npm ci
-npm run check
-npm run build
-npm test
-npm run dev
+vp run check
+vp run build
+vp run test
+vp run dev
 ```
 
 dev serverの既定URLは `http://127.0.0.1:5173`、APIの既定URLは `ws://127.0.0.1:8765` です。UIは編集、直接MIDI、PCM再生を行いません。UIを開いただけでは音は出ません。
+
+リポジトリルートから `Set-Location .\web-audio; npm test` でNodeテストを実行します。AudioWorkletを使うブラウザー統合テストは[Web Audio README](../web-audio/README.md)の手順を参照してください。
 
 ## 分離したprojectの起動
 

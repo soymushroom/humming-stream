@@ -1,6 +1,6 @@
 # Humming Stream
 
-Windows上でKontakt / HummingbirdをVST3としてホストし、永続化した楽譜をMCPまたはローカルWebSocket APIから操作する実験的なアプリケーションです。ブラウザーへの音声配信はPCM / AudioWorkletを使用し、仮想MIDIケーブルや仮想オーディオドライバーは使いません。
+Windows上でKontakt / HummingbirdをVST3としてホストし、永続化した楽譜をMCPまたはローカルWebSocket APIから操作する実験的なアプリケーションです。ホストはPCMをWebSocketで配信でき、独立した`web-audio`レシーバーがAudioWorkletで再生します。レシーバーは現在Score UIには統合されていません。仮想MIDIケーブルや仮想オーディオドライバーは使いません。
 
 > 公開`hummingbird.yaml`の単音はHummingbirdのNormal Keyラベル`E3–C7`を入力キーとして扱います。ラベルは実音高の保証ではありません。コードmapと単音のストラム奏法は未公開です。過去の科学的音高`E2`の測定記録は現行profileの全音域の検証ではありません。
 
@@ -69,7 +69,7 @@ Set-Location -LiteralPath $project
 
 保存ファイルの形式検査は行いますが、Kontaktが意味的に同じ音色・設定を復元したことまでは、JUCEの復元APIの戻り値だけでは確認できません。後述の再演・PCM測定が別途必要です。
 
-限定mapの測定対象はKontakt 8 Player 8.14.1 / Hummingbird 1.26の`Hummingbird_stereo`保存状態です。channel 1、velocity 100、no-legato選択40、100ms間隔、CC24 = 0、CC54 = 127を使用しました。表示名だけで同じ構成とは判断しません。初回のパッチ読込み後は上記の保存・正常終了を済ませ、復元したヘッドレスホストで再演を確認します。パッチ・調律・移調・キー・奏法・保存状態を変えた場合は、[測定条件と許容差](docs/verification/issue-8-score-save-cycle.md)に従い専用コピーで再検証してください。ホストが設定一致を自動検出することはありません。
+**履歴上の限定測定**はKontakt 8 Player 8.14.1 / Hummingbird 1.26の`Hummingbird_stereo`保存状態を対象とし、channel 1、velocity 100、no-legato選択40、100ms間隔、CC24 = 0、CC54 = 127を使用しました。これは旧科学的音高`E2`の一キー測定と保存・復元試験であり、現在公開するNormal Keyラベルの全域、別の保存状態、または音高保証を意味しません。条件・結果・限界は[当時の検証記録](docs/verification/issue-8-score-save-cycle.md)に保全しています。現在のprofileと実機状態が一致することはホストが検出しないため、実機利用時の確認は専用コピー上で行い、元データやパッチを上書きしないでください。
 
 ## 通常のヘッドレス起動
 

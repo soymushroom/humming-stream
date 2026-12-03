@@ -1,7 +1,7 @@
 # Browser PCM receiver
 
-This is a UI-independent ES module for the provisional
-[`#9` PCM contract](../docs/pcm-stream-contract.md). Serve it from localhost
+This is a UI-independent ES module for the implemented
+[PCM contract](../docs/pcm-stream-contract.md). Serve it from localhost
 over HTTP (or another secure context accepted by the host's Origin policy).
 It has no runtime dependencies. A future UI must call `start()` from a user
 gesture so the browser permits audio playback:
