@@ -54,7 +54,7 @@ vp run serve
 vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
 ```
 
-serveはUIとヘッドレスVSTホストだけを起動し、KontaktのGUI設定は行いません。ライフサイクルは「事前確認→UI起動→ホスト起動→実行→停止確認→ホスト保存・終了→UI終了」です。`Ctrl+C`の確認をキャンセルすると実行状態に戻ります。終了するにはブラウザーUIでStopを実行し、既存の保存条件が満たされたことを確認してから停止・保存を承認してください。ホストの保存失敗や強制終了は非成功として報告します。起動失敗時と終了時に停止するのは、このserveコマンドが起動したプロセスだけです。同じprojectはホストの既存排他ロックにより同時に所有できません。
+serveはUIとヘッドレスVSTホストだけを起動し、KontaktのGUI設定は行いません。ライフサイクルは「事前確認→UI起動→ホスト起動→実行→停止確認→ホスト保存・終了→UI終了」です。`Ctrl+C`の確認をキャンセルすると実行状態に戻ります。終了するにはブラウザーUIでStopを実行し、Playback stateがStoppedになったことを確認してから承認してください。ホストは終了時にも既存の保存条件を再確認し、保存失敗や強制終了は非成功として報告します。起動失敗時と終了時に停止するのは、このserveコマンドが起動したプロセスだけです。同じprojectはホストの既存排他ロックにより同時に所有できません。
 
 初回Kontakt GUI設定、個別の `--gui` / `--serve` 起動、およびMCPクライアントによるホスト起動は従来どおり別手順です。MCPホストとserveを同じprojectに重ねて起動しないでください。初回GUI設定と保存条件は[独立したproject領域](#独立したproject領域を作る)を参照してください。
 

@@ -409,7 +409,7 @@ function askToStop() {
       resolve(confirmed);
     };
     terminal.question(
-      "Stop the UI and save/close the host? First stop playback in the UI and wait for its save-ready state. [y/N] ",
+      "Stop the UI and request host save/exit? First stop playback in the browser UI and wait for Stopped. The host rechecks every save condition. [y/N] ",
       (answer) => finish(/^(y|yes)$/i.test(answer.trim())),
     );
     terminal.once("close", () => finish(false));
