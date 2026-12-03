@@ -153,7 +153,7 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
     const auto releaseName = prefix + L"-release";
     const auto endName = prefix + L"-end";
     HANDLE beginEvent = CreateEventW(nullptr, TRUE, FALSE, beginName.c_str());
-    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, releaseName.c_str());
+    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, TRUE, releaseName.c_str());
     HANDLE endEvent = CreateEventW(nullptr, TRUE, FALSE, endName.c_str());
     if (!beginEvent || !releaseEvent || !endEvent)
     {
@@ -245,8 +245,12 @@ bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstri
         ready = hostReady;
         if (ready)
         {
-            CloseHandle(parentInput);
-            parentInput = nullptr;
+            ready = ResetEvent(beginEvent) && ResetEvent(endEvent) && ResetEvent(releaseEvent);
+            if (ready)
+            {
+                CloseHandle(parentInput);
+                parentInput = nullptr;
+            }
         }
         hostExitedBeforeCleanup = WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0;
         if (hostExitedBeforeCleanup) GetExitCodeProcess(process.hProcess, &exitCodeBeforeCleanup);
