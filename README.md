@@ -22,7 +22,7 @@ UIは `web-ui\dist`、Releaseホストは `build-vp\Release\humming_vst_host.exe
 
 ## 初回のKontakt設定
 
-`vp run serve` はヘッドレスで起動するため、初回は先にGUIで音源を読み込みます。以下のコマンドはリポジトリルートから実行します。
+`vp run serve` はヘッドレスで起動するため、新しいprojectごとに先にGUIで音源を読み込んで保存します。以下は `projects\default` の例です。別のprojectでは両方のパスを同じprojectに変更してください。以下のコマンドはリポジトリルートから実行します。
 
 1. 初めて使うprojectを作ります。既に `projects\default` がある場合は作り直さず、その内容を確認してください。
 
@@ -54,7 +54,11 @@ UIは `web-ui\dist`、Releaseホストは `build-vp\Release\humming_vst_host.exe
 vp run serve
 ```
 
-`http://127.0.0.1:5173` を開きます。serveはUIとヘッドレスホストを起動しますが、ビルドや依存導入は行いません。既定projectは `projects\default` です。別のprojectやVST3を使う場合は次のように指定します。相対パスはリポジトリルート基準です。
+`http://127.0.0.1:5173` を開きます。serveはUIとヘッドレスホストを起動しますが、ビルドや依存導入は行いません。既定projectは `projects\default` です。相対パスはリポジトリルート基準です。
+
+別の新規projectを使う前に、[初回のKontakt設定](#初回のkontakt設定)の両方の `projects\default` を、例えば `projects\demo` に変更して実行します。GUI起動時もserveと同じVST3とprofileを指定し、保存成功とGUIホストの終了を確認してください。同じprojectのホストを同時に起動しないでください。既存projectは作り直さず、内容と回復記録を確認し、無断で状態ファイルを上書きしないでください。状態ファイルがない場合でもヘッドレスホストは起動できますが、音源が読み込まれず再生が無音になることがあります。
+
+設定済みprojectと別のVST3を指定する例です。
 
 ```powershell
 vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
@@ -74,7 +78,7 @@ vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --p
 
 譜面の作成・編集はMCPまたはWebSocket APIから行います。[Score Stream/API契約](docs/score-stream-contract.md)にコマンド、記譜形式、例があります。変更前にrevisionと `getNotationCapabilities` を取得し、譜面・テンポの書き込みには `expectedRevision` を指定してください。
 
-MCPはstdioクライアントから `humming_vst_host.exe` を起動します。実行ファイルとprofileに絶対パスを指定し、作業ディレクトリをprojectに設定してください。引数は `--mcp --profile <profileの絶対パス>` です。必要なら `--plugin` と `--port` を追加します。クライアントが作業ディレクトリを設定できない場合はラッパーで固定し、標準出力にログを混ぜないでください。
+MCPはstdioクライアントから `humming_vst_host.exe` を起動します。新しいprojectは先に[初回のKontakt設定](#初回のkontakt設定)を行ってください。実行ファイルとprofileに絶対パスを指定し、作業ディレクトリをprojectに設定してください。引数は `--mcp --profile <profileの絶対パス>` です。必要なら `--plugin` と `--port` を追加します。クライアントが作業ディレクトリを設定できない場合はラッパーで固定し、標準出力にログを混ぜないでください。
 
 `--mcp` はWebSocket APIも有効にします。既存ホストへの中継ではなく、MCPクライアントが起動したプロセスがprojectを所有します。**同じprojectで `vp run serve` とMCPホストを同時に起動しないでください。** MCPホスト使用時にUIを使う方法は[開発手順](docs/development.md)を参照してください。MCP切断前に明示停止と `savePluginState` の成功を確認してください。stdinのEOFは新規保存を開始しません。
 
