@@ -4,6 +4,10 @@
 
 MCPとWebSocketは同じ型付きコマンド、検証、結果を使います。ScoreStreamが譜面の唯一の更新窓口です。外部payloadは小さく保ち、拍位置・長さ・拍子を分数文字列、ノートを `kind` と `notation` で表します。楽譜にMIDIノート番号や `requestId` を含めず、書込みには `expectedRevision` を使います。
 
+WebSocketの既定接続先は `ws://127.0.0.1:8765` です。各要求はJSONテキストメッセージで、同一接続では応答を受けてから次を送ります。ブラウザーのOriginは `http(s)://localhost[:port]` または `http(s)://127.0.0.1[:port]` に限ります。Originなしのクライアントも接続できます。この制限は認証ではありません。
+
+MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotocolVersionは `2024-11-05` です。`tools/list` で引数schemaを確認します。例えば `getPlaybackStatus` の `arguments` は `{}` です。
+
 ## データ型と不変条件
 
 - `Measure { id: MeasureId, orderKey, timeSignature, notes }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。
@@ -68,6 +72,20 @@ MCPとWebSocketは同じ型付きコマンド、検証、結果を使います�
 ```
 
 MCPではWebSocketの `type` を除いた同じ引数を使います。
+
+次は新規DBに空小節を追加する例です。`expectedRevision: 0` は未編集DB用です。実際には直前に取得したrevisionを使ってください。待機中の追記は自動再開の対象です。
+
+```json
+{"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}
+```
+
+`listMeasures` で小節IDを取得し、`getMeasure` で内容を確認できます。次は上の空小節だけを置換する例です。IDとrevisionは実際の値に置き換えてください。置換データは差分ではなく完成形です。既存のノートがある小節へ空配列を送ると、そのノートが消えます。
+
+```json
+{"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":"<measureId>","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[]}]}]}
+```
+
+保存済み小節は例えば `{"type":"startPlayback","position":{"measureId":"<measureId>","beatOffset":"0/1"}}` で開始します。`stopPlayback` と `saveState` は別々に送り、停止状態と保存応答を確認します。通信タイムアウトは結果不明であり、再送前に接続し直して状態を確認してください。
 
 ## ホスト操作
 
