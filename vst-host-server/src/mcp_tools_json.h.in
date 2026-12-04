@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char hummingMcpToolsJson[] = R"mcpjson(@MCP_TOOLS_JSON@)mcpjson";

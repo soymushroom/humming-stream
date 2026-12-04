@@ -8,6 +8,10 @@ WebSocketの既定接続先は `ws://127.0.0.1:8765` です。各要求はJSON�
 
 MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotocolVersionは `2024-11-05` です。`tools/list` で引数schemaを確認します。例えば `getPlaybackStatus` の `arguments` は `{}` です。
 
+`vp run serve` は標準のStreamable HTTP transportを `http://127.0.0.1:8766/mcp` で提供し、`--mcp-port` でポートを変更できます。HTTP MCPはProtocol Version `2025-06-18` 対応クライアントを主対象とし、stdioと同じ15ツール、共有JSON Schema、ホストのコマンド結果・エラーを使います。複数のHTTPセッションは同じホストへ中継され、ホストWebSocket上では1要求ずつ応答を対応付けます。Originなしは許可し、Originがある場合はloopbackのHTTP(S) Originのみ許可します。Hostもloopback名とlisten portに限定し、許可OriginだけにCORS応答を返します。認証はなく、同一PC上の他プロセスと許可されたローカルOriginのページは信頼境界内です。
+
+ホスト切断中に送信していない要求は失敗し、送信後に応答が届く前に切断された要求は結果不明です。いずれも自動再送しません。再接続後に譜面・テンポ状態とrevisionを再取得してから書込みを判断してください。
+
 ## データ型と不変条件
 
 - `Measure { id: MeasureId, orderKey, timeSignature, notes }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。
