@@ -18,7 +18,9 @@ await pcm.start();
 ```
 
 `start()` prepares the audio context and waits for the worklet to render before
-opening a socket, with a five-second startup timeout; `subscribed` is reported
+opening a socket. One five-second deadline covers context resume, module loading
+and worklet readiness. On timeout it closes the context, reports an error and
+allows a manual retry; `stop()` also cancels a pending startup. `subscribed` is reported
 after acknowledgement, and `receiving` after the first valid block. Neither
 state guarantees that the score is playing or sound is audible.
 `stop()` closes the socket and context. A socket close, rejected subscription,

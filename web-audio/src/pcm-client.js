@@ -3,7 +3,7 @@ const MAX_IN_FLIGHT = 16;
 const UINT64_LIMIT = 2n ** 64n;
 const MAX_RECOVERIES = 3;
 const RECOVERY_DELAY_MS = 100;
-const WORKLET_START_TIMEOUT_MS = 5000;
+const AUDIO_START_TIMEOUT_MS = 5000;
 
 export function decodePcm(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== FRAME_BYTES) throw new Error("Invalid PCM frame size");
@@ -45,24 +45,32 @@ export class PcmClient {
     const session = { closed: false, pending: 0, lastEnd: null, subscribed: false, recovery };
     this.session = session;
     this.onState({ state: "connecting" });
+    if (session.closed || sequence !== this.sequence) return;
     try {
       const context = new AudioContext({ sampleRate: 48000 });
       session.context = context;
       if (context.sampleRate !== 48000) throw new Error("AudioContext must support 48000 Hz");
       if (!context.audioWorklet || typeof AudioWorkletNode === "undefined") throw new Error("AudioWorklet is not supported");
-      await Promise.all([context.resume(), context.audioWorklet.addModule(this.workletUrl)]);
+      const deadline = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          session.finishStartup = null;
+          reject(new Error("Audio startup timed out"));
+        }, AUDIO_START_TIMEOUT_MS);
+        session.finishStartup = () => { clearTimeout(timer); session.finishStartup = null; resolve(); };
+      });
+      const resumed = context.resume();
+      const loaded = Promise.resolve().then(() => {
+        if (!session.closed) return context.audioWorklet.addModule(this.workletUrl);
+      });
+      await Promise.race([Promise.all([resumed, loaded]), deadline]);
       if (session.closed) return;
       const node = new AudioWorkletNode(context, "humming-pcm", {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
         processorOptions: { capacityFrames: this.capacityFrames, minimumPosition: recovery.minimumPosition }
       });
       session.node = node;
-      const ready = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          session.finishReady = null;
-          reject(new Error("AudioWorklet could not start"));
-        }, WORKLET_START_TIMEOUT_MS);
-        session.finishReady = () => { clearTimeout(timer); session.finishReady = null; resolve(); };
+      const ready = new Promise((resolve) => {
+        session.finishReady = () => { session.finishReady = null; resolve(); };
       });
       node.port.onmessage = ({ data }) => {
         if (session.closed) return;
@@ -74,8 +82,9 @@ export class PcmClient {
       node.onprocessorerror = () => this.fail(session, "AudioWorklet processor error");
       node.connect(context.destination);
       if (context.state !== "running") throw new Error("AudioContext could not be started");
-      await ready;
+      await Promise.race([ready, deadline]);
       if (session.closed) return;
+      session.finishStartup?.();
       const socket = new WebSocket(this.url);
       session.socket = socket;
       socket.binaryType = "arraybuffer";
@@ -154,6 +163,7 @@ export class PcmClient {
 
   async closeSession(session) {
     session.closed = true;
+    session.finishStartup?.();
     session.finishReady?.();
     if (this.session === session) this.session = null;
     if (session.socket) {

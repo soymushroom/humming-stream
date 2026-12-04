@@ -205,12 +205,245 @@ test("stop during worklet loading prevents a late socket connection", async () =
   try {
     const client = new PcmClient();
     const starting = client.start();
+    await Promise.resolve();
     await client.stop();
     release();
     await starting;
     assert.equal(context.state, "closed");
     assert.equal(client.session, null);
   } finally { globalThis.AudioContext = previous; globalThis.AudioWorkletNode = previousNode; }
+});
+
+test("a hung AudioContext resume times out and can be retried", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const contexts = [], nodes = [], sockets = [], states = [];
+  let settleResume;
+  const pending = new Promise((resolve) => { settleResume = resolve; });
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "suspended"; this.destination = {};
+      this.audioWorklet = { addModule: async () => {} };
+      contexts.push(this);
+    }
+    resume() {
+      if (this === contexts[0]) return pending;
+      this.state = "running";
+      return Promise.resolve();
+    }
+    async close() { this.closeCount = (this.closeCount ?? 0) + 1; this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, close() {} }; nodes.push(this); }
+    connect() { queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } })); }
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    close() { this.closed = true; }
+  };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  try {
+    const outcome = client.start().then(() => "resolved", (error) => error.message);
+    t.mock.timers.tick(5000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(states.at(-1).message ?? "", /timed out/i);
+    assert.match(await outcome, /timed out/i);
+    assert.equal(contexts[0].closeCount, 1);
+    assert.equal(nodes.length, 0);
+    assert.equal(sockets.length, 0);
+
+    await client.start();
+    sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    settleResume();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(states.at(-1).state, "subscribed");
+    assert.equal(contexts[1].state, "running");
+    assert.equal(nodes.length, 1);
+    assert.equal(sockets.length, 1);
+    assert.notEqual(sockets[0].closed, true);
+    await client.stop();
+  } finally {
+    settleResume();
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
+test("a hung worklet module load times out and late failure cannot affect a retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const contexts = [], nodes = [], sockets = [], states = [];
+  let rejectLoad, finishClose;
+  const pending = new Promise((_resolve, reject) => { rejectLoad = reject; });
+  const closing = new Promise((resolve) => { finishClose = resolve; });
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "suspended"; this.destination = {};
+      this.audioWorklet = { addModule: () => this === contexts[0] ? pending : Promise.resolve() };
+      contexts.push(this);
+    }
+    async resume() { this.state = "running"; }
+    async close() {
+      this.closeCount = (this.closeCount ?? 0) + 1;
+      if (this === contexts[0]) await closing;
+      this.state = "closed";
+    }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, close() {} }; nodes.push(this); }
+    connect() { queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } })); }
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    close() { this.closed = true; }
+  };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  try {
+    const outcome = client.start().then(() => "resolved", (error) => error.message);
+    await Promise.resolve();
+    t.mock.timers.tick(5000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(states.at(-1).message ?? "", /timed out/i);
+    assert.match(await outcome, /timed out/i);
+    assert.equal(contexts[0].closeCount, 1);
+    assert.equal(nodes.length, 0);
+    assert.equal(sockets.length, 0);
+
+    await client.start();
+    sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    rejectLoad(new Error("late module failure"));
+    finishClose();
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(10000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(states.at(-1).state, "subscribed");
+    assert.equal(contexts[0].state, "closed");
+    assert.equal(contexts[1].state, "running");
+    assert.equal(nodes.length, 1);
+    assert.equal(sockets.length, 1);
+    assert.notEqual(sockets[0].closed, true);
+    await client.stop();
+  } finally {
+    rejectLoad(new Error("late module failure"));
+    finishClose();
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
+test("stopping a hung startup completes immediately and ignores late rejection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const states = [], contexts = [];
+  let rejectResume, nodes = 0, sockets = 0;
+  const pending = new Promise((_resolve, reject) => { rejectResume = reject; });
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "suspended";
+      this.audioWorklet = { addModule: async () => {} };
+      contexts.push(this);
+    }
+    resume() { return pending; }
+    async close() { this.closeCount = (this.closeCount ?? 0) + 1; this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class { constructor() { nodes++; } };
+  globalThis.WebSocket = class { constructor() { sockets++; } };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  try {
+    const starting = client.start();
+    await client.stop();
+    await starting;
+    assert.equal(contexts[0].closeCount, 1);
+    assert.equal(states.at(-1).state, "stopped");
+    rejectResume(new Error("late resume failure"));
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(10000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(states.at(-1).state, "stopped");
+    assert.equal(nodes, 0);
+    assert.equal(sockets, 0);
+  } finally {
+    rejectResume(new Error("late resume failure"));
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
+test("stopping from the connecting notification does not create an audio context", async () => {
+  const previous = globalThis.AudioContext;
+  const states = [];
+  let contexts = 0, stopping;
+  globalThis.AudioContext = class { constructor() { contexts++; } };
+  const client = new PcmClient({ onState: ({ state }) => {
+    states.push(state);
+    if (state === "connecting") stopping = client.stop();
+  } });
+  try {
+    await client.start();
+    await stopping;
+    assert.equal(contexts, 0);
+    assert.equal(states.at(-1), "stopped");
+  } finally {
+    await client.stop();
+    globalThis.AudioContext = previous;
+  }
+});
+
+test("one startup deadline covers loading and worklet readiness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const states = [], contexts = [], nodes = [];
+  let finishLoad, sockets = 0;
+  const pending = new Promise((resolve) => { finishLoad = resolve; });
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "suspended"; this.destination = {};
+      this.audioWorklet = { addModule: () => pending };
+      contexts.push(this);
+    }
+    async resume() { this.state = "running"; }
+    async close() { this.closeCount = (this.closeCount ?? 0) + 1; this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() {
+      this.port = { postMessage() {}, close: () => { this.portClosed = true; } };
+      nodes.push(this);
+    }
+    connect() {}
+    disconnect() { this.disconnected = true; }
+  };
+  globalThis.WebSocket = class { constructor() { sockets++; } };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  try {
+    const outcome = client.start().then(() => "resolved", (error) => error.message);
+    await Promise.resolve();
+    t.mock.timers.tick(4000);
+    finishLoad();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(nodes.length, 1);
+    const lateReady = nodes[0].port.onmessage;
+    t.mock.timers.tick(999);
+    assert.equal(states.at(-1).state, "connecting");
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(await outcome, /timed out/i);
+    assert.match(states.at(-1).message, /timed out/i);
+    assert.equal(contexts[0].closeCount, 1);
+    assert.equal(nodes[0].disconnected, true);
+    assert.equal(nodes[0].portClosed, true);
+    assert.equal(sockets, 0);
+    lateReady({ data: { type: "ready" } });
+    t.mock.timers.tick(10000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(states.at(-1).state, "error");
+    assert.equal(sockets, 0);
+  } finally {
+    finishLoad();
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
 });
 
 test("PCM subscription waits for worklet rendering and stopping cancels the wait", async () => {

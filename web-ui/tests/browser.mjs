@@ -341,19 +341,39 @@ try {
     ["rate", "AudioContext must support 48000 Hz"],
     ["failure", "synthetic audio startup failure"],
     ["resume", "synthetic resume failure"],
+    ["hung-resume", "Audio startup timed out"],
+    ["hung-module", "Audio startup timed out"],
   ]) {
     const unsupportedPage = await browser.newPage();
     await unsupportedPage.addInitScript(
       ({ url, scenario }) => {
         window.__SCORE_WS_URL__ = url;
+        window.__audioAttempts = 0;
+        if (scenario.startsWith("hung-")) {
+          const setTimeout = window.setTimeout.bind(window);
+          window.setTimeout = (callback, delay, ...args) =>
+            setTimeout(callback, delay === 5000 ? 50 : delay, ...args);
+        }
         window.AudioContext = class {
           constructor() {
+            window.__audioAttempts++;
             if (scenario === "failure") throw new Error("synthetic audio startup failure");
             this.sampleRate = scenario === "rate" ? 44100 : 48000;
             this.state = "suspended";
             if (scenario === "resume") this.audioWorklet = { addModule: async () => {} };
+            if (scenario.startsWith("hung-")) {
+              this.audioWorklet = {
+                addModule: () =>
+                  scenario === "hung-module" ? new Promise(() => {}) : Promise.resolve(),
+              };
+            }
           }
           async resume() {
+            if (scenario === "hung-resume") return new Promise(() => {});
+            if (scenario === "hung-module") {
+              this.state = "running";
+              return;
+            }
             throw new Error("synthetic resume failure");
           }
           async close() {
@@ -371,6 +391,15 @@ try {
       true,
     );
     await unsupportedPage.getByText("API 接続中").waitFor();
+    if (scenario.startsWith("hung-")) {
+      await unsupportedPage.getByRole("button", { name: "音声を有効化" }).click();
+      await unsupportedPage.waitForFunction(() => window.__audioAttempts === 2);
+      await unsupportedPage.getByText(new RegExp(expected)).waitFor();
+      assert.equal(
+        await unsupportedPage.getByRole("button", { name: "音声を有効化" }).isEnabled(),
+        true,
+      );
+    }
     await unsupportedPage.close();
   }
 
