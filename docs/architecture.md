@@ -6,7 +6,7 @@
 
 - **VSTホスト/ScoreStream**: C++20、CMake、JUCE、SQLiteで構成するWindowsローカルプロセスです。VST3の処理、楽譜ストリーム、再生計画、状態保存を所有します。
 - **MCP/WebSocketアダプター**: 同じ型付きコマンドを受け取り、同じScoreStreamとTempoMapを呼び出します。WebSocketはloopback上の `ws://127.0.0.1:8765` を既定とし、TLSを必要としません。
-- **Web UIとPCMレシーバー**: React UIはWebSocket経由で譜面表示、状態確認、再生・テンポ操作を行い、譜面編集や直接MIDI送信、PCM再生は行いません。PCMは別の`web-audio` ES moduleがWebSocketとAudioWorkletで受信します。レシーバーは現在React UIへ統合されていません。[PCM契約](pcm-stream-contract.md)を参照してください。
+- **Web UIとPCMレシーバー**: React UIはWebSocket経由で譜面表示、状態確認、再生・テンポ操作を行い、譜面編集や直接MIDI送信は行いません。独立した`web-audio` ES moduleをユーザー操作で開始し、別接続とAudioWorkletでPCMを受信します。音声接続と譜面再生は独立しており、HTTP MCPによる再生も受信できます。[PCM契約](pcm-stream-contract.md)を参照してください。
 
 複数VSTに共通する抽象ホストは、2種類目のVSTを追加するときまで作りません。初回は固定Hummingbirdプロファイルを一つ使い、利用者がキーやCC割当を編集する機能は設けません。
 

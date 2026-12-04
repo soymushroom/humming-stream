@@ -5,6 +5,7 @@ class PcmProcessor extends AudioWorkletProcessor {
     super();
     this.ring = new PcmRing(options.processorOptions.capacityFrames, options.processorOptions.minimumPosition ?? null);
     this.failed = false;
+    this.ready = false;
     this.port.onmessage = ({ data }) => {
       if (this.failed) return;
       try {
@@ -18,6 +19,10 @@ class PcmProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs, outputs) {
+    if (!this.ready) {
+      this.ready = true;
+      this.port.postMessage({ type: "ready" });
+    }
     const output = outputs[0];
     if (!this.failed && output?.length >= 2 && this.ring.render(output[0], output[1], 2048)) {
       this.failed = true;

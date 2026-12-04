@@ -42,7 +42,7 @@ jobs:
             $changed = @(git diff --name-only @diffArgs)
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine changed paths.' }
             $run = $null -ne ($changed | Where-Object {
-              $_ -notmatch '\.md$' -and $_ -match '^(scripts/|web-ui/|vst-host-server/|[^/]+\.(?:[cm]?[jt]s|[jt]sx|jsonc?)$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|\.gitignore$|\.gitattributes$|\.github/workflows/score-ui\.yml$)'
+              $_ -notmatch '\.md$' -and $_ -match '^(scripts/|web-ui/|vst-host-server/|web-audio/|[^/]+\.(?:[cm]?[jt]s|[jt]sx|jsonc?)$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|\.gitignore$|\.gitattributes$|\.github/workflows/score-ui\.yml$)'
             } | Select-Object -First 1)
           }
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -89,6 +89,21 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: web-ui
         run: vp run test
+      - name: Test PCM receiver
+        if: steps.scope.outputs.run == 'true'
+        working-directory: web-audio
+        run: |
+          node --test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node browser-test/run.js
+      - name: Build synthetic VST
+        if: steps.scope.outputs.run == 'true'
+        run: cmake --build build-vp --config Release --target humming_vst_profile_process_test --parallel 1
+      - name: Test synthetic serve audio and HTTP MCP
+        if: steps.scope.outputs.run == 'true'
+        timeout-minutes: 10
+        working-directory: web-ui
+        run: node tests/synthetic-serve.mjs
       - name: Test combined serve lifecycle
         if: steps.scope.outputs.run == 'true'
         run: vp run test:serve
