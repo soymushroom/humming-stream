@@ -224,10 +224,10 @@ function rawHeaderValues(request, name) {
   return values;
 }
 
-function validLoopbackAuthority(value, expectedPort) {
+export function validLoopbackAuthority(value, expectedPort) {
   const match = /^(localhost|127\.0\.0\.1)(?::([0-9]{1,5}))?$/i.exec(value);
   if (!match) return false;
-  if (match[2] === undefined) return true;
+  if (match[2] === undefined) return expectedPort === 80;
   const port = Number(match[2]);
   return port > 0 && port <= 65535 && port === expectedPort;
 }

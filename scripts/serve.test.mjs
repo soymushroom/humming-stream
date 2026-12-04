@@ -68,6 +68,7 @@ class FakeChild extends EventEmitter {
     killDelayMs = 0,
     killExitCode = null,
     killSignal = null,
+    readyDelayMs = 0,
   }) {
     super();
     this.stdout = new EventEmitter();
@@ -105,7 +106,8 @@ class FakeChild extends EventEmitter {
     this.killSignal = killSignal;
     this.acknowledgeAfterExit = acknowledgeAfterExit;
     this.acknowledgementChunks = acknowledgementChunks;
-    if (readyMarker) setImmediate(() => this.stdout.emit("data", Buffer.from(readyMarker)));
+    if (readyMarker)
+      setTimeout(() => this.stdout.emit("data", Buffer.from(readyMarker)), readyDelayMs);
   }
 
   kill(signal) {
@@ -127,6 +129,8 @@ class FakeChild extends EventEmitter {
 function fakeDependencies({
   hostReady = true,
   mcpReady = true,
+  mcpReadyDelayMs = 0,
+  hostExitDuringMcpReadiness = false,
   mcpExitCode = 1,
   hostExitCode = 0,
   hostRespondsToStop = true,
@@ -163,6 +167,7 @@ function fakeDependencies({
             : mcp && mcpReady
               ? "HUMMING_HTTP_MCP_READY http://127.0.0.1:8766/mcp\n"
               : null,
+        readyDelayMs: mcp ? mcpReadyDelayMs : 0,
         exitCode: host ? hostExitCode : mcp ? mcpExitCode : 0,
         respondToStop: hostRespondsToStop,
         stopDelayMs: hostStopDelayMs,
@@ -180,6 +185,10 @@ function fakeDependencies({
       const entry = { child, args, options, host, mcp };
       if (mcp) mcpChildren.push(entry);
       else children.push(entry);
+      if (mcp && hostExitDuringMcpReadiness) {
+        const hostChild = children.find((candidate) => candidate.host)?.child;
+        setTimeout(() => hostChild?.exitWith(2), 5);
+      }
       if (mcp && !mcpReady && mcpExitBeforeReady) setImmediate(() => child.exitWith(mcpExitCode));
       if (host && !hostReady && hostExitBeforeReady)
         setImmediate(() => child.exitWith(hostExitCode));
@@ -431,6 +440,29 @@ test("starts UI, headless host and HTTP MCP before ready and keeps all when shut
     assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
     assert.equal(children[0].child.killCalls.length, 1);
     assert.deepEqual(mcpChildren[0].child.killCalls, ["SIGTERM"]);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a host exit during HTTP MCP readiness aborts startup", async () => {
+  const root = await syntheticRoot();
+  const { dependencies } = fakeDependencies({
+    mcpReadyDelayMs: 25,
+    hostExitDuringMcpReadiness: true,
+  });
+  dependencies.repositoryRoot = root;
+  const output = [];
+  try {
+    await assert.rejects(
+      runServeCli([], {
+        ...dependencies,
+        signalEmitter: new EventEmitter(),
+        writeOutput: (text) => output.push(text),
+      }),
+      /VST host exited before HTTP MCP server was ready/,
+    );
+    assert.doesNotMatch(output.join(""), /are ready at/);
   } finally {
     await removeSyntheticRoot(root);
   }

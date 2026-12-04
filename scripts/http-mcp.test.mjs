@@ -8,7 +8,12 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { HostCommandClient, parseHttpMcpArgs, startHttpMcpServer } from "./http-mcp.mjs";
+import {
+  HostCommandClient,
+  parseHttpMcpArgs,
+  startHttpMcpServer,
+  validLoopbackAuthority,
+} from "./http-mcp.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedTools = [
@@ -255,12 +260,22 @@ test("loopback Host and Origin checks reject rebinding and restrict CORS", async
       `Host: localhost:${service.port}`,
     ]);
     assert.equal(duplicateHost.status, 400);
+    const missingPort = await rawRequest(service.port, ["Host: localhost"]);
+    assert.equal(missingPort.status, 400);
+    assert.match(missingPort.body, /Invalid Host header/);
     const noOrigin = await fetch(service.url);
     assert.notEqual(noOrigin.status, 403);
   } finally {
     await service.close();
     await host.close();
   }
+});
+
+test("loopback Host authorities require the listener port unless it is HTTP default 80", () => {
+  assert.equal(validLoopbackAuthority("localhost", 80), true);
+  assert.equal(validLoopbackAuthority("localhost", 8766), false);
+  assert.equal(validLoopbackAuthority("localhost:8766", 8766), true);
+  assert.equal(validLoopbackAuthority("localhost:80", 8766), false);
 });
 
 test("an HTTP bind failure leaves the existing listener untouched", async () => {
@@ -306,7 +321,8 @@ function rawRequest(port, headers) {
     });
     socket.once("end", () => {
       const status = Number(/^HTTP\/1\.1 (\d+)/.exec(response)?.[1]);
-      resolve({ status, headers: response.split("\r\n\r\n")[0] });
+      const [headers, ...body] = response.split("\r\n\r\n");
+      resolve({ status, headers, body: body.join("\r\n\r\n") });
     });
     socket.once("error", reject);
   });

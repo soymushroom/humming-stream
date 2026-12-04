@@ -304,7 +304,7 @@ async function waitForHost(life, { signal, timeoutMs, uiLife }) {
   }
 }
 
-async function waitForProcessReady(life, { signal, timeoutMs, displayName, otherLife }) {
+async function waitForProcessReady(life, { signal, timeoutMs, displayName, otherLives = [] }) {
   let timer;
   let onAbort;
   const timeout = new Promise((_, reject) => {
@@ -319,13 +319,13 @@ async function waitForProcessReady(life, { signal, timeoutMs, displayName, other
   const exited = life.exitPromise.then((outcome) => {
     throw new Error(`${displayName} exited before it was ready (${describeOutcome(outcome)}).`);
   });
-  const otherExited = otherLife
-    ? otherLife.exitPromise.then((outcome) => {
-        throw new Error(
-          `Web UI exited before ${displayName} was ready (${describeOutcome(outcome)}).`,
-        );
-      })
-    : new Promise(() => {});
+  const otherExited = otherLives.map(({ life: otherLife, displayName: otherName }) =>
+    otherLife.exitPromise.then((outcome) => {
+      throw new Error(
+        `${otherName} exited before ${displayName} was ready (${describeOutcome(outcome)}).`,
+      );
+    }),
+  );
   const aborted = signal
     ? new Promise((_, reject) => {
         onAbort = () => reject(new Error("Startup interrupted."));
@@ -334,11 +334,17 @@ async function waitForProcessReady(life, { signal, timeoutMs, displayName, other
       })
     : new Promise(() => {});
   try {
-    await Promise.race([life.readyPromise, exited, otherExited, timeout, aborted]);
+    await Promise.race([life.readyPromise, exited, ...otherExited, timeout, aborted]);
     if (life.outcome)
       throw new Error(
         `${displayName} exited before it was ready (${describeOutcome(life.outcome)}).`,
       );
+    for (const { life: otherLife, displayName: otherName } of otherLives) {
+      if (otherLife.outcome)
+        throw new Error(
+          `${otherName} exited before ${displayName} was ready (${describeOutcome(otherLife.outcome)}).`,
+        );
+    }
   } finally {
     clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -599,7 +605,10 @@ export async function startServe(options, dependencies = {}) {
       signal,
       timeoutMs: deps.httpMcpStartTimeoutMs,
       displayName: "HTTP MCP server",
-      otherLife: ui,
+      otherLives: [
+        { life: ui, displayName: "Web UI" },
+        { life: host, displayName: "VST host" },
+      ],
     });
     if (signal?.aborted) throw new Error("Startup interrupted.");
     state = "running";
