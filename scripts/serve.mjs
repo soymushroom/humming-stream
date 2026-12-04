@@ -95,7 +95,7 @@ export async function resolveServePaths(options, {
 
   const repo = await fs.realpath(repositoryRoot);
   const host = path.join(repositoryRoot, "build-vp", "Release", "humming_vst_host.exe");
-  const vite = path.join(repositoryRoot, "node_modules", "vite", "bin", "vite.js");
+  const vite = path.join(repositoryRoot, "web-ui", "node_modules", "vite-plus", "bin", "vp");
   const defaultProfile = path.join(repositoryRoot, "vst-host-server", "instruments", "hummingbird.yaml");
   const profile = path.resolve(repositoryRoot, options.profile ?? defaultProfile);
   const plugin = options.plugin == null ? null : path.resolve(repositoryRoot, options.plugin);
@@ -433,7 +433,7 @@ export async function startServe(options, dependencies = {}) {
     if (await deps.probeUi()) throw new Error(`${uiUrl} is already in use; no processes were started.`);
     ui = makeChild(
       process.execPath,
-      [paths.vite, "--host", "127.0.0.1", "--strictPort"],
+      [paths.vite, "dev", "--host", "127.0.0.1", "--strictPort"],
       { cwd: path.join(paths.repositoryRoot, "web-ui"), stdio: "inherit", windowsHide: true, detached: true },
       deps,
     );

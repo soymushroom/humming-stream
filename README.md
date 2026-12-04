@@ -4,7 +4,7 @@ Humming StreamはWindows上でKontakt 8とProminy Hummingbirdをホストし、M
 
 ## 必要な環境
 
-- Windows 10または11、Git、Node.jsとnpm。Node.jsは `^20.19.0` または `>=22.12.0` が必要です。
+- Windows 10または11、Git、Node.js 24.15.0とpnpm 10.32.1（またはこれらを管理するVite+）。バージョンは `.node-version` と `package.json` に固定しています。
 - Visual Studio 2022 Build ToolsのC++ツール、Windows SDK、CMake 3.24以降。Visual Studio IDEは不要です。
 - 正規にインストール済みのKontakt 8 VST3とProminy Hummingbird。音源は同梱していません。
 - 固定版Vite+ CLI。インストール手順は[Score UIのREADME](web-ui/README.md)を参照してください。

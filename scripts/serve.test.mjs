@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseServeArgs, resolveServePaths, runServeCli, startServe } from "./serve.mjs";
@@ -16,11 +17,11 @@ async function syntheticRoot() {
   const root = path.join(repo, "build-vp", `.serve-test-${process.pid}-${randomUUID()}`);
   await mkdir(root);
   await mkdir(path.join(root, "build-vp", "Release"), { recursive: true });
-  await mkdir(path.join(root, "node_modules", "vite", "bin"), { recursive: true });
+  await mkdir(path.join(root, "web-ui", "node_modules", "vite-plus", "bin"), { recursive: true });
   await mkdir(path.join(root, "web-ui"), { recursive: true });
   await mkdir(path.join(root, "vst-host-server", "instruments"), { recursive: true });
   await writeFile(path.join(root, "build-vp", "Release", "humming_vst_host.exe"), "synthetic host");
-  await writeFile(path.join(root, "node_modules", "vite", "bin", "vite.js"), "synthetic UI");
+  await writeFile(path.join(root, "web-ui", "node_modules", "vite-plus", "bin", "vp"), "synthetic UI");
   await writeFile(path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"), "synthetic profile");
   await mkdir(path.join(root, "plugins", "synthetic.vst3"), { recursive: true });
   return root;
@@ -217,6 +218,73 @@ test("requires built dependencies before creating the default project", async ()
     );
     await assert.rejects(stat(path.join(root, "projects", "default")));
   } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("the launcher accepts a real pnpm-installed Vite+ UI toolchain", async () => {
+  const root = await syntheticRoot();
+  try {
+    await rm(path.join(root, "web-ui", "node_modules", "vite-plus"), { recursive: true });
+    await symlink(path.join(repo, "web-ui", "node_modules", "vite-plus"),
+      path.join(root, "web-ui", "node_modules", "vite-plus"), "junction");
+    const paths = await resolveServePaths(parseServeArgs([]), { repositoryRoot: root, platform: "win32" });
+    assert.ok((await stat(paths.vite)).isFile());
+    const result = spawnSync(process.execPath, [paths.vite, "dev", "--help"], {
+      cwd: path.join(repo, "web-ui"), encoding: "utf8", timeout: 30000,
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Run the development server/);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("the launcher starts and stops the real Vite+ UI with a synthetic host", async () => {
+  const root = await syntheticRoot();
+  const socket = createServer();
+  let controller;
+  try {
+    await rm(path.join(root, "web-ui", "node_modules", "vite-plus"), { recursive: true });
+    await symlink(path.join(repo, "web-ui", "node_modules", "vite-plus"),
+      path.join(root, "web-ui", "node_modules", "vite-plus"), "junction");
+    await new Promise((resolve, reject) => {
+      socket.once("error", reject);
+      socket.listen(0, "127.0.0.1", resolve);
+    });
+    const port = socket.address().port;
+    await new Promise((resolve) => socket.close(resolve));
+    const url = `http://127.0.0.1:${port}/`;
+    const probeUi = async () => {
+      try { return (await fetch(url, { signal: AbortSignal.timeout(750) })).ok; }
+      catch { return false; }
+    };
+    const hostSource = `
+      process.stdout.write("HUMMING_HOST_READY\\n");
+      process.stdin.on("data", () => {
+        process.stdout.write("\\x1eHUMMING_HOST_STOPPED\\x1f", () => process.exit(0));
+      });
+    `;
+    controller = await startServe(parseServeArgs([]), {
+      repositoryRoot: root,
+      platform: "win32",
+      probeUi,
+      writeHostOutput: () => {},
+      spawnProcess: (executable, args, options) => {
+        if (Array.isArray(options.stdio)) return spawn(process.execPath, ["-e", hostSource], options);
+        return spawn(executable, [...args, "--port", String(port)], {
+          ...options, cwd: path.join(repo, "web-ui"), stdio: "ignore",
+        });
+      },
+    });
+    assert.equal(await probeUi(), true);
+    assert.equal((await controller.requestStop(true)).code, 0);
+    assert.equal(await probeUi(), false);
+  } finally {
+    if (controller?.state === "running") await controller.requestStop(true);
+    if (socket.listening) await new Promise((resolve) => socket.close(resolve));
     await removeSyntheticRoot(root);
   }
 });

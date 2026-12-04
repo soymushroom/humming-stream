@@ -1,7 +1,11 @@
 # Score UI
 
 React/Vite score visualizer and playback controls for the local WebSocket API.
-Install the globally pinned Vite+ CLI and use the root npm workspace lockfile:
+Use Node.js 24.15.0 (`.node-version`) and pnpm 10.32.1
+(`package.json`) locally and in CI. Install the globally pinned Vite+ 1.9.0
+CLI and use the root pnpm workspace lockfile. With Vite+ environment management
+enabled, it can provide the pinned Node.js and pnpm versions; otherwise install
+those versions yourself before continuing.
 
 Run these PowerShell commands from `web-ui`:
 
@@ -59,7 +63,7 @@ measures fit in the 78% of the row after the playhead gutter. At that width,
 note names, beat lanes, and measure boundaries remain legible; the transition
 keeps every bar intact while moving navigation into vertical rows.
 
-`npm run test` runs the real-WebSocket timeout correlation regression and
+`vp run test` runs the real-WebSocket timeout correlation regression and
 launches headless Chrome with a dedicated profile under `.browser-profile`
 and an in-process WebSocket mock. It never connects to a Kontakt instance or
 produces audio.
