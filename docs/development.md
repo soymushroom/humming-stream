@@ -6,7 +6,7 @@
 
 - Windows 10/11、Git、CMake 3.24以降、C++20対応のMSVCとWindows SDKが必要です。Visual Studio IDEは不要です。CIはVisual Studio 2022 generatorを使います。依存ライブラリに応じて利用可能なBuild Toolsを選びます。
 - Kontakt 8とProminy Hummingbirdは利用者が正規に用意します。既定VST3パスは `C:\Program Files\Common Files\VST3\Kontakt 8.vst3` です。
-- Web UIはルートのnpm workspaceとlockfileで依存を固定し、`web-ui/.vite-plus-version` に記録したVite+ CLIを開発・CIで使います。CLIの導入手順は[Web UI README](../web-ui/README.md)を参照してください。
+- Web UIはルートのpnpm workspaceと `pnpm-lock.yaml` で依存を固定します。Node.js 24.15.0（`.node-version`）、pnpm 10.32.1（`package.json`）、Vite+ 1.9.0（`web-ui/.vite-plus-version` とプロジェクト依存）を開発・CIで揃えます。CLIの導入手順は[Web UI README](../web-ui/README.md)を参照してください。
 - `web-audio` は独立したES moduleです。`npm test` でNodeテストを実行でき、ブラウザー統合テストはREADME記載のコマンドで別途実行します。
 
 ## 一括build
@@ -60,6 +60,7 @@ Releaseホストが `build-vp\Release\humming_vst_host.exe` にあり、ルー�
 vp run serve
 vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
 vp run test:serve
+vp run test:toolchain
 ```
 
 既定project `projects\default` はGit管理外で、DB・状態ファイルを保持します。明示projectはリポジトリ外、または無視対象の `projects\` 以下に置きます。相対パスはリポジトリルート基準です。serveはUIを先に起動し、準備完了した後にヘッドレスホストを起動します。停止要求後120秒以内にホスト終了を確認できない場合も、保存中の可能性があるため強制終了せず、ホストが終了するまでserveを稼働させます。vpがスクリプト終了時に子孫を終了する場合があるためです。ホスト側の既存状態ファイル排他ロックがprojectの単独所有を守ります。MCPクライアント起動、初回Kontakt GUI設定、個別起動コマンドは変更しません。
