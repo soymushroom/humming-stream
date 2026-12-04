@@ -23,6 +23,7 @@ if (mode === "lint" || mode === "lint:fix") {
     mode === "format:check" ? "--check" : "--write",
     ...rootFiles,
     "pnpm-workspace.yaml",
+    "vst-host-server/schemas/**/*.{json,jsonc}",
     "scripts/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx,json,jsonc}",
     "web-ui/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx,json,jsonc}",
   ];

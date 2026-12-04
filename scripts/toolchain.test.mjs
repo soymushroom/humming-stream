@@ -40,6 +40,7 @@ test("format check rejects unformatted root and UI configuration without rewriti
   const files = [
     path.join(root, `root-format-probe-${process.pid}.json`),
     path.join(root, "web-ui", `ui-format-probe-${process.pid}.json`),
+    path.join(root, "vst-host-server", "schemas", `schema-format-probe-${process.pid}.json`),
   ];
   const created = [];
   const source = '{"value":1}';
@@ -121,15 +122,30 @@ test("CI runs for workspace and toolchain changes but not documentation alone", 
     ".oxlintrc.json",
     "web-ui/package.json",
     "scripts/serve.mjs",
+    "scripts/http-mcp.mjs",
+    "scripts/http-mcp.test.mjs",
+    "vst-host-server/schemas/mcp-tools.json",
   ]) {
     assert.match(file, filter);
   }
   assert.doesNotMatch("README.md", filter);
 });
 
+test("shared JSON schemas are checked out with LF line endings", () => {
+  const result = spawnSync(
+    "git",
+    ["check-attr", "eol", "--", "vst-host-server/schemas/mcp-tools.json"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /vst-host-server\/schemas\/mcp-tools\.json: eol: lf/);
+});
+
 test("CI runs non-mutating lint and format checks", async () => {
   const workflow = await readFile(path.join(root, ".github", "workflows", "score-ui.yml"), "utf8");
   assert.match(workflow, /run: vp run lint\s/);
   assert.match(workflow, /run: vp run format:check\s/);
+  assert.match(workflow, /run: vp run test:http-mcp\s/);
   assert.doesNotMatch(workflow, /run: vp run (?:lint:fix|format)\s/);
 });

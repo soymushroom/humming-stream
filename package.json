@@ -8,8 +8,13 @@
     "format": "node scripts/checks.mjs format",
     "serve": "node scripts/serve.mjs",
     "test:serve": "node --test scripts/serve.test.mjs",
+    "test:http-mcp": "node --test scripts/http-mcp.test.mjs",
     "test:toolchain": "node --test scripts/toolchain.test.mjs",
     "build": "pnpm --filter humming-stream-score-ui run build && cmake -S vst-host-server -B build-vp -G \"Visual Studio 17 2022\" -A x64 && cmake --build build-vp --config Release --target humming_vst_host --parallel 1"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "vite-plus": "1.9.0"

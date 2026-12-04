@@ -92,6 +92,9 @@ jobs:
       - name: Test combined serve lifecycle
         if: steps.scope.outputs.run == 'true'
         run: vp run test:serve
+      - name: Test Streamable HTTP MCP
+        if: steps.scope.outputs.run == 'true'
+        run: vp run test:http-mcp
       - name: Test toolchain and workspace behavior
         if: steps.scope.outputs.run == 'true'
         run: vp run test:toolchain

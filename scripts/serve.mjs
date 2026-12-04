@@ -1,4 +1,5 @@
 import { spawn as spawnProcess } from "node:child_process";
+import { createServer as createNetServer } from "node:net";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +10,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hostReadyMarker = "HUMMING_HOST_READY";
 const hostStoppedMarker = "\x1eHUMMING_HOST_STOPPED\x1f";
 const uiUrl = "http://127.0.0.1:5173/";
+const httpMcpReadyMarker = "HUMMING_HTTP_MCP_READY";
 const hostStartTimeoutMs = 120_000;
 const uiStartTimeoutMs = 30_000;
+const httpMcpStartTimeoutMs = 15_000;
 const hostStopTimeoutMs = 120_000;
 const uiStopTimeoutMs = 5_000;
 
@@ -34,7 +37,7 @@ function writeOutputSafely(stream, text) {
 
 export function parseServeArgs(argv) {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
-  const options = { project: null, plugin: null, profile: null, help: false };
+  const options = { project: null, plugin: null, profile: null, mcpPort: 8766, help: false };
   const seen = new Set();
   for (let i = 0; i < args.length; i += 1) {
     const option = args[i];
@@ -42,14 +45,20 @@ export function parseServeArgs(argv) {
       options.help = true;
       continue;
     }
-    if (!["--project", "--plugin", "--profile"].includes(option)) {
+    if (!["--project", "--plugin", "--profile", "--mcp-port"].includes(option)) {
       throw new Error(`Unknown option: ${option}`);
     }
     if (seen.has(option)) throw new Error(`Option may only be specified once: ${option}`);
     const value = args[++i];
-    if (!value || value.startsWith("--")) throw new Error(`Expected a path after ${option}`);
+    if (!value || value.startsWith("--")) throw new Error(`Expected a value after ${option}`);
+    if (
+      option === "--mcp-port" &&
+      (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 65535)
+    )
+      throw new Error(`Invalid port after ${option}`);
     seen.add(option);
-    options[option.slice(2)] = value;
+    if (option === "--mcp-port") options.mcpPort = Number(value);
+    else options[option.slice(2)] = value;
   }
   return options;
 }
@@ -98,6 +107,7 @@ export async function resolveServePaths(
 
   const repo = await fs.realpath(repositoryRoot);
   const host = path.join(repositoryRoot, "build-vp", "Release", "humming_vst_host.exe");
+  const httpMcpScript = path.join(repositoryRoot, "scripts", "http-mcp.mjs");
   const vite = path.join(repositoryRoot, "web-ui", "node_modules", "vite-plus", "bin", "vp");
   const defaultProfile = path.join(
     repositoryRoot,
@@ -115,6 +125,7 @@ export async function resolveServePaths(
     host,
     "Release VST host (run `vp run build` explicitly; serve never builds)",
   );
+  await requirePath(fs, httpMcpScript, "HTTP MCP server script");
   await requirePath(fs, vite, "Vite dependencies (run `vp install --frozen-lockfile`)");
   await requirePath(fs, profile, "Hummingbird profile");
   if (plugin) await requirePath(fs, plugin, "VST3 plugin", true);
@@ -148,7 +159,7 @@ export async function resolveServePaths(
     throw new Error("The project directory cannot be the repository root or one of its parents.");
   }
 
-  return { repositoryRoot, host, vite, profile, plugin, project: realProject };
+  return { repositoryRoot, host, httpMcpScript, vite, profile, plugin, project: realProject };
 }
 
 function makeChild(executable, args, options, dependencies, readyMarker = null) {
@@ -293,6 +304,53 @@ async function waitForHost(life, { signal, timeoutMs, uiLife }) {
   }
 }
 
+async function waitForProcessReady(life, { signal, timeoutMs, displayName, otherLives = [] }) {
+  let timer;
+  let onAbort;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(`${displayName} did not become ready within ${timeoutMs / 1000} seconds.`),
+        ),
+      timeoutMs,
+    );
+  });
+  const exited = life.exitPromise.then((outcome) => {
+    throw new Error(`${displayName} exited before it was ready (${describeOutcome(outcome)}).`);
+  });
+  const otherExited = otherLives.map(({ life: otherLife, displayName: otherName }) =>
+    otherLife.exitPromise.then((outcome) => {
+      throw new Error(
+        `${otherName} exited before ${displayName} was ready (${describeOutcome(outcome)}).`,
+      );
+    }),
+  );
+  const aborted = signal
+    ? new Promise((_, reject) => {
+        onAbort = () => reject(new Error("Startup interrupted."));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      })
+    : new Promise(() => {});
+  try {
+    await Promise.race([life.readyPromise, exited, ...otherExited, timeout, aborted]);
+    if (life.outcome)
+      throw new Error(
+        `${displayName} exited before it was ready (${describeOutcome(life.outcome)}).`,
+      );
+    for (const { life: otherLife, displayName: otherName } of otherLives) {
+      if (otherLife.outcome)
+        throw new Error(
+          `${otherName} exited before ${displayName} was ready (${describeOutcome(otherLife.outcome)}).`,
+        );
+    }
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function waitForExit(life, timeoutMs) {
   if (!life || life.outcome) return life?.outcome ?? null;
   let timer;
@@ -346,6 +404,13 @@ async function stopUi(life, dependencies) {
     }
   }
   return { outcome, forced };
+}
+
+async function stopHttpMcp(life) {
+  if (!life || life.outcome) return { outcome: life?.outcome ?? null };
+  life.stopRequested = true;
+  life.child.kill("SIGTERM");
+  return { outcome: await life.exitPromise };
 }
 
 async function stopHost(life, dependencies, startupCleanup = false) {
@@ -415,9 +480,17 @@ async function stopHost(life, dependencies, startupCleanup = false) {
   return { outcome, error };
 }
 
-async function cleanupOwned(ui, host, dependencies, startupCleanup = false) {
+async function cleanupOwned(ui, host, httpMcp, dependencies, startupCleanup = false) {
   const errors = [];
   const uiStopping = stopUi(ui, dependencies).catch((error) => ({ error }));
+  const mcpStopping = stopHttpMcp(httpMcp).catch((error) => ({ error }));
+  const mcpStopped = await mcpStopping;
+  if (mcpStopped.error)
+    errors.push(`HTTP MCP server shutdown failed (${mcpStopped.error.message}).`);
+  if (!mcpStopped.outcome && httpMcp)
+    errors.push("HTTP MCP server process could not be confirmed stopped.");
+  if (failedOutcome(mcpStopped.outcome, httpMcp?.stopRequested))
+    errors.push(`HTTP MCP server shutdown failed (${describeOutcome(mcpStopped.outcome)}).`);
   if (host) {
     const stopped = await stopHost(host, dependencies, startupCleanup);
     if (stopped.error) errors.push(stopped.error);
@@ -449,8 +522,15 @@ const defaultDependencies = {
       return false;
     }
   },
+  probeMcpPort: (port) =>
+    new Promise((resolve) => {
+      const probe = createNetServer();
+      probe.once("error", () => resolve(false));
+      probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+    }),
   uiStartTimeoutMs,
   hostStartTimeoutMs,
+  httpMcpStartTimeoutMs,
   hostStopTimeoutMs,
   startupHostStopTimeoutMs: 2_500,
   hostControlWriteTimeoutMs: 1_000,
@@ -461,16 +541,23 @@ const defaultDependencies = {
 
 export async function startServe(options, dependencies = {}) {
   const deps = { ...defaultDependencies, ...dependencies };
-  const paths = await resolveServePaths(options, {
-    repositoryRoot: dependencies.repositoryRoot ?? root,
-    platform: dependencies.platform ?? process.platform,
-    fs: dependencies.fs,
-  });
+  const serveOptions = { ...options, mcpPort: options.mcpPort ?? 8766 };
   const signal = dependencies.signal;
   let state = "starting-ui";
+  let paths;
   let ui;
   let host;
+  let httpMcp;
   try {
+    if (!(await deps.probeMcpPort(serveOptions.mcpPort)))
+      throw new Error(
+        `http://127.0.0.1:${serveOptions.mcpPort}/mcp is already in use; no processes were started.`,
+      );
+    paths = await resolveServePaths(serveOptions, {
+      repositoryRoot: dependencies.repositoryRoot ?? root,
+      platform: dependencies.platform ?? process.platform,
+      fs: dependencies.fs,
+    });
     if (await deps.probeUi())
       throw new Error(`${uiUrl} is already in use; no processes were started.`);
     ui = makeChild(
@@ -502,10 +589,32 @@ export async function startServe(options, dependencies = {}) {
     );
     await waitForHost(host, { signal, timeoutMs: deps.hostStartTimeoutMs, uiLife: ui });
     if (signal?.aborted) throw new Error("Startup interrupted.");
+    httpMcp = makeChild(
+      process.execPath,
+      [paths.httpMcpScript, "--port", String(serveOptions.mcpPort)],
+      {
+        cwd: paths.repositoryRoot,
+        stdio: ["ignore", "pipe", "inherit"],
+        windowsHide: true,
+        detached: true,
+      },
+      deps,
+      httpMcpReadyMarker,
+    );
+    await waitForProcessReady(httpMcp, {
+      signal,
+      timeoutMs: deps.httpMcpStartTimeoutMs,
+      displayName: "HTTP MCP server",
+      otherLives: [
+        { life: ui, displayName: "Web UI" },
+        { life: host, displayName: "VST host" },
+      ],
+    });
+    if (signal?.aborted) throw new Error("Startup interrupted.");
     state = "running";
   } catch (cause) {
     state = "cleaning";
-    const cleanupErrors = await cleanupOwned(ui, host, deps, true);
+    const cleanupErrors = await cleanupOwned(ui, host, httpMcp, deps, true);
     const details = cleanupErrors.length ? ` Cleanup issues: ${cleanupErrors.join(" ")}` : "";
     throw new Error(`${cause.message}${details}`, { cause });
   }
@@ -520,6 +629,7 @@ export async function startServe(options, dependencies = {}) {
       return state;
     },
     project: paths.project,
+    httpMcpUrl: `http://127.0.0.1:${serveOptions.mcpPort}/mcp`,
     done,
     requestStop(confirmed) {
       if (!confirmed) {
@@ -531,6 +641,16 @@ export async function startServe(options, dependencies = {}) {
       state = "stopping";
       stopPromise = (async () => {
         const errors = [];
+        const mcpStopped = await stopHttpMcp(httpMcp);
+        if (!mcpStopped.outcome)
+          errors.push("HTTP MCP server process could not be confirmed stopped.");
+        if (failedOutcome(mcpStopped.outcome, httpMcp.stopRequested)) {
+          errors.push(`HTTP MCP server shutdown failed (${describeOutcome(mcpStopped.outcome)}).`);
+        }
+        if (httpMcp.unexpectedDuringStop)
+          errors.push(
+            `HTTP MCP server exited unexpectedly during shutdown (${describeOutcome(httpMcp.unexpectedDuringStop)}).`,
+          );
         const stopped = await stopHost(host, deps);
         if (stopped.error) errors.push(stopped.error);
         if (failedOutcome(stopped.outcome)) {
@@ -567,13 +687,15 @@ export async function startServe(options, dependencies = {}) {
   const onUnexpectedExit = (name) => (outcome) => {
     if (state === "stopping") {
       if (name === "Web UI" && !ui.stopRequested) ui.unexpectedDuringStop = outcome;
+      if (name === "HTTP MCP server" && !httpMcp.stopRequested)
+        httpMcp.unexpectedDuringStop = outcome;
       return;
     }
     if (state !== "running" && state !== "confirming-stop") return;
     deps.onLifecycleFailure?.();
     state = "cleaning";
     void (async () => {
-      const cleanupErrors = await cleanupOwned(ui, host, deps);
+      const cleanupErrors = await cleanupOwned(ui, host, httpMcp, deps);
       const result = {
         code: 1,
         errors: [`${name} exited unexpectedly (${describeOutcome(outcome)}).`, ...cleanupErrors],
@@ -584,8 +706,10 @@ export async function startServe(options, dependencies = {}) {
   };
   ui.onExit = onUnexpectedExit("Web UI");
   host.onExit = onUnexpectedExit("VST host");
+  httpMcp.onExit = onUnexpectedExit("HTTP MCP server");
   if (ui.outcome) ui.onExit(ui.outcome);
   if (host.outcome) host.onExit(host.outcome);
+  if (httpMcp.outcome) httpMcp.onExit(httpMcp.outcome);
   return controller;
 }
 
@@ -593,7 +717,7 @@ function askToStop(signal) {
   if (!process.stdin.isTTY) {
     writeOutputSafely(
       process.stderr,
-      "Cannot confirm shutdown without an interactive terminal; both services are still running.\n",
+      "Cannot confirm shutdown without an interactive terminal; all services are still running.\n",
     );
     return Promise.resolve(false);
   }
@@ -614,7 +738,7 @@ function askToStop(signal) {
     }
     signal?.addEventListener("abort", onAbort, { once: true });
     terminal.question(
-      "Stop the UI and request host save/exit? First stop playback in the browser UI and wait for Stopped. The host rechecks every save condition. [y/N] ",
+      "Stop HTTP MCP and UI, then request host save/exit? First stop playback in the browser UI and wait for Stopped. The host rechecks every save condition. [y/N] ",
       (answer) => finish(/^(y|yes)$/i.test(answer.trim())),
     );
     terminal.once("close", () => finish(false));
@@ -625,8 +749,9 @@ function printHelp() {
   writeOutputSafely(
     process.stdout,
     [
-      "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path>]",
+      "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path> --mcp-port <port>]",
       "Paths are resolved from the repository root; the default project is projects/default.",
+      "The HTTP MCP server listens at http://127.0.0.1:8766/mcp by default; --mcp-port changes its port.",
       "The Release host must already exist at build-vp/Release/humming_vst_host.exe.",
       "The command never builds, deletes project data, or starts Kontakt's GUI.",
       "",
@@ -686,7 +811,7 @@ export async function runServeCli(argv, dependencies = {}) {
         dependencies.onHostStopTimeout ?? ((message) => writeError(`${message}\n`)),
     });
     writeOutput(
-      `UI and headless VST host are ready at ${uiUrl} (project: ${controller.project}). Press Ctrl+C to request shutdown.\n`,
+      `UI, headless VST host, and HTTP MCP are ready at ${uiUrl} and ${controller.httpMcpUrl} (project: ${controller.project}). Press Ctrl+C to request shutdown.\n`,
     );
     const result = await controller.done;
     if (result.code !== 0) {

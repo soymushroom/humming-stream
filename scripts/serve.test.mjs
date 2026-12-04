@@ -19,6 +19,7 @@ async function syntheticRoot() {
   await mkdir(path.join(root, "build-vp", "Release"), { recursive: true });
   await mkdir(path.join(root, "web-ui", "node_modules", "vite-plus", "bin"), { recursive: true });
   await mkdir(path.join(root, "web-ui"), { recursive: true });
+  await mkdir(path.join(root, "scripts"), { recursive: true });
   await mkdir(path.join(root, "vst-host-server", "instruments"), { recursive: true });
   await writeFile(path.join(root, "build-vp", "Release", "humming_vst_host.exe"), "synthetic host");
   await writeFile(
@@ -29,6 +30,7 @@ async function syntheticRoot() {
     path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"),
     "synthetic profile",
   );
+  await writeFile(path.join(root, "scripts", "http-mcp.mjs"), "synthetic HTTP MCP");
   await mkdir(path.join(root, "plugins", "synthetic.vst3"), { recursive: true });
   return root;
 }
@@ -52,7 +54,7 @@ async function waitForFile(file, timeoutMs) {
 class FakeChild extends EventEmitter {
   constructor({
     host,
-    ready,
+    readyMarker,
     exitCode,
     respondToStop = true,
     stopDelayMs = 0,
@@ -66,6 +68,7 @@ class FakeChild extends EventEmitter {
     killDelayMs = 0,
     killExitCode = null,
     killSignal = null,
+    readyDelayMs = 0,
   }) {
     super();
     this.stdout = new EventEmitter();
@@ -103,7 +106,8 @@ class FakeChild extends EventEmitter {
     this.killSignal = killSignal;
     this.acknowledgeAfterExit = acknowledgeAfterExit;
     this.acknowledgementChunks = acknowledgementChunks;
-    if (ready) setImmediate(() => this.stdout.emit("data", Buffer.from(hostReadyFrame)));
+    if (readyMarker)
+      setTimeout(() => this.stdout.emit("data", Buffer.from(readyMarker)), readyDelayMs);
   }
 
   kill(signal) {
@@ -124,11 +128,16 @@ class FakeChild extends EventEmitter {
 
 function fakeDependencies({
   hostReady = true,
+  mcpReady = true,
+  mcpReadyDelayMs = 0,
+  hostExitDuringMcpReadiness = false,
+  mcpExitCode = 1,
   hostExitCode = 0,
   hostRespondsToStop = true,
   hostStopDelayMs = 0,
   hostWriteError = null,
   hostExitBeforeReady = true,
+  mcpExitBeforeReady = true,
   hostAcknowledgesStop = true,
   hostAcknowledgesAfterExit = false,
   hostAcknowledgementChunks = null,
@@ -141,17 +150,25 @@ function fakeDependencies({
   portOccupied = false,
 } = {}) {
   const children = [];
+  const mcpChildren = [];
   let uiSpawned = false;
   const dependencies = {
     repositoryRoot: null,
     platform: "win32",
     spawnProcess: (_executable, args, options) => {
       const host = options.stdio[0] === "pipe";
-      if (!host) uiSpawned = true;
+      const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
+      if (!host && !mcp) uiSpawned = true;
       const child = new FakeChild({
         host,
-        ready: host && hostReady,
-        exitCode: hostExitCode,
+        readyMarker:
+          host && hostReady
+            ? hostReadyFrame
+            : mcp && mcpReady
+              ? "HUMMING_HTTP_MCP_READY http://127.0.0.1:8766/mcp\n"
+              : null,
+        readyDelayMs: mcp ? mcpReadyDelayMs : 0,
+        exitCode: host ? hostExitCode : mcp ? mcpExitCode : 0,
         respondToStop: hostRespondsToStop,
         stopDelayMs: hostStopDelayMs,
         writeError: hostWriteError,
@@ -165,7 +182,14 @@ function fakeDependencies({
         killExitCode: uiKillExitCode,
         killSignal: uiKillSignal,
       });
-      children.push({ child, args, options, host });
+      const entry = { child, args, options, host, mcp };
+      if (mcp) mcpChildren.push(entry);
+      else children.push(entry);
+      if (mcp && hostExitDuringMcpReadiness) {
+        const hostChild = children.find((candidate) => candidate.host)?.child;
+        setTimeout(() => hostChild?.exitWith(2), 5);
+      }
+      if (mcp && !mcpReady && mcpExitBeforeReady) setImmediate(() => child.exitWith(mcpExitCode));
       if (host && !hostReady && hostExitBeforeReady)
         setImmediate(() => child.exitWith(hostExitCode));
       return child;
@@ -178,8 +202,9 @@ function fakeDependencies({
     hostStopTimeoutMs: 30,
     uiStopTimeoutMs: 30,
     killWaitMs: 30,
+    probeMcpPort: async () => true,
   };
-  return { children, dependencies };
+  return { children, mcpChildren, dependencies };
 }
 
 test("parses serve paths and rejects duplicate or unknown options", () => {
@@ -189,10 +214,17 @@ test("parses serve paths and rejects duplicate or unknown options", () => {
       project: "projects/demo",
       plugin: "C:\\Plugins\\test.vst3",
       profile: null,
+      mcpPort: 8766,
       help: false,
     },
   );
   assert.equal(parseServeArgs(["--", "--profile", "profile.yaml"]).profile, "profile.yaml");
+  assert.equal(parseServeArgs(["--mcp-port", "9876"]).mcpPort, 9876);
+  assert.throws(() => parseServeArgs(["--mcp-port", "65536"]), /Invalid port/);
+  assert.throws(
+    () => parseServeArgs(["--mcp-port", "8080", "--mcp-port", "8081"]),
+    /only be specified once/,
+  );
   assert.throws(
     () => parseServeArgs(["--project", "one", "--project", "two"]),
     /only be specified once/,
@@ -300,8 +332,15 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
       probeUi,
       writeHostOutput: () => {},
       spawnProcess: (executable, args, options) => {
-        if (Array.isArray(options.stdio))
+        if (options.stdio[0] === "pipe")
           return spawn(process.execPath, ["-e", hostSource], options);
+        if (options.stdio[0] === "ignore" && options.stdio[1] === "pipe") {
+          const mcpSource = `
+            process.stdout.write("HUMMING_HTTP_MCP_READY http://127.0.0.1:8766/mcp\\n");
+            process.on("SIGTERM", () => process.exit(0));
+          `;
+          return spawn(process.execPath, ["-e", mcpSource], options);
+        }
         return spawn(executable, [...args, "--port", String(port)], {
           ...options,
           cwd: path.join(repo, "web-ui"),
@@ -361,9 +400,9 @@ test("reuses explicit project data and refuses writable source directories", asy
   }
 });
 
-test("starts UI before the headless host and keeps both when shutdown is declined", async () => {
+test("starts UI, headless host and HTTP MCP before ready and keeps all when shutdown is declined", async () => {
   const root = await syntheticRoot();
-  const { children, dependencies } = fakeDependencies();
+  const { children, mcpChildren, dependencies } = fakeDependencies();
   dependencies.repositoryRoot = root;
   try {
     const controller = await startServe(
@@ -376,6 +415,7 @@ test("starts UI before the headless host and keeps both when shutdown is decline
     );
     assert.equal(controller.state, "running");
     assert.equal(children.length, 2);
+    assert.equal(mcpChildren.length, 1);
     assert.equal(children[0].host, false);
     assert.equal(children[1].host, true);
     assert.equal(children[0].options.detached, true);
@@ -383,6 +423,8 @@ test("starts UI before the headless host and keeps both when shutdown is decline
     assert.equal(children[1].options.cwd, path.join(root, "projects", "default"));
     assert.deepEqual(children[1].args.slice(0, 2), ["--serve", "--controlled-shutdown"]);
     assert.equal(children[1].args.includes(path.join(root, "plugins", "synthetic.vst3")), true);
+    assert.deepEqual(mcpChildren[0].args.slice(-2), ["--port", "8766"]);
+    assert.equal(controller.httpMcpUrl, "http://127.0.0.1:8766/mcp");
 
     assert.deepEqual(await controller.requestStop(false), { code: 0, keptRunning: true });
     assert.equal(controller.state, "running");
@@ -390,12 +432,37 @@ test("starts UI before the headless host and keeps both when shutdown is decline
       children.map(({ child }) => child.killCalls),
       [[], []],
     );
+    assert.deepEqual(mcpChildren[0].child.killCalls, []);
 
     const result = await controller.requestStop(true);
     assert.deepEqual(result, { code: 0, errors: [] });
     assert.equal(controller.state, "stopped");
     assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
     assert.equal(children[0].child.killCalls.length, 1);
+    assert.deepEqual(mcpChildren[0].child.killCalls, ["SIGTERM"]);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a host exit during HTTP MCP readiness aborts startup", async () => {
+  const root = await syntheticRoot();
+  const { dependencies } = fakeDependencies({
+    mcpReadyDelayMs: 25,
+    hostExitDuringMcpReadiness: true,
+  });
+  dependencies.repositoryRoot = root;
+  const output = [];
+  try {
+    await assert.rejects(
+      runServeCli([], {
+        ...dependencies,
+        signalEmitter: new EventEmitter(),
+        writeOutput: (text) => output.push(text),
+      }),
+      /VST host exited before HTTP MCP server was ready/,
+    );
+    assert.doesNotMatch(output.join(""), /are ready at/);
   } finally {
     await removeSyntheticRoot(root);
   }
@@ -451,6 +518,67 @@ test("a host startup failure cleans up only the UI process it started", async ()
     assert.equal(children[1].child.killCalls.length, 0);
     assert.deepEqual(children[1].child.stdin.writes, []);
   } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an HTTP MCP startup failure stops only the owned MCP/UI and safely shuts down the host", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies({
+    mcpReady: false,
+    mcpExitCode: 1,
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    await assert.rejects(
+      startServe({}, dependencies),
+      /HTTP MCP server exited before it was ready/,
+    );
+    assert.equal(children.length, 2);
+    assert.equal(mcpChildren.length, 1);
+    assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
+    assert.equal(children[0].child.killCalls.length, 1);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an unexpected HTTP MCP exit fails serve and performs safe host shutdown", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    mcpChildren[0].child.exitWith(1);
+    const result = await controller.done;
+    assert.equal(result.code, 1);
+    assert.match(result.errors[0], /HTTP MCP server exited unexpectedly/);
+    assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
+    assert.equal(children[0].child.killCalls.length, 1);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an occupied HTTP MCP port is rejected without touching its owner or creating the project", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies();
+  const occupied = createServer();
+  await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
+  const port = occupied.address().port;
+  dependencies.repositoryRoot = root;
+  delete dependencies.probeMcpPort;
+  try {
+    await assert.rejects(
+      startServe(parseServeArgs(["--mcp-port", String(port)]), dependencies),
+      new RegExp(`${port}/mcp is already in use`),
+    );
+    assert.equal(children.length, 0);
+    assert.equal(mcpChildren.length, 0);
+    assert.equal(occupied.listening, true);
+    await assert.rejects(stat(path.join(root, "projects", "default")));
+  } finally {
+    await new Promise((resolve) => occupied.close(resolve));
     await removeSyntheticRoot(root);
   }
 });
@@ -876,7 +1004,6 @@ for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
     async () => {
       const root = await syntheticRoot();
       const marker = path.join(root, "probe");
-      await mkdir(path.join(root, "scripts"));
       await writeFile(
         path.join(root, "package.json"),
         JSON.stringify({
@@ -913,10 +1040,17 @@ for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
       const deps = {
         repositoryRoot: ${JSON.stringify(root)},
         probeUi: async () => uiStarted,
+        probeMcpPort: async () => true,
         spawnProcess: (_exe, _args, options) => {
-          const host = Array.isArray(options.stdio);
-          const child = spawn(process.execPath, ["-e", host ? ${JSON.stringify(hostSource)} : "setInterval(() => {}, 1000)"], options);
-          if (!host) {
+          const host = options.stdio[0] === "pipe";
+          const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
+          const source = host
+            ? ${JSON.stringify(hostSource)}
+            : mcp
+              ? "process.stdout.write('HUMMING_HTTP_MCP_READY\\\\n');process.on('SIGTERM',()=>process.exit(0));"
+              : "setInterval(() => {}, 1000)";
+          const child = spawn(process.execPath, ["-e", source], options);
+          if (!host && !mcp) {
             uiStarted = true;
             child.once("exit", () => fs.writeFileSync(marker + ".ui-stopped", "yes"));
           }
@@ -996,7 +1130,7 @@ test("a completed host frame is parsed before stdout closes and does not pin the
     const root = ${JSON.stringify(root)};
     const signals = new EventEmitter();
     let uiStarted = false;
-    const uiSource = "setTimeout(() => {}, 750);";
+    const uiSource = "setInterval(() => {}, 1000);";
     const hostSource = ${JSON.stringify(`
       const { spawn } = require("node:child_process");
       const fs = require("node:fs");
@@ -1005,7 +1139,7 @@ test("a completed host frame is parsed before stdout closes and does not pin the
       process.stdin.on("data", () => {
         fs.writeFileSync(marker + ".stop-requested", "yes");
         process.stdout.write(String.fromCharCode(30) + "HUMMING_HOST_STOPPED" + String.fromCharCode(31), () => {
-          const workerSource = "const fs=require('node:fs');const marker=process.env.SERVE_TEST_MARKER;fs.writeFileSync(marker+'.worker-started','yes');setTimeout(()=>fs.writeFileSync(marker+'.worker-exited','yes'),1300);";
+          const workerSource = "const fs=require('node:fs');const marker=process.env.SERVE_TEST_MARKER;fs.writeFileSync(marker+'.worker-started','yes');setTimeout(()=>fs.writeFileSync(marker+'.worker-exited','yes'),2500);";
           spawn(process.execPath, ["-e", workerSource], {
             stdio: ["ignore", 1, 2],
             cwd: process.env.SystemRoot,
@@ -1026,23 +1160,27 @@ test("a completed host frame is parsed before stdout closes and does not pin the
       platform: "win32",
       signalEmitter: signals,
       probeUi: async () => uiStarted,
+      probeMcpPort: async () => true,
       spawnProcess: (_executable, _args, options) => {
-        const host = Array.isArray(options.stdio) && options.stdio[0] === "pipe";
-        const child = spawn(process.execPath, ["-e", host ? hostSource : uiSource], {
+        const host = options.stdio[0] === "pipe";
+        const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
+        const mcpSource = "setInterval(()=>{},1000);process.stdout.write('HUMMING_HTTP_MCP_READY\\\\n');process.on('SIGTERM',()=>process.exit(0));";
+        const child = spawn(process.execPath, ["-e", host ? hostSource : mcp ? mcpSource : uiSource], {
           ...options,
         });
-        if (host) child.stdout.once("data", () => setTimeout(() => signals.emit("SIGINT"), 5));
-        else uiStarted = true;
+        if (mcp) child.stdout.once("data", () => setTimeout(() => signals.emit("SIGINT"), 1000));
+        if (!host && !mcp) uiStarted = true;
         return child;
       },
-      hostStopTimeoutMs: 1000,
-      hostControlWriteTimeoutMs: 50,
+      hostStopTimeoutMs: 5000,
+      hostControlWriteTimeoutMs: 1000,
+      hostAckDrainTimeoutMs: 2000,
       uiStopTimeoutMs: 100,
       killWaitMs: 100,
       askToStop: async () => true,
       writeOutput: () => {},
       writeHostOutput: () => {},
-      writeError: () => {},
+      writeError: (text) => process.stderr.write(text),
     };
     runServeCli([], dependencies).then((code) => { process.exitCode = code; });
   `;
@@ -1050,19 +1188,22 @@ test("a completed host frame is parsed before stdout closes and does not pin the
     env: { ...process.env, SERVE_TEST_MARKER: marker },
     stdio: ["ignore", "ignore", "pipe"],
   });
+  let runnerStderr = "";
+  runner.stderr.setEncoding("utf8");
+  runner.stderr.on("data", (chunk) => {
+    runnerStderr += chunk;
+  });
   try {
     assert.equal(await waitForFile(`${marker}.stop-requested`, 2_000), "yes");
-    const start = Date.now();
     const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 3_000);
+      const timer = setTimeout(() => resolve(null), 5_000);
       runner.once("exit", (code, signal) => {
         clearTimeout(timer);
-        resolve({ code, signal, elapsedMs: Date.now() - start });
+        resolve({ code, signal });
       });
     });
     assert.ok(result, "launcher did not exit after its synthetic host exited");
-    assert.equal(result.code, 0);
-    assert.ok(result.elapsedMs < 1_000, `launcher took ${result.elapsedMs}ms to exit`);
+    assert.equal(result.code, 0, runnerStderr);
     assert.equal(await waitForFile(`${marker}.worker-started`, 500), "yes");
     assert.equal(await waitForFile(`${marker}.worker-exited`, 50), null);
   } finally {

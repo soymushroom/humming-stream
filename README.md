@@ -54,7 +54,7 @@ UIは `web-ui\dist`、Releaseホストは `build-vp\Release\humming_vst_host.exe
 vp run serve
 ```
 
-`http://127.0.0.1:5173` を開きます。serveはUIとヘッドレスホストを起動しますが、ビルドや依存導入は行いません。既定projectは `projects\default` です。相対パスはリポジトリルート基準です。
+`http://127.0.0.1:5173` を開きます。serveはUI、ヘッドレスホスト、HTTP MCPサーバーをすべて準備してから起動完了を表示します。ビルドや依存導入は行いません。既定projectは `projects\default` です。相対パスはリポジトリルート基準です。HTTP MCPの既定URLは `http://127.0.0.1:8766/mcp` です。
 
 別の新規projectを使う前に、[初回のKontakt設定](#初回のkontakt設定)の両方の `projects\default` を、例えば `projects\demo` に変更して実行します。GUI起動時もserveと同じVST3とprofileを指定し、保存成功とGUIホストの終了を確認してください。同じprojectのホストを同時に起動しないでください。既存projectは作り直さず、内容と回復記録を確認し、無断で状態ファイルを上書きしないでください。状態ファイルがない場合でもヘッドレスホストは起動できますが、音源が読み込まれず再生が無音になることがあります。
 
@@ -62,9 +62,10 @@ vp run serve
 
 ```powershell
 vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --profile vst-host-server\instruments\hummingbird.yaml
+vp run serve -- --mcp-port 9876
 ```
 
-終了するには、ブラウザーの **停止** を押し、STATEが「停止中」になったことを確認します。serveのターミナルで `Ctrl+C` を押し、確認に `y` と入力します。ホストは保存条件を再確認し、保存して終了した後にUIが終了します。確認を断ると両方のサービスは動作を続けます。保存失敗や終了確認のタイムアウトは成功ではありません。120秒を超えてもホストは強制終了せず、終了までserveを稼働させます。
+終了するには、ブラウザーの **停止** を押し、STATEが「停止中」になったことを確認します。serveのターミナルで `Ctrl+C` を押し、確認に `y` と入力します。HTTP MCPを閉じ、ホストが既存の安全条件で保存して終了した後にUIが終了します。確認を断ると全サービスは動作を続けます。HTTP MCPポートが使用中なら、serveは他プロセスを停止せず起動前に失敗します。保存失敗や終了確認のタイムアウトは成功ではありません。120秒を超えてもホストは強制終了せず、終了までserveを稼働させます。
 
 ホストは起動時に保存済み譜面を自動再生しません。保存済み譜面はUIまたはAPIで明示的に再生します。データ待機中の新規追記は自動再開の対象です。
 
@@ -78,11 +79,20 @@ vp run serve -- --project projects\demo --plugin "D:\Plugins\Kontakt 8.vst3" --p
 
 譜面の作成・編集はMCPまたはWebSocket APIから行います。[Score Stream/API契約](docs/score-stream-contract.md)にコマンド、記譜形式、例があります。変更前にrevisionと `getNotationCapabilities` を取得し、譜面・テンポの書き込みには `expectedRevision` を指定してください。
 
-MCPはstdioクライアントから `humming_vst_host.exe` を起動します。新しいprojectは先に[初回のKontakt設定](#初回のkontakt設定)を行ってください。実行ファイルとprofileに絶対パスを指定し、作業ディレクトリをprojectに設定してください。引数は `--mcp --profile <profileの絶対パス>` です。必要なら `--plugin` と `--port` を追加します。クライアントが作業ディレクトリを設定できない場合はラッパーで固定し、標準出力にログを混ぜないでください。
+serveで起動したホストを複数のMCPクライアントから操作する場合は、Streamable HTTP対応クライアントを `http://127.0.0.1:8766/mcp` に接続します。クライアントによって設定形式は異なりますが、HTTP endpointの例は次のとおりです。
 
-`--mcp` はWebSocket APIも有効にします。既存ホストへの中継ではなく、MCPクライアントが起動したプロセスがprojectを所有します。**同じprojectで `vp run serve` とMCPホストを同時に起動しないでください。** MCPホスト使用時にUIを使う方法は[開発手順](docs/development.md)を参照してください。MCP切断前に明示停止と `savePluginState` の成功を確認してください。stdinのEOFは新規保存を開始しません。
+```json
+{
+  "type": "http",
+  "url": "http://127.0.0.1:8766/mcp"
+}
+```
 
-WebSocketの既定接続先は `ws://127.0.0.1:8765` です。HTTP RESTではありません。認証はなく、ローカルプロセスはアクセスできます。LAN公開やポート転送をしないでください。通信タイムアウトは結果不明です。再接続後に状態を確認してから操作を判断し、変更要求を無条件に再送しないでください。
+既定以外のHTTP MCPポートを使う場合は `vp run serve -- --mcp-port 9876` のように起動し、クライアントURLも同じポートにします。stdio方式を使う場合は従来どおりMCPクライアントから `humming_vst_host.exe` を直接起動します。実行ファイルとprofileに絶対パスを指定し、作業ディレクトリをprojectに設定してください。引数は `--mcp --profile <profileの絶対パス>` です。必要なら `--plugin` と `--port` を追加します。クライアントが作業ディレクトリを設定できない場合はラッパーで固定し、標準出力にログを混ぜないでください。
+
+stdioの `--mcp` は自分で起動したホストがprojectを所有します。serveへの中継ではありません。**同じprojectをstdioホストと `vp run serve` から同時に開かないでください。** MCPホスト使用時にUIを使う方法は[開発手順](docs/development.md)を参照してください。MCP切断前に明示停止と `savePluginState` の成功を確認してください。stdinのEOFは新規保存を開始しません。
+
+WebSocketの既定接続先は `ws://127.0.0.1:8765` です。認証はなく、HTTP MCPとWebSocketの両方でローカルプロセスはアクセスできます。HTTP MCPはOriginなしを許可し、Originがある場合は `http(s)://localhost` または `http(s)://127.0.0.1` のみ許可します。これはブラウザーからのCSRF・DNS rebinding対策であり、認証ではありません。同一PC上の他プロセスと許可されたローカルOriginのページは信頼境界内です。LAN公開やポート転送をしないでください。応答前に切断された書込みは結果不明で、自動再送されません。再接続後に状態とrevisionを再取得してから操作を判断してください。
 
 ## 現在の制限と安全性
 

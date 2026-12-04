@@ -75,6 +75,16 @@ target_link_libraries(humming_realtime_midi PUBLIC humming_realtime_voices hummi
 add_library(humming_score_stream STATIC src/score_stream.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
+set(MCP_TOOLS_SCHEMA "${CMAKE_CURRENT_SOURCE_DIR}/schemas/mcp-tools.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MCP_TOOLS_SCHEMA}")
+file(READ "${MCP_TOOLS_SCHEMA}" MCP_TOOLS_JSON)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file(
+  src/mcp_tools_json.h.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/mcp_tools_json.h"
+  @ONLY
+)
+
 add_library(humming_held_notes STATIC src/held_notes.cpp)
 target_link_libraries(humming_held_notes PUBLIC humming_score_stream juce::juce_core)
 target_compile_definitions(humming_held_notes PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
@@ -95,6 +105,7 @@ target_link_libraries(humming_pcm PUBLIC juce::juce_audio_basics)
 target_compile_definitions(humming_pcm PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 
 add_library(humming_score_commands STATIC src/score_commands.cpp src/mcp_adapter.cpp src/local_api.cpp)
+target_include_directories(humming_score_commands PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(humming_score_commands PUBLIC humming_score_stream juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 
