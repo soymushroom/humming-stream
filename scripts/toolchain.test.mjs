@@ -131,6 +131,17 @@ test("CI runs for workspace and toolchain changes but not documentation alone", 
   assert.doesNotMatch("README.md", filter);
 });
 
+test("shared JSON schemas are checked out with LF line endings", () => {
+  const result = spawnSync(
+    "git",
+    ["check-attr", "eol", "--", "vst-host-server/schemas/mcp-tools.json"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /vst-host-server\/schemas\/mcp-tools\.json: eol: lf/);
+});
+
 test("CI runs non-mutating lint and format checks", async () => {
   const workflow = await readFile(path.join(root, ".github", "workflows", "score-ui.yml"), "utf8");
   assert.match(workflow, /run: vp run lint\s/);
