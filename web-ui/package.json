@@ -1,7 +1,7 @@
 {
   "name": "humming-stream-score-ui",
-  "private": true,
   "version": "0.1.0",
+  "private": true,
   "type": "module",
   "scripts": {
     "dev": "vp dev --host 127.0.0.1",
@@ -11,17 +11,17 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.2.0",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
-    "typescript": "^5.8.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "typescript": "^5.8.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.18.0",
     "playwright": "^1.55.0",
-    "ws": "^8.18.0",
-    "vite-plus": "1.9.0"
+    "vite-plus": "1.9.0",
+    "ws": "^8.18.0"
   }
 }

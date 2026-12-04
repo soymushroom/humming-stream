@@ -1,8 +1,4 @@
-export type PlaybackState =
-  | "Playing"
-  | "Paused"
-  | "Stopped"
-  | "WaitingForData";
+export type PlaybackState = "Playing" | "Paused" | "Stopped" | "WaitingForData";
 
 export type PlaybackPosition = {
   measureId: string;
@@ -68,13 +64,17 @@ export function fraction(value: string): Fraction {
 }
 
 export function add(a: Fraction, b: Fraction): Fraction {
-  return reduced(a.numerator * b.denominator + b.numerator * a.denominator,
-    a.denominator * b.denominator);
+  return reduced(
+    a.numerator * b.denominator + b.numerator * a.denominator,
+    a.denominator * b.denominator,
+  );
 }
 
 export function subtract(a: Fraction, b: Fraction): Fraction {
-  return reduced(a.numerator * b.denominator - b.numerator * a.denominator,
-    a.denominator * b.denominator);
+  return reduced(
+    a.numerator * b.denominator - b.numerator * a.denominator,
+    a.denominator * b.denominator,
+  );
 }
 
 export function compare(a: Fraction, b: Fraction): number {
@@ -86,7 +86,8 @@ export function ratio(value: Fraction): number {
   const magnitude = value.numerator < 0n ? -value.numerator : value.numerator;
   const numeratorShift = Math.max(0, magnitude.toString(2).length - 53);
   const denominatorShift = Math.max(0, value.denominator.toString(2).length - 53);
-  const mantissa = Number(magnitude >> BigInt(numeratorShift)) /
+  const mantissa =
+    Number(magnitude >> BigInt(numeratorShift)) /
     Number(value.denominator >> BigInt(denominatorShift));
   const exponent = numeratorShift - denominatorShift;
   const half = Math.trunc(exponent / 2);
@@ -95,8 +96,10 @@ export function ratio(value: Fraction): number {
 }
 
 function relativeRatio(value: Fraction, total: Fraction): number {
-  return ratio({ numerator: value.numerator * total.denominator,
-    denominator: value.denominator * total.numerator });
+  return ratio({
+    numerator: value.numerator * total.denominator,
+    denominator: value.denominator * total.numerator,
+  });
 }
 
 export function measureProgress(offset: string, timeSignature: string): number {
@@ -167,9 +170,8 @@ export function noteSegments(
   const currentIndex = position
     ? measures.findIndex((candidate) => candidate.id === position.measureId)
     : -1;
-  const current = currentIndex >= 0
-    ? add(starts[currentIndex], fraction(position!.beatOffset))
-    : null;
+  const current =
+    currentIndex >= 0 ? add(starts[currentIndex], fraction(position!.beatOffset)) : null;
   const result = measures.map(() => [] as NoteSegment[]);
   for (let sourceIndex = 0; sourceIndex < measures.length; sourceIndex++) {
     for (const note of measures[sourceIndex].notes) {
@@ -195,7 +197,8 @@ export function noteSegments(
           continuesFromPrevious: compare(noteStart, start) < 0,
           continuesToNext: compare(noteEnd, end) > 0,
           completed: current !== null && compare(noteEnd, current) <= 0,
-          active: current !== null && compare(noteStart, current) <= 0 && compare(current, noteEnd) < 0,
+          active:
+            current !== null && compare(noteStart, current) <= 0 && compare(current, noteEnd) < 0,
         });
       }
     }
@@ -210,9 +213,7 @@ export function beatNumber(value: string): number {
 export function pitchLane(notation: string): number {
   const match = /^([A-G])(#?)([0-8])$/.exec(notation);
   if (!match) return 50;
-  const semitone = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[
-    match[1] as "A"
-  ];
+  const semitone = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[match[1] as "A"];
   const midi = (Number(match[3]) + 1) * 12 + semitone + (match[2] ? 1 : 0);
   return 88 - ((midi - 24) / 72) * 70;
 }

@@ -52,10 +52,12 @@ function App() {
   const [status, setStatus] = useState<PlaybackStatus | null>(null);
   const [playbackNotice, setPlaybackNotice] = useState("");
   const [bpm, setBpm] = useState<number | null>(null);
-  const [tempoPoints, setTempoPoints] = useState<Array<{
-    position: PlaybackPosition;
-    bpm: number;
-  }>>([]);
+  const [tempoPoints, setTempoPoints] = useState<
+    Array<{
+      position: PlaybackPosition;
+      bpm: number;
+    }>
+  >([]);
   const [bpmInput, setBpmInput] = useState("");
   const [zoom, setZoom] = useState(1);
   const [canvasWidth, setCanvasWidth] = useState(0);
@@ -86,9 +88,12 @@ function App() {
       const pointIndex = measures.findIndex((measure) => measure.id === point.position.measureId);
       if (pointIndex < 0 || pointIndex > positionIndex) continue;
       const offset = fraction(point.position.beatOffset);
-      const isBeforeCurrent = pointIndex < positionIndex ||
-        (pointIndex === positionIndex && compare(offset, fraction(currentPosition.beatOffset)) <= 0);
-      const isAfterSelected = pointIndex > selectedIndex ||
+      const isBeforeCurrent =
+        pointIndex < positionIndex ||
+        (pointIndex === positionIndex &&
+          compare(offset, fraction(currentPosition.beatOffset)) <= 0);
+      const isAfterSelected =
+        pointIndex > selectedIndex ||
         (pointIndex === selectedIndex && compare(offset, selectedOffset) > 0);
       if (isBeforeCurrent && isAfterSelected) {
         result = point.bpm;
@@ -99,9 +104,10 @@ function App() {
     return result;
   }, [bpm, currentPosition, measures, tempoPoints]);
   const measureWidth = Math.round(228 * zoom);
-  const rowCapacity = zoom <= WRAP_ZOOM_THRESHOLD && canvasWidth > 0
-    ? Math.max(1, Math.floor(canvasWidth * (1 - PLAYHEAD_RATIO) / measureWidth))
-    : Math.max(1, measures.length);
+  const rowCapacity =
+    zoom <= WRAP_ZOOM_THRESHOLD && canvasWidth > 0
+      ? Math.max(1, Math.floor((canvasWidth * (1 - PLAYHEAD_RATIO)) / measureWidth))
+      : Math.max(1, measures.length);
   const rowCount = measures.length === 0 ? 0 : Math.ceil(measures.length / rowCapacity);
   const waiting = status?.state === "WaitingForData";
 
@@ -165,18 +171,24 @@ function App() {
         let playback: PlaybackStatus | null = null;
         try {
           const response = await api.send("getPlaybackStatus");
-          if (!isPlaybackStatus(response)) throw new ScoreApiError("Invalid getPlaybackStatus response");
+          if (!isPlaybackStatus(response))
+            throw new ScoreApiError("Invalid getPlaybackStatus response");
           playback = response;
         } catch (cause) {
-          if (!(cause instanceof ScoreApiError) || cause.code !== "PlaybackUnavailable") throw cause;
+          if (!(cause instanceof ScoreApiError) || cause.code !== "PlaybackUnavailable")
+            throw cause;
         }
         if (
           !Number.isInteger(before.revision) ||
           !Number.isInteger(tempo.revision) ||
           typeof tempo.defaultBpm !== "number" ||
           !Array.isArray(tempo.points)
-        ) throw new ScoreApiError("Invalid getTempoMap response");
-        if (before.revision !== tempo.revision || (playback && playback.revision !== tempo.revision)) {
+        )
+          throw new ScoreApiError("Invalid getTempoMap response");
+        if (
+          before.revision !== tempo.revision ||
+          (playback && playback.revision !== tempo.revision)
+        ) {
           continue;
         }
         if (!active) return;
@@ -189,7 +201,10 @@ function App() {
         setReady(true);
         return;
       }
-      throw new ScoreApiError("楽譜が更新中のため再取得できません。ページを再読み込みしてください", "RevisionConflict");
+      throw new ScoreApiError(
+        "楽譜が更新中のため再取得できません。ページを再読み込みしてください",
+        "RevisionConflict",
+      );
     })().catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : "状態を取得できません");
     });
@@ -201,19 +216,28 @@ function App() {
   useEffect(() => {
     if (!connected || !ready || !status) return;
     let active = true;
-    void apiRef.current!.send("getTempoMap").then((response) => {
-      if (!active) return;
-      if (typeof response.defaultBpm === "number") setBpm(response.defaultBpm);
-      if (Array.isArray(response.points)) {
-        setTempoPoints(response.points as Array<{ position: PlaybackPosition; bpm: number }>);
-      }
-    }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : "テンポを取得できません");
-    });
+    void apiRef
+      .current!.send("getTempoMap")
+      .then((response) => {
+        if (!active) return;
+        if (typeof response.defaultBpm === "number") setBpm(response.defaultBpm);
+        if (Array.isArray(response.points)) {
+          setTempoPoints(response.points as Array<{ position: PlaybackPosition; bpm: number }>);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : "テンポを取得できません");
+      });
     return () => {
       active = false;
     };
-  }, [connected, ready, status?.position?.beatOffset, status?.position?.measureId, status?.revision]);
+  }, [
+    connected,
+    ready,
+    status?.position?.beatOffset,
+    status?.position?.measureId,
+    status?.revision,
+  ]);
 
   useEffect(() => {
     if (!connected || !ready) return;
@@ -222,7 +246,9 @@ function App() {
         if (cause instanceof ScoreApiError && cause.code === "PlaybackUnavailable") {
           setStatus(null);
           setPlaybackNotice("再生エンジン未提供");
-        } else if (!(cause instanceof ScoreApiError && ["Timeout", "ConnectionClosed"].includes(cause.code))) {
+        } else if (!(
+          cause instanceof ScoreApiError && ["Timeout", "ConnectionClosed"].includes(cause.code)
+        )) {
           setReady(false);
           setStatus(null);
           setError("再生状態を確認できません。再接続後に状態を確認してください。");
@@ -244,7 +270,14 @@ function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!following || !status?.position || currentMeasureIndex < 0 || measures.length === 0 || canvasWidth === 0) return;
+    if (
+      !following ||
+      !status?.position ||
+      currentMeasureIndex < 0 ||
+      measures.length === 0 ||
+      canvasWidth === 0
+    )
+      return;
     const rows = rowsRef.current;
     const canvas = canvasRef.current;
     if (!rows || !canvas) return;
@@ -257,7 +290,10 @@ function App() {
     if (!row || !scroller || !measure) return;
     const localIndex = currentMeasureIndex % rowCapacity;
     const width = measure.getBoundingClientRect().width || measureWidth;
-    const progress = measureProgress(status.position.beatOffset, measures[currentMeasureIndex].timeSignature);
+    const progress = measureProgress(
+      status.position.beatOffset,
+      measures[currentMeasureIndex].timeSignature,
+    );
     const positionX = canvasWidth * PLAYHEAD_RATIO + localIndex * width + progress * width;
     programmaticScroll.current = true;
     scroller.scrollLeft = Math.max(0, positionX - canvasWidth * PLAYHEAD_RATIO);
@@ -280,50 +316,72 @@ function App() {
     zoom,
   ]);
 
-  const run = useCallback(async (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setError("");
-    try {
-      await action();
+  const run = useCallback(
+    async (action: () => Promise<unknown>) => {
+      setBusy(true);
+      setError("");
       try {
-        await refreshStatus();
-      } catch {
-        setReady(false);
-        setStatus(null);
-        setError("操作は成功しましたが、その後の再生状態を確認できません。再接続後の状態を確認し、操作を繰り返さないでください。");
-        apiRef.current?.reconnect();
+        await action();
+        try {
+          await refreshStatus();
+        } catch {
+          setReady(false);
+          setStatus(null);
+          setError(
+            "操作は成功しましたが、その後の再生状態を確認できません。再接続後の状態を確認し、操作を繰り返さないでください。",
+          );
+          apiRef.current?.reconnect();
+        }
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "操作に失敗しました");
+      } finally {
+        setBusy(false);
       }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "操作に失敗しました");
-    } finally {
-      setBusy(false);
-    }
-  }, [refreshStatus]);
+    },
+    [refreshStatus],
+  );
 
-  const startOrResume = useCallback(() => run(async () => {
-    const api = apiRef.current!;
-    if (status?.state === "Paused") {
-      await api.send("resumePlayback");
-      return;
-    }
-    if (measures.length === 0) throw new Error("再生できる小節がありません");
-    const position = status?.state === "WaitingForData" && status.position
-      ? status.position
-      : { measureId: measures[0].id, beatOffset: "0/1" };
-    await api.send("startPlayback", { position });
-  }), [measures, run, status]);
+  const startOrResume = useCallback(
+    () =>
+      run(async () => {
+        const api = apiRef.current!;
+        if (status?.state === "Paused") {
+          await api.send("resumePlayback");
+          return;
+        }
+        if (measures.length === 0) throw new Error("再生できる小節がありません");
+        const position =
+          status?.state === "WaitingForData" && status.position
+            ? status.position
+            : { measureId: measures[0].id, beatOffset: "0/1" };
+        await api.send("startPlayback", { position });
+      }),
+    [measures, run, status],
+  );
 
-  const pause = useCallback(() => run(async () => {
-    await apiRef.current!.send("pausePlayback");
-  }), [run]);
+  const pause = useCallback(
+    () =>
+      run(async () => {
+        await apiRef.current!.send("pausePlayback");
+      }),
+    [run],
+  );
 
-  const stop = useCallback(() => run(async () => {
-    await apiRef.current!.send("stopPlayback");
-  }), [run]);
+  const stop = useCallback(
+    () =>
+      run(async () => {
+        await apiRef.current!.send("stopPlayback");
+      }),
+    [run],
+  );
 
-  const skip = useCallback((direction: "previous" | "next", measureCount: number) => run(async () => {
-    await apiRef.current!.send("skipPlayback", { direction, measureCount });
-  }), [run]);
+  const skip = useCallback(
+    (direction: "previous" | "next", measureCount: number) =>
+      run(async () => {
+        await apiRef.current!.send("skipPlayback", { direction, measureCount });
+      }),
+    [run],
+  );
 
   const applyTempo = useCallback(() => {
     const value = Number(bpmInput);
@@ -354,10 +412,9 @@ function App() {
   }, [bpmInput, refreshStatus, run, status?.revision]);
 
   const setZoomBy = useCallback((amount: number) => {
-    setZoom((current) => Math.max(
-      MIN_ZOOM,
-      Math.min(MAX_ZOOM, Math.round((current + amount) * 100) / 100),
-    ));
+    setZoom((current) =>
+      Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((current + amount) * 100) / 100)),
+    );
   }, []);
 
   const returnToPlayhead = () => {
@@ -400,7 +457,8 @@ function App() {
     if (!programmaticScroll.current) setFollowing(false);
   };
 
-  const playEnabled = connected && ready && !busy && status !== null && !status.lastError && measures.length > 0;
+  const playEnabled =
+    connected && ready && !busy && status !== null && !status.lastError && measures.length > 0;
   const controlsEnabled = connected && ready && !busy && status !== null;
   const navigationEnabled = controlsEnabled && !status?.lastError;
 
@@ -408,14 +466,19 @@ function App() {
     <main className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">HS</span>
+          <span className="brand-mark" aria-hidden="true">
+            HS
+          </span>
           <div>
             <p className="eyebrow">HUMMING STREAM</p>
             <h1>Score Player</h1>
           </div>
         </div>
         <div className="connection" role="status" aria-live="polite">
-          <span className={`connection-dot ${connected ? "is-connected" : ""}`} aria-hidden="true" />
+          <span
+            className={`connection-dot ${connected ? "is-connected" : ""}`}
+            aria-hidden="true"
+          />
           {connected ? "API 接続中" : "API 未接続"}
         </div>
       </header>
@@ -448,10 +511,12 @@ function App() {
           onWheel={handleManualScroll}
           onTouchStart={() => setFollowing(false)}
           onScroll={handleManualScroll}
-          style={{
-            "--playhead-left": `${PLAYHEAD_RATIO * 100}%`,
-            "--playhead-width": `${canvasWidth * PLAYHEAD_RATIO}px`,
-          } as React.CSSProperties}
+          style={
+            {
+              "--playhead-left": `${PLAYHEAD_RATIO * 100}%`,
+              "--playhead-width": `${canvasWidth * PLAYHEAD_RATIO}px`,
+            } as React.CSSProperties
+          }
         >
           <div className="score-rows" ref={rowsRef}>
             {measures.length === 0 && (
@@ -489,7 +554,9 @@ function App() {
                             data-measure-id={measure.id}
                             data-current={index === currentMeasureIndex}
                             key={measure.id}
-                            style={{ "--measure-width": `${measureWidth}px` } as React.CSSProperties}
+                            style={
+                              { "--measure-width": `${measureWidth}px` } as React.CSSProperties
+                            }
                             aria-label={`小節 ${index + 1}, ${measure.timeSignature}`}
                           >
                             <header className="measure-head">
@@ -500,25 +567,31 @@ function App() {
                               <div
                                 className="beat-grid"
                                 aria-hidden="true"
-                                style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.ceil(beats))}, 1fr)` }}
+                                style={{
+                                  gridTemplateColumns: `repeat(${Math.max(1, Math.ceil(beats))}, 1fr)`,
+                                }}
                               >
-                                {Array.from({ length: Math.max(1, Math.ceil(beats)) }, (_, beat) => (
-                                  <span key={beat} />
-                                ))}
+                                {Array.from(
+                                  { length: Math.max(1, Math.ceil(beats)) },
+                                  (_, beat) => (
+                                    <span key={beat} />
+                                  ),
+                                )}
                               </div>
                               {segments.map((segment, noteIndex) => {
                                 const { note } = segment;
-                                const mark = note.kind === "chord"
-                                  ? articulationMark(note.articulation)
-                                  : "";
+                                const mark =
+                                  note.kind === "chord" ? articulationMark(note.articulation) : "";
                                 const label = segment.continuesFromPrevious
                                   ? ""
                                   : note.kind === "chord"
                                     ? note.notation
                                     : note.notation;
-                                const startOffset = Number(fraction(note.beatOffset).numerator) /
+                                const startOffset =
+                                  Number(fraction(note.beatOffset).numerator) /
                                   Number(fraction(note.beatOffset).denominator);
-                                const lane = note.kind === "singleNote" ? pitchLane(note.notation) : 50;
+                                const lane =
+                                  note.kind === "singleNote" ? pitchLane(note.notation) : 50;
                                 return (
                                   <div
                                     className={`note ${note.kind === "singleNote" ? "single-note" : "chord-note"} ${segment.completed ? "is-completed" : ""} ${segment.active ? "is-active" : ""} ${segment.continuesFromPrevious ? "continues-in" : ""} ${segment.continuesToNext ? "continues-out" : ""}`}
@@ -536,7 +609,9 @@ function App() {
                                     aria-label={`${note.kind === "chord" ? "コード" : "単音"} ${note.notation}${segment.continuesFromPrevious ? " 継続" : ""}`}
                                   >
                                     {!segment.continuesFromPrevious && mark && (
-                                      <span className="note-mark" aria-hidden="true">{mark}</span>
+                                      <span className="note-mark" aria-hidden="true">
+                                        {mark}
+                                      </span>
                                     )}
                                     {label}
                                   </div>
@@ -572,7 +647,10 @@ function App() {
                           <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor" />
                         </marker>
                       </defs>
-                      <path d="M 1000 0 C 1000 9 0 4 0 13" markerEnd={`url(#wrap-arrow-${rowIndex})`} />
+                      <path
+                        d="M 1000 0 C 1000 9 0 4 0 13"
+                        markerEnd={`url(#wrap-arrow-${rowIndex})`}
+                      />
                     </svg>
                   )}
                 </div>
@@ -580,14 +658,34 @@ function App() {
             })}
           </div>
           <div className="playhead" aria-hidden="true" />
-          {waiting && <div className="waiting-note" role="status">次の小節を待っています</div>}
+          {waiting && (
+            <div className="waiting-note" role="status">
+              次の小節を待っています
+            </div>
+          )}
         </div>
         <div className="score-footer">
           <span>小節順 · 右から左へ再生</span>
           <div className="zoom-controls" role="group" aria-label="譜面の拡大縮小">
-            <button type="button" aria-label="譜面を縮小" onClick={() => setZoomBy(-0.05)} disabled={zoom <= MIN_ZOOM}>−</button>
-            <span className="zoom-readout" aria-live="polite">{Math.round(zoom * 100)}%</span>
-            <button type="button" aria-label="譜面を拡大" onClick={() => setZoomBy(0.05)} disabled={zoom >= MAX_ZOOM}>＋</button>
+            <button
+              type="button"
+              aria-label="譜面を縮小"
+              onClick={() => setZoomBy(-0.05)}
+              disabled={zoom <= MIN_ZOOM}
+            >
+              −
+            </button>
+            <span className="zoom-readout" aria-live="polite">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label="譜面を拡大"
+              onClick={() => setZoomBy(0.05)}
+              disabled={zoom >= MAX_ZOOM}
+            >
+              ＋
+            </button>
             <button
               type="button"
               className="follow-button"
@@ -681,7 +779,9 @@ function App() {
             aria-invalid={Boolean(error && error.includes("BPM"))}
             onChange={(event) => setBpmInput(event.target.value)}
           />
-          <button type="submit" aria-label="テンポを適用" disabled={!controlsEnabled}>適用</button>
+          <button type="submit" aria-label="テンポを適用" disabled={!controlsEnabled}>
+            適用
+          </button>
         </form>
 
         <div className="dock-meta">
