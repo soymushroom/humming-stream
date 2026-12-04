@@ -1130,7 +1130,7 @@ test("a completed host frame is parsed before stdout closes and does not pin the
     const root = ${JSON.stringify(root)};
     const signals = new EventEmitter();
     let uiStarted = false;
-    const uiSource = "setTimeout(() => {}, 750);";
+    const uiSource = "setInterval(() => {}, 1000);";
     const hostSource = ${JSON.stringify(`
       const { spawn } = require("node:child_process");
       const fs = require("node:fs");
@@ -1164,11 +1164,11 @@ test("a completed host frame is parsed before stdout closes and does not pin the
       spawnProcess: (_executable, _args, options) => {
         const host = options.stdio[0] === "pipe";
         const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
-        const mcpSource = "process.stdout.write('HUMMING_HTTP_MCP_READY\\\\n');process.on('SIGTERM',()=>process.exit(0));";
+        const mcpSource = "setInterval(()=>{},1000);process.stdout.write('HUMMING_HTTP_MCP_READY\\\\n');process.on('SIGTERM',()=>process.exit(0));";
         const child = spawn(process.execPath, ["-e", host ? hostSource : mcp ? mcpSource : uiSource], {
           ...options,
         });
-        if (mcp) child.stdout.once("data", () => setTimeout(() => signals.emit("SIGINT"), 5));
+        if (mcp) child.stdout.once("data", () => setTimeout(() => signals.emit("SIGINT"), 1000));
         if (!host && !mcp) uiStarted = true;
         return child;
       },
