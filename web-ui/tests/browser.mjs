@@ -69,6 +69,17 @@ const state = {
   commands: [],
 };
 
+async function waitForSkipAfter(count) {
+  const deadline = Date.now() + 3000;
+  let skips = state.commands.filter((command) => command.type === "skipPlayback");
+  while (skips.length === count && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    skips = state.commands.filter((command) => command.type === "skipPlayback");
+  }
+  assert.equal(skips.length, count + 1, "one new skip command is received");
+  return skips.at(-1);
+}
+
 const apiServer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
 await new Promise((resolveListen, reject) => {
   apiServer.once("listening", resolveListen);
@@ -116,10 +127,11 @@ apiServer.on("connection", (socket) => {
           state.failNextStatus = false;
           reply({ error: { code: "InternalError", message: "status unavailable" } });
         } else if (state.delayNextStatus) {
+          const delay = state.delayNextStatus === true ? 1500 : state.delayNextStatus;
           state.delayNextStatus = false;
           setTimeout(() => {
             if (socket.readyState === socket.OPEN) reply(state.playback);
-          }, 1500);
+          }, delay);
         } else {
           reply(state.playbackUnavailable
             ? { error: { code: "PlaybackUnavailable", message: "playback engine is not implemented" } }
@@ -169,8 +181,8 @@ apiServer.on("connection", (socket) => {
         } else {
           reply({});
           if (state.delayStatusAfterSkip) {
+            state.delayNextStatus = state.delayStatusAfterSkip;
             state.delayStatusAfterSkip = false;
-            state.delayNextStatus = true;
           }
           if (state.failStatusAfterSkip) {
             state.failStatusAfterSkip = false;
@@ -334,17 +346,19 @@ try {
     ["4小節進む", "next", 4],
     ["8小節進む", "next", 8],
   ]) {
+    if (label === "8小節進む") state.delayStatusAfterSkip = 300;
+    const skipsBeforeClick = state.commands.filter((command) => command.type === "skipPlayback").length;
     await page.getByRole("button", { name: label }).click();
-    assert.ok(state.commands.some((command) =>
-      command.type === "skipPlayback" &&
-      command.direction === direction &&
-      command.measureCount === count,
-    ), `the ${label} command is sent with the API's exact arguments`);
+    assert.deepEqual(await waitForSkipAfter(skipsBeforeClick),
+      { type: "skipPlayback", direction, measureCount: count },
+      `the ${label} command is sent with the API's exact arguments`);
   }
+  await page.waitForFunction(() => !document.querySelector('[aria-label="1小節戻る"]').disabled);
+  const skipsBeforeKey = state.commands.filter((command) => command.type === "skipPlayback").length;
   await page.getByRole("button", { name: "1小節戻る" }).focus();
   await page.keyboard.press("Enter");
   assert.deepEqual(
-    state.commands.filter((command) => command.type === "skipPlayback").at(-1),
+    await waitForSkipAfter(skipsBeforeKey),
     { type: "skipPlayback", direction: "previous", measureCount: 1 },
     "native keyboard activation sends the named skip action",
   );
