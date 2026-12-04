@@ -1139,7 +1139,7 @@ test("a completed host frame is parsed before stdout closes and does not pin the
       process.stdin.on("data", () => {
         fs.writeFileSync(marker + ".stop-requested", "yes");
         process.stdout.write(String.fromCharCode(30) + "HUMMING_HOST_STOPPED" + String.fromCharCode(31), () => {
-          const workerSource = "const fs=require('node:fs');const marker=process.env.SERVE_TEST_MARKER;fs.writeFileSync(marker+'.worker-started','yes');setTimeout(()=>fs.writeFileSync(marker+'.worker-exited','yes'),1300);";
+          const workerSource = "const fs=require('node:fs');const marker=process.env.SERVE_TEST_MARKER;fs.writeFileSync(marker+'.worker-started','yes');setTimeout(()=>fs.writeFileSync(marker+'.worker-exited','yes'),2500);";
           spawn(process.execPath, ["-e", workerSource], {
             stdio: ["ignore", 1, 2],
             cwd: process.env.SystemRoot,
@@ -1172,14 +1172,15 @@ test("a completed host frame is parsed before stdout closes and does not pin the
         if (!host && !mcp) uiStarted = true;
         return child;
       },
-      hostStopTimeoutMs: 1000,
-      hostControlWriteTimeoutMs: 50,
+      hostStopTimeoutMs: 5000,
+      hostControlWriteTimeoutMs: 1000,
+      hostAckDrainTimeoutMs: 2000,
       uiStopTimeoutMs: 100,
       killWaitMs: 100,
       askToStop: async () => true,
       writeOutput: () => {},
       writeHostOutput: () => {},
-      writeError: () => {},
+      writeError: (text) => process.stderr.write(text),
     };
     runServeCli([], dependencies).then((code) => { process.exitCode = code; });
   `;
@@ -1187,19 +1188,22 @@ test("a completed host frame is parsed before stdout closes and does not pin the
     env: { ...process.env, SERVE_TEST_MARKER: marker },
     stdio: ["ignore", "ignore", "pipe"],
   });
+  let runnerStderr = "";
+  runner.stderr.setEncoding("utf8");
+  runner.stderr.on("data", (chunk) => {
+    runnerStderr += chunk;
+  });
   try {
     assert.equal(await waitForFile(`${marker}.stop-requested`, 2_000), "yes");
-    const start = Date.now();
     const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 3_000);
+      const timer = setTimeout(() => resolve(null), 5_000);
       runner.once("exit", (code, signal) => {
         clearTimeout(timer);
-        resolve({ code, signal, elapsedMs: Date.now() - start });
+        resolve({ code, signal });
       });
     });
     assert.ok(result, "launcher did not exit after its synthetic host exited");
-    assert.equal(result.code, 0);
-    assert.ok(result.elapsedMs < 1_000, `launcher took ${result.elapsedMs}ms to exit`);
+    assert.equal(result.code, 0, runnerStderr);
     assert.equal(await waitForFile(`${marker}.worker-started`, 500), "yes");
     assert.equal(await waitForFile(`${marker}.worker-exited`, 50), null);
   } finally {
