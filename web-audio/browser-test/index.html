@@ -30,7 +30,7 @@ async function run() {
     let count = 0;
     node.port.onmessage = ({ data }) => {
       if (data.type === "error") reject(new Error(data.message));
-      else if (++count === frames.length) resolve();
+      else if (data.type === "accepted" && ++count === frames.length) resolve();
     };
   });
   for (const { start, samples } of frames) node.port.postMessage({ start, samples: samples.buffer }, [samples.buffer]);
@@ -86,7 +86,9 @@ async function recovery() {
   replacement.connect(next.destination);
   async function sendNext(position, value) {
     const samples = new Float32Array(1024).fill(value);
-    const accepted = new Promise((resolve) => { replacement.port.onmessage = resolve; });
+    const accepted = new Promise((resolve) => {
+      replacement.port.onmessage = ({ data }) => { if (data.type === "accepted") resolve(); };
+    });
     replacement.port.postMessage({ start: position, samples: samples.buffer }, [samples.buffer]);
     await accepted;
   }

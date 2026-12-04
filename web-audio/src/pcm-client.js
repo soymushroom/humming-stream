@@ -3,6 +3,7 @@ const MAX_IN_FLIGHT = 16;
 const UINT64_LIMIT = 2n ** 64n;
 const MAX_RECOVERIES = 3;
 const RECOVERY_DELAY_MS = 100;
+const WORKLET_START_TIMEOUT_MS = 5000;
 
 export function decodePcm(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== FRAME_BYTES) throw new Error("Invalid PCM frame size");
@@ -20,11 +21,12 @@ export function decodePcm(buffer) {
 
 // Each start owns a new socket, context and position baseline.
 export class PcmClient {
-  constructor({ url = "ws://127.0.0.1:8765", capacityFrames = 8192, onState = () => {} } = {}) {
+  constructor({ url = "ws://127.0.0.1:8765", capacityFrames = 8192, onState = () => {}, workletUrl = new URL("./pcm-worklet.js", import.meta.url) } = {}) {
     if (!Number.isSafeInteger(capacityFrames) || capacityFrames < 512) throw new RangeError("Invalid capacity");
     this.url = url;
     this.capacityFrames = capacityFrames;
     this.onState = onState;
+    this.workletUrl = workletUrl;
     this.session = null;
     this.sequence = 0;
     this.recovering = false;
@@ -42,28 +44,38 @@ export class PcmClient {
     if (sequence !== this.sequence) return;
     const session = { closed: false, pending: 0, lastEnd: null, subscribed: false, recovery };
     this.session = session;
+    this.onState({ state: "connecting" });
     try {
       const context = new AudioContext({ sampleRate: 48000 });
       session.context = context;
       if (context.sampleRate !== 48000) throw new Error("AudioContext must support 48000 Hz");
-      await context.audioWorklet.addModule(new URL("./pcm-worklet.js", import.meta.url));
+      if (!context.audioWorklet || typeof AudioWorkletNode === "undefined") throw new Error("AudioWorklet is not supported");
+      await Promise.all([context.resume(), context.audioWorklet.addModule(this.workletUrl)]);
       if (session.closed) return;
       const node = new AudioWorkletNode(context, "humming-pcm", {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
         processorOptions: { capacityFrames: this.capacityFrames, minimumPosition: recovery.minimumPosition }
       });
       session.node = node;
-      node.connect(context.destination);
+      const ready = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          session.finishReady = null;
+          reject(new Error("AudioWorklet could not start"));
+        }, WORKLET_START_TIMEOUT_MS);
+        session.finishReady = () => { clearTimeout(timer); session.finishReady = null; resolve(); };
+      });
       node.port.onmessage = ({ data }) => {
         if (session.closed) return;
-        if (data.type === "accepted") session.pending--;
+        if (data.type === "ready") session.finishReady?.();
+        else if (data.type === "accepted") session.pending--;
         else if (data.type === "error") this.fail(session, data.message);
         else if (data.type === "underrun") this.recover(session, sequence, data.position);
       };
       node.onprocessorerror = () => this.fail(session, "AudioWorklet processor error");
-      await context.resume();
-      if (session.closed) return;
+      node.connect(context.destination);
       if (context.state !== "running") throw new Error("AudioContext could not be started");
+      await ready;
+      if (session.closed) return;
       const socket = new WebSocket(this.url);
       session.socket = socket;
       socket.binaryType = "arraybuffer";
@@ -76,7 +88,7 @@ export class PcmClient {
             if (message.type === "pcmSubscription") {
               if (session.subscribed || message.ok !== true) throw new Error("PCM subscription rejected");
               session.subscribed = true;
-              this.onState({ state: "playing" });
+              this.onState({ state: "subscribed" });
             }
             return;
           }
@@ -87,13 +99,16 @@ export class PcmClient {
           session.lastEnd = start + 512n;
           session.pending++;
           node.port.postMessage({ start, samples: samples.buffer }, [samples.buffer]);
+          if (!session.received) {
+            session.received = true;
+            this.onState({ state: "receiving" });
+          }
         } catch (error) {
           this.fail(session, error.message);
         }
       };
       socket.onerror = () => this.fail(session, "PCM WebSocket error");
       socket.onclose = () => this.fail(session, "PCM WebSocket closed");
-      this.onState({ state: "connecting" });
     } catch (error) {
       if (session.closed) return;
       this.fail(session, error.message);
@@ -139,6 +154,7 @@ export class PcmClient {
 
   async closeSession(session) {
     session.closed = true;
+    session.finishReady?.();
     if (this.session === session) this.session = null;
     if (session.socket) {
       session.socket.onopen = session.socket.onmessage = session.socket.onerror = session.socket.onclose = null;

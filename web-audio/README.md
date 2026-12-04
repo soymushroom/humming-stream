@@ -3,8 +3,8 @@
 This is a UI-independent ES module for the implemented
 [PCM contract](../docs/pcm-stream-contract.md). Serve it from localhost
 over HTTP (or another secure context accepted by the host's Origin policy).
-It has no runtime dependencies. A future UI must call `start()` from a user
-gesture so the browser permits audio playback:
+It has no runtime dependencies. The Score UI uses it independently of transport
+controls. Call `start()` from a user gesture so the browser permits audio playback:
 
 ```js
 import { PcmClient } from "./src/pcm-client.js";
@@ -17,13 +17,14 @@ await pcm.start();
 // To reconnect, call start() again from a user gesture.
 ```
 
-`start()` prepares the audio context and opens a socket; `playing` is reported
-only after the subscription acknowledgement, not after the first audio sample.
+`start()` prepares the audio context and waits for the worklet to render before
+opening a socket, with a five-second startup timeout; `subscribed` is reported
+after acknowledgement, and `receiving` after the first valid block. Neither
+state guarantees that the score is playing or sound is audible.
 `stop()` closes the socket and context. A socket close, rejected subscription,
 invalid or overlapping block, processor failure, or capacity overflow reports
 `error` and closes the session. A manual `start()` discards all old samples and
-uses its first block's position as the new baseline. No score or
-transport-control UI is included.
+uses its first block's position as the new baseline.
 
 ## Manual playback
 
@@ -83,8 +84,8 @@ positions cannot be played again. In contrast, if a later block is already
 queued, its known gap is filled in full with silence, however long, and does not
 trigger recovery. An empty ring cannot distinguish a delayed packet from
 interrupted PCM production; the bounded recovery and final error are intentional in both
-cases. A subscription acknowledgement reports `playing` even if no PCM has
-arrived yet; it does not assert audible recovery.
+cases. A subscription acknowledgement reports `subscribed` even if no PCM has
+arrived yet; neither it nor `receiving` asserts audible recovery.
 
 ## Verification
 

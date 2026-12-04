@@ -70,6 +70,7 @@ const state = {
   releaseHydration: null,
   bumpRevisionOnHydration: false,
   commands: [],
+  pcmSocket: null,
 };
 
 async function waitForSkipAfter(count) {
@@ -81,6 +82,14 @@ async function waitForSkipAfter(count) {
   }
   assert.equal(skips.length, count + 1, "one new skip command is received");
   return skips.at(-1);
+}
+
+async function waitForPcmSocket() {
+  const deadline = Date.now() + 5000;
+  while (!state.pcmSocket && Date.now() < deadline)
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  assert.ok(state.pcmSocket, "PCM socket connects");
+  return state.pcmSocket;
 }
 
 const apiServer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -96,6 +105,9 @@ apiServer.on("connection", (socket) => {
     const reply = (value) => socket.send(JSON.stringify(value));
     const measureIndex = (id) => measures.findIndex((measure) => measure.id === id);
     switch (command.type) {
+      case "subscribePcm":
+        state.pcmSocket = socket;
+        break;
       case "listMeasures": {
         const start = command.afterOrderKey
           ? measures.findIndex((measure) => measure.orderKey === command.afterOrderKey) + 1
@@ -272,6 +284,11 @@ try {
   page.on("pageerror", (error) => browserErrors.push(error.message));
   await page.addInitScript((url) => {
     window.__SCORE_WS_URL__ = url;
+    const resume = AudioContext.prototype.resume;
+    AudioContext.prototype.resume = function () {
+      window.__audioGesture = navigator.userActivation.isActive;
+      return resume.call(this);
+    };
     const originalSetTimeout = window.setTimeout.bind(window);
     window.setTimeout = (callback, delay, ...args) =>
       originalSetTimeout(callback, delay === 10000 ? 1000 : delay, ...args);
@@ -279,6 +296,83 @@ try {
   await page.goto(`http://127.0.0.1:${webPort}`, { waitUntil: "networkidle" });
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+
+  await page.getByText("音声: 切断中").waitFor();
+  assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
+  await page.getByRole("button", { name: "音声を有効化" }).click();
+  await page.getByText("音声: 接続中").waitFor();
+  await waitForPcmSocket();
+  assert.equal(await page.evaluate(() => window.__audioGesture), true);
+  state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: true }));
+  await page.getByText("音声: 購読承認済み（データ待ち）").waitFor();
+  const pcmBlock = Buffer.alloc(4104);
+  state.pcmSocket.send(pcmBlock);
+  await page.getByText("音声: PCM受信中").waitFor();
+  await page.getByRole("button", { name: "音声を切断" }).click();
+  await page.getByText("音声: 切断中").waitFor();
+  state.pcmSocket = null;
+  await page.getByRole("button", { name: "音声を有効化" }).click();
+  await waitForPcmSocket();
+  state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: false }));
+  await page.getByText(/PCM subscription rejected/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
+  state.pcmSocket = null;
+  await page.getByRole("button", { name: "音声を有効化" }).click();
+  await waitForPcmSocket();
+  state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: true }));
+  await page.getByText("音声: 購読承認済み（データ待ち）").waitFor();
+  state.pcmSocket.send(pcmBlock);
+  state.pcmSocket = null;
+  await page.getByText(/音声: 復旧中/).waitFor();
+  await waitForPcmSocket();
+  state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: false }));
+  await page.getByText(/PCM subscription rejected/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
+  state.pcmSocket = null;
+  await page.getByRole("button", { name: "音声を有効化" }).click();
+  await waitForPcmSocket();
+  state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: true }));
+  await page.getByText("音声: 購読承認済み（データ待ち）").waitFor();
+  state.pcmSocket.close();
+  await page.getByText(/PCM WebSocket closed/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
+  for (const [scenario, expected] of [
+    ["unsupported", "AudioWorklet is not supported"],
+    ["rate", "AudioContext must support 48000 Hz"],
+    ["failure", "synthetic audio startup failure"],
+    ["resume", "synthetic resume failure"],
+  ]) {
+    const unsupportedPage = await browser.newPage();
+    await unsupportedPage.addInitScript(
+      ({ url, scenario }) => {
+        window.__SCORE_WS_URL__ = url;
+        window.AudioContext = class {
+          constructor() {
+            if (scenario === "failure") throw new Error("synthetic audio startup failure");
+            this.sampleRate = scenario === "rate" ? 44100 : 48000;
+            this.state = "suspended";
+            if (scenario === "resume") this.audioWorklet = { addModule: async () => {} };
+          }
+          async resume() {
+            throw new Error("synthetic resume failure");
+          }
+          async close() {
+            this.state = "closed";
+          }
+        };
+      },
+      { url: `ws://127.0.0.1:${apiPort}`, scenario },
+    );
+    await unsupportedPage.goto(`http://127.0.0.1:${webPort}`);
+    await unsupportedPage.getByRole("button", { name: "音声を有効化" }).click();
+    await unsupportedPage.getByText(new RegExp(expected)).waitFor();
+    assert.equal(
+      await unsupportedPage.getByRole("button", { name: "音声を有効化" }).isEnabled(),
+      true,
+    );
+    await unsupportedPage.getByText("API 接続中").waitFor();
+    await unsupportedPage.close();
+  }
 
   assert.equal(await page.locator(".measure[data-measure-id]").count(), 12);
   assert.equal(await page.locator(".score-row").count(), 1);
@@ -303,7 +397,7 @@ try {
     "a note lasting several bars remains visible in each crossed measure",
   );
   assert.ok(state.commands.some((command) => command.type === "listMeasures"));
-  assert.ok(state.commands.filter((command) => command.type === "getMeasure").length === 12);
+  assert.ok(state.commands.filter((command) => command.type === "getMeasure").length >= 12);
   assert.ok(state.commands.every((command) => !("requestId" in command)));
   assert.equal(
     await page.locator(".note[data-active='true']").count(),

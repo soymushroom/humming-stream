@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ScoreApi, ScoreApiError, isPlaybackStatus } from "./api";
+import { PcmClient, type PcmState } from "../../web-audio/src/pcm-client.js";
+import workletUrl from "../../web-audio/src/pcm-worklet.js?worker&url";
 import {
   articulationMark,
   beatsPerMeasure,
@@ -43,6 +45,8 @@ function stateLabel(state: PlaybackState | null, unavailableMessage: string): st
 
 function App() {
   const apiRef = useRef<ScoreApi | null>(null);
+  const pcmRef = useRef<PcmClient | null>(null);
+  const [pcmState, setPcmState] = useState<PcmState>({ state: "stopped" });
   const canvasRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const programmaticScroll = useRef(false);
@@ -64,6 +68,19 @@ function App() {
   const [following, setFollowing] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const pcm = new PcmClient({
+      url: window.__SCORE_WS_URL__ ?? "ws://127.0.0.1:8765",
+      workletUrl,
+      onState: setPcmState,
+    });
+    pcmRef.current = pcm;
+    return () => {
+      pcmRef.current = null;
+      void pcm.stop();
+    };
+  }, []);
 
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
@@ -482,6 +499,41 @@ function App() {
           {connected ? "API 接続中" : "API 未接続"}
         </div>
       </header>
+
+      <section className="audio-controls" aria-label="音声接続">
+        <button
+          type="button"
+          onClick={() => {
+            void pcmRef.current?.start().catch(() => {});
+          }}
+          disabled={["connecting", "subscribed", "receiving", "recovering"].includes(
+            pcmState.state,
+          )}
+        >
+          音声を有効化
+        </button>
+        <button
+          type="button"
+          onClick={() => void pcmRef.current?.stop()}
+          disabled={["stopped", "error"].includes(pcmState.state)}
+        >
+          音声を切断
+        </button>
+        <span role="status" aria-live="polite">
+          音声:{" "}
+          {
+            {
+              stopped: "切断中",
+              connecting: "接続中",
+              subscribed: "購読承認済み（データ待ち）",
+              receiving: "PCM受信中",
+              recovering: `復旧中 (${pcmState.attempt ?? 0}/${pcmState.maxAttempts ?? 3})`,
+              error: `エラー: ${pcmState.message ?? "音声開始に失敗しました"}。音声を有効化して再試行してください`,
+            }[pcmState.state]
+          }
+        </span>
+        <small>PCM受信は譜面の再生や可聴音を保証しません。</small>
+      </section>
 
       <section className="transport-summary" aria-label="再生状態">
         <div className="summary-item">
