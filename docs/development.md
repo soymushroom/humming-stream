@@ -20,6 +20,17 @@ vp run build
 
 `vp install` も通常のロック済み導入に使えます。CIではlockfileのずれを拒否するため `--frozen-lockfile` を指定します。ビルドは `web-ui/dist` と `build-vp/Release/humming_vst_host.exe` を生成し、score-onlyサーバーは含みません。初回CMake configureにはネットワーク接続が必要です。`build-vp` は専用キャッシュであり、既存の `build` やprojectデータは削除しません。
 
+## Lintとフォーマット
+
+ルートで固定依存を導入後、次を実行します。検査はファイルを変更せず、問題があれば失敗します。
+
+```powershell
+vp run lint
+vp run format:check
+```
+
+自動修正は明示的に `vp run lint:fix`、整形は `vp run format` で実行します。対象はルートのJavaScript・TypeScript・JSON設定と `pnpm-workspace.yaml`、`scripts` と `web-ui` のJavaScript・TypeScript・JSONです。C++、Markdown、生成物、依存物、および独立した `web-audio` は対象外です。CIも同じ読み取り専用の検査を実行します。
+
 ## Backendの個別buildとtest
 
 `humming_stream_server.exe` はscore-onlyサーバーです。VST、再生エンジン、PCMはありません。VSTホストとは別のDB所有プロセスであり、実行中のホストへの中継ではありません。起動例とAPI上の制約は[backend README](../vst-host-server/README.md)を参照してください。

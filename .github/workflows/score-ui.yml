@@ -42,7 +42,7 @@ jobs:
             $changed = @(git diff --name-only @diffArgs)
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine changed paths.' }
             $run = $null -ne ($changed | Where-Object {
-              $_ -notmatch '\.md$' -and $_ -match '^(scripts/|web-ui/|vst-host-server/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|\.gitignore$|\.github/workflows/score-ui\.yml$)'
+              $_ -notmatch '\.md$' -and $_ -match '^(scripts/|web-ui/|vst-host-server/|[^/]+\.(?:[cm]?[jt]s|[jt]sx|jsonc?)$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|\.gitignore$|\.gitattributes$|\.github/workflows/score-ui\.yml$)'
             } | Select-Object -First 1)
           }
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -64,6 +64,12 @@ jobs:
       - name: Install locked dependencies
         if: steps.scope.outputs.run == 'true'
         run: vp install --frozen-lockfile
+      - name: Lint
+        if: steps.scope.outputs.run == 'true'
+        run: vp run lint
+      - name: Check formatting
+        if: steps.scope.outputs.run == 'true'
+        run: vp run format:check
       - name: Build UI and VST host Release
         if: steps.scope.outputs.run == 'true'
         run: vp run build

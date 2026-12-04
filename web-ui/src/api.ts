@@ -56,7 +56,10 @@ export class ScoreApi {
   reconnect(): void {
     if (this.stopped) return;
     if (this.socket) {
-      this.abandon(this.socket, new ScoreApiError("状態を再取得するため接続を更新しました", "ConnectionClosed"));
+      this.abandon(
+        this.socket,
+        new ScoreApiError("状態を再取得するため接続を更新しました", "ConnectionClosed"),
+      );
     } else {
       this.scheduleReconnect();
     }
@@ -68,10 +71,7 @@ export class ScoreApi {
     return () => this.listeners.delete(listener);
   }
 
-  send(
-    type: string,
-    args: Record<string, unknown> = {},
-  ): Promise<Record<string, unknown>> {
+  send(type: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       if (!this.connected || !this.socket) {
         reject(new ScoreApiError("未接続のため操作は送信されませんでした", "ConnectionClosed"));
@@ -94,14 +94,19 @@ export class ScoreApi {
       const listed = page.measures.map(normalizeMeasure);
       for (let offset = 0; offset < listed.length; offset += 8) {
         const batch = listed.slice(offset, offset + 8);
-        const detailed = await Promise.all(batch.map(async (measure) => {
-          const response = await this.send("getMeasure", { measureId: measure.id });
-          const detail = normalizeMeasure(response.measure);
-          if (detail.id !== measure.id || detail.orderKey !== measure.orderKey) {
-            throw new ScoreApiError("Measure changed while loading the score", "RevisionConflict");
-          }
-          return detail;
-        }));
+        const detailed = await Promise.all(
+          batch.map(async (measure) => {
+            const response = await this.send("getMeasure", { measureId: measure.id });
+            const detail = normalizeMeasure(response.measure);
+            if (detail.id !== measure.id || detail.orderKey !== measure.orderKey) {
+              throw new ScoreApiError(
+                "Measure changed while loading the score",
+                "RevisionConflict",
+              );
+            }
+            return detail;
+          }),
+        );
         measures.push(...detailed);
       }
       afterOrderKey = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
@@ -131,7 +136,9 @@ export class ScoreApi {
           const value = JSON.parse(String(event.data)) as Record<string, unknown>;
           const error = (value as ApiErrorPayload).error;
           if (error) {
-            pending.reject(new ScoreApiError(error.message ?? error.code ?? "API error", error.code));
+            pending.reject(
+              new ScoreApiError(error.message ?? error.code ?? "API error", error.code),
+            );
           } else {
             pending.resolve(value);
           }
@@ -154,7 +161,10 @@ export class ScoreApi {
     this.socket = null;
     this.setConnected(false);
     this.failPending(
-      new ScoreApiError("接続が切断されました。送信済み操作の結果は不明です。再接続後に状態を確認してください", "ConnectionClosed"),
+      new ScoreApiError(
+        "接続が切断されました。送信済み操作の結果は不明です。再接続後に状態を確認してください",
+        "ConnectionClosed",
+      ),
       new ScoreApiError("接続が切断され、未送信の操作は取り消されました", "ConnectionClosed"),
     );
     this.scheduleReconnect();
@@ -164,7 +174,10 @@ export class ScoreApi {
     if (this.socket !== socket) return;
     this.socket = null;
     this.setConnected(false);
-    this.failPending(error, new ScoreApiError("接続が切断され、未送信の操作は取り消されました", "ConnectionClosed"));
+    this.failPending(
+      error,
+      new ScoreApiError("接続が切断され、未送信の操作は取り消されました", "ConnectionClosed"),
+    );
     socket.close();
     this.scheduleReconnect();
   }
@@ -183,19 +196,25 @@ export class ScoreApi {
     const socket = this.socket;
     const timer = window.setTimeout(() => {
       if (this.pending?.reject !== next.reject) return;
-      this.abandon(socket, new ScoreApiError(
-        "応答がタイムアウトしました。送信済み操作の結果は不明です。再接続後に状態を確認してください",
-        "Timeout",
-      ));
+      this.abandon(
+        socket,
+        new ScoreApiError(
+          "応答がタイムアウトしました。送信済み操作の結果は不明です。再接続後に状態を確認してください",
+          "Timeout",
+        ),
+      );
     }, 10000);
     this.pending = { ...next, timer };
     try {
       socket.send(JSON.stringify(next.command));
     } catch {
-      this.abandon(socket, new ScoreApiError(
-        "送信に失敗しました。操作結果を確認してから再操作してください",
-        "ConnectionClosed",
-      ));
+      this.abandon(
+        socket,
+        new ScoreApiError(
+          "送信に失敗しました。操作結果を確認してから再操作してください",
+          "ConnectionClosed",
+        ),
+      );
     }
   }
 
@@ -216,27 +235,33 @@ export class ScoreApi {
 }
 
 export function isPlaybackStatus(value: Record<string, unknown>): value is PlaybackStatus {
-  const validPosition = (position: unknown) => position === null || (
-    typeof position === "object" && position !== null &&
-    typeof (position as Record<string, unknown>).measureId === "string" &&
-    typeof (position as Record<string, unknown>).beatOffset === "string"
-  );
+  const validPosition = (position: unknown) =>
+    position === null ||
+    (typeof position === "object" &&
+      position !== null &&
+      typeof (position as Record<string, unknown>).measureId === "string" &&
+      typeof (position as Record<string, unknown>).beatOffset === "string");
   const failure = value.lastError;
-  const validFailure = failure === null || (
-    typeof failure === "object" && failure !== null &&
-    typeof (failure as Record<string, unknown>).code === "string" &&
-    typeof (failure as Record<string, unknown>).message === "string" &&
-    ((failure as Record<string, unknown>).revision === null ||
-      Number.isInteger((failure as Record<string, unknown>).revision)) &&
-    validPosition((failure as Record<string, unknown>).position) &&
-    Array.isArray((failure as Record<string, unknown>).details) &&
-    ((failure as Record<string, unknown>).details as unknown[]).every((item) => {
-      if (typeof item !== "object" || item === null) return false;
-      const detail = item as Record<string, unknown>;
-      return typeof detail.measureId === "string" && typeof detail.reason === "string" &&
-        (detail.noteIndex === undefined || (Number.isInteger(detail.noteIndex) && (detail.noteIndex as number) >= 0));
-    })
-  );
+  const validFailure =
+    failure === null ||
+    (typeof failure === "object" &&
+      failure !== null &&
+      typeof (failure as Record<string, unknown>).code === "string" &&
+      typeof (failure as Record<string, unknown>).message === "string" &&
+      ((failure as Record<string, unknown>).revision === null ||
+        Number.isInteger((failure as Record<string, unknown>).revision)) &&
+      validPosition((failure as Record<string, unknown>).position) &&
+      Array.isArray((failure as Record<string, unknown>).details) &&
+      ((failure as Record<string, unknown>).details as unknown[]).every((item) => {
+        if (typeof item !== "object" || item === null) return false;
+        const detail = item as Record<string, unknown>;
+        return (
+          typeof detail.measureId === "string" &&
+          typeof detail.reason === "string" &&
+          (detail.noteIndex === undefined ||
+            (Number.isInteger(detail.noteIndex) && (detail.noteIndex as number) >= 0))
+        );
+      }));
   return (
     ["Playing", "Paused", "Stopped", "WaitingForData"].includes(String(value.state)) &&
     validPosition(value.position) &&

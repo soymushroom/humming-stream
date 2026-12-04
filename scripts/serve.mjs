@@ -18,7 +18,9 @@ const uiStopTimeoutMs = 5_000;
 // after CLI completion. A logging failure must never end an active capture.
 const outputFailures = new WeakMap();
 for (const stream of [process.stdout, process.stderr]) {
-  stream.on("error", (error) => { outputFailures.set(stream, error); });
+  stream.on("error", (error) => {
+    outputFailures.set(stream, error);
+  });
 }
 
 function writeOutputSafely(stream, text) {
@@ -54,8 +56,10 @@ export function parseServeArgs(argv) {
 
 function isWithin(parent, candidate) {
   const relative = path.relative(parent, candidate);
-  return relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
 }
 
 async function realpathWithMissingTail(target, fs) {
@@ -86,23 +90,31 @@ async function requirePath(fs, target, label, directory = false) {
   }
 }
 
-export async function resolveServePaths(options, {
-  repositoryRoot = root,
-  platform = process.platform,
-  fs = { mkdir, realpath, stat },
-} = {}) {
+export async function resolveServePaths(
+  options,
+  { repositoryRoot = root, platform = process.platform, fs = { mkdir, realpath, stat } } = {},
+) {
   if (platform !== "win32") throw new Error("vp run serve is supported on Windows only.");
 
   const repo = await fs.realpath(repositoryRoot);
   const host = path.join(repositoryRoot, "build-vp", "Release", "humming_vst_host.exe");
   const vite = path.join(repositoryRoot, "web-ui", "node_modules", "vite-plus", "bin", "vp");
-  const defaultProfile = path.join(repositoryRoot, "vst-host-server", "instruments", "hummingbird.yaml");
+  const defaultProfile = path.join(
+    repositoryRoot,
+    "vst-host-server",
+    "instruments",
+    "hummingbird.yaml",
+  );
   const profile = path.resolve(repositoryRoot, options.profile ?? defaultProfile);
   const plugin = options.plugin == null ? null : path.resolve(repositoryRoot, options.plugin);
   const project = path.resolve(repositoryRoot, options.project ?? path.join("projects", "default"));
   const ignoredProjects = path.join(repo, "projects");
 
-  await requirePath(fs, host, "Release VST host (run `vp run build` explicitly; serve never builds)");
+  await requirePath(
+    fs,
+    host,
+    "Release VST host (run `vp run build` explicitly; serve never builds)",
+  );
   await requirePath(fs, vite, "Vite dependencies (run `vp install --frozen-lockfile`)");
   await requirePath(fs, profile, "Hummingbird profile");
   if (plugin) await requirePath(fs, plugin, "VST3 plugin", true);
@@ -111,20 +123,26 @@ export async function resolveServePaths(options, {
     throw new Error("The project directory cannot be the repository root or one of its parents.");
   }
   if (isWithin(repo, project) && !isWithin(ignoredProjects, project)) {
-    throw new Error("Projects inside the repository must be under the ignored projects\\ directory.");
+    throw new Error(
+      "Projects inside the repository must be under the ignored projects\\ directory.",
+    );
   }
   const canonicalProject = await realpathWithMissingTail(project, fs);
   if (isWithin(canonicalProject, repo)) {
     throw new Error("The project directory cannot be the repository root or one of its parents.");
   }
   if (isWithin(repo, canonicalProject) && !isWithin(ignoredProjects, canonicalProject)) {
-    throw new Error("Projects inside the repository must be under the ignored projects\\ directory.");
+    throw new Error(
+      "Projects inside the repository must be under the ignored projects\\ directory.",
+    );
   }
   await fs.mkdir(project, { recursive: true });
   const realProject = await fs.realpath(project);
   await requirePath(fs, realProject, "Project", true);
   if (isWithin(repo, realProject) && !isWithin(ignoredProjects, realProject)) {
-    throw new Error("Projects inside the repository must be under the ignored projects\\ directory.");
+    throw new Error(
+      "Projects inside the repository must be under the ignored projects\\ directory.",
+    );
   }
   if (isWithin(realProject, repo)) {
     throw new Error("The project directory cannot be the repository root or one of its parents.");
@@ -148,10 +166,16 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     unexpectedDuringStop: null,
     stopRequested: false,
     outputReleased: false,
-    exitPromise: new Promise((resolve) => { resolveExit = resolve; }),
-    completionPromise: new Promise((resolve) => { resolveCompletion = resolve; }),
+    exitPromise: new Promise((resolve) => {
+      resolveExit = resolve;
+    }),
+    completionPromise: new Promise((resolve) => {
+      resolveCompletion = resolve;
+    }),
     readyPromise: readyMarker
-      ? new Promise((resolve) => { resolveReady = resolve; })
+      ? new Promise((resolve) => {
+          resolveReady = resolve;
+        })
       : Promise.resolve(),
   };
   const markOutputEnd = () => {
@@ -212,8 +236,11 @@ function describeOutcome(outcome) {
 }
 
 function failedOutcome(outcome, allowSignal = false) {
-  return outcome?.error || (!allowSignal && outcome?.signal != null) ||
-    (outcome?.code !== undefined && outcome.code !== null && outcome.code !== 0);
+  return (
+    outcome?.error ||
+    (!allowSignal && outcome?.signal != null) ||
+    (outcome?.code !== undefined && outcome.code !== null && outcome.code !== 0)
+  );
 }
 
 function missingHostCompletion(outcome, life) {
@@ -224,7 +251,8 @@ async function waitForUi(life, { signal, probeUi, timeoutMs }) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new Error("Startup interrupted.");
-    if (life.outcome) throw new Error(`UI exited before it was ready (${describeOutcome(life.outcome)}).`);
+    if (life.outcome)
+      throw new Error(`UI exited before it was ready (${describeOutcome(life.outcome)}).`);
     if (await probeUi()) return;
     await delay(150, undefined, { signal }).catch(() => {
       if (signal?.aborted) throw new Error("Startup interrupted.");
@@ -237,7 +265,10 @@ async function waitForHost(life, { signal, timeoutMs, uiLife }) {
   let timer;
   let onAbort;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`VST host did not become ready within ${timeoutMs / 1000} seconds.`)), timeoutMs);
+    timer = setTimeout(
+      () => reject(new Error(`VST host did not become ready within ${timeoutMs / 1000} seconds.`)),
+      timeoutMs,
+    );
   });
   const exited = life.exitPromise.then((outcome) => {
     throw new Error(`VST host exited before it was ready (${describeOutcome(outcome)}).`);
@@ -247,14 +278,15 @@ async function waitForHost(life, { signal, timeoutMs, uiLife }) {
   });
   const aborted = signal
     ? new Promise((_, reject) => {
-      onAbort = () => reject(new Error("Startup interrupted."));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    })
+        onAbort = () => reject(new Error("Startup interrupted."));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      })
     : new Promise(() => {});
   try {
     await Promise.race([life.readyPromise, exited, uiExited, timeout, aborted]);
-    if (life.outcome) throw new Error(`VST host exited before it was ready (${describeOutcome(life.outcome)}).`);
+    if (life.outcome)
+      throw new Error(`VST host exited before it was ready (${describeOutcome(life.outcome)}).`);
   } finally {
     clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -267,7 +299,9 @@ async function waitForExit(life, timeoutMs) {
   try {
     return await Promise.race([
       life.exitPromise,
-      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -280,7 +314,9 @@ async function waitForHostCompletion(life, timeoutMs) {
   try {
     await Promise.race([
       life.completionPromise,
-      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -336,7 +372,10 @@ async function stopHost(life, dependencies, startupCleanup = false) {
           life.child.stdin.write("stop\n", (cause) => resolve(cause ?? null));
         }),
         new Promise((resolve) => {
-          writeTimer = setTimeout(() => resolve(new Error("host control pipe write timed out")), dependencies.hostControlWriteTimeoutMs);
+          writeTimer = setTimeout(
+            () => resolve(new Error("host control pipe write timed out")),
+            dependencies.hostControlWriteTimeoutMs,
+          );
         }),
       ]);
       if (writeResult) life.controlError ??= writeResult;
@@ -370,7 +409,9 @@ async function stopHost(life, dependencies, startupCleanup = false) {
     await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
   if (outcome) releaseHostOutput(life);
   if (missingHostCompletion(outcome, life))
-    error = [error, "VST host exited without confirming successful state save and close."].filter(Boolean).join(" ");
+    error = [error, "VST host exited without confirming successful state save and close."]
+      .filter(Boolean)
+      .join(" ");
   return { outcome, error };
 }
 
@@ -430,11 +471,17 @@ export async function startServe(options, dependencies = {}) {
   let ui;
   let host;
   try {
-    if (await deps.probeUi()) throw new Error(`${uiUrl} is already in use; no processes were started.`);
+    if (await deps.probeUi())
+      throw new Error(`${uiUrl} is already in use; no processes were started.`);
     ui = makeChild(
       process.execPath,
       [paths.vite, "dev", "--host", "127.0.0.1", "--strictPort"],
-      { cwd: path.join(paths.repositoryRoot, "web-ui"), stdio: "inherit", windowsHide: true, detached: true },
+      {
+        cwd: path.join(paths.repositoryRoot, "web-ui"),
+        stdio: "inherit",
+        windowsHide: true,
+        detached: true,
+      },
       deps,
     );
     await waitForUi(ui, { signal, probeUi: deps.probeUi, timeoutMs: deps.uiStartTimeoutMs });
@@ -442,7 +489,13 @@ export async function startServe(options, dependencies = {}) {
     state = "starting-host";
     host = makeChild(
       paths.host,
-      ["--serve", "--controlled-shutdown", "--profile", paths.profile, ...(paths.plugin ? ["--plugin", paths.plugin] : [])],
+      [
+        "--serve",
+        "--controlled-shutdown",
+        "--profile",
+        paths.profile,
+        ...(paths.plugin ? ["--plugin", paths.plugin] : []),
+      ],
       { cwd: paths.project, stdio: ["pipe", "pipe", "inherit"], windowsHide: true, detached: true },
       deps,
       hostReadyMarker,
@@ -458,10 +511,14 @@ export async function startServe(options, dependencies = {}) {
   }
 
   let resolveDone;
-  const done = new Promise((resolve) => { resolveDone = resolve; });
+  const done = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
   let stopPromise = null;
   const controller = {
-    get state() { return state; },
+    get state() {
+      return state;
+    },
     project: paths.project,
     done,
     requestStop(confirmed) {
@@ -481,7 +538,9 @@ export async function startServe(options, dependencies = {}) {
         }
         if (!stopped.outcome) errors.push("VST host process could not be confirmed stopped.");
         if (ui.unexpectedDuringStop)
-          errors.push(`Web UI exited unexpectedly during host shutdown (${describeOutcome(ui.unexpectedDuringStop)}).`);
+          errors.push(
+            `Web UI exited unexpectedly during host shutdown (${describeOutcome(ui.unexpectedDuringStop)}).`,
+          );
         const uiStopped = await stopUi(ui, deps);
         if (uiStopped.forced) errors.push("Web UI required forced termination.");
         if (!uiStopped.outcome) errors.push("Web UI process could not be confirmed stopped.");
@@ -532,7 +591,10 @@ export async function startServe(options, dependencies = {}) {
 
 function askToStop(signal) {
   if (!process.stdin.isTTY) {
-    writeOutputSafely(process.stderr, "Cannot confirm shutdown without an interactive terminal; both services are still running.\n");
+    writeOutputSafely(
+      process.stderr,
+      "Cannot confirm shutdown without an interactive terminal; both services are still running.\n",
+    );
     return Promise.resolve(false);
   }
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
@@ -560,13 +622,16 @@ function askToStop(signal) {
 }
 
 function printHelp() {
-  writeOutputSafely(process.stdout, [
-    "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path>]",
-    "Paths are resolved from the repository root; the default project is projects/default.",
-    "The Release host must already exist at build-vp/Release/humming_vst_host.exe.",
-    "The command never builds, deletes project data, or starts Kontakt's GUI.",
-    "",
-  ].join("\n"));
+  writeOutputSafely(
+    process.stdout,
+    [
+      "Usage: vp run serve [-- --project <path> --plugin <VST3 path> --profile <path>]",
+      "Paths are resolved from the repository root; the default project is projects/default.",
+      "The Release host must already exist at build-vp/Release/humming_vst_host.exe.",
+      "The command never builds, deletes project data, or starts Kontakt's GUI.",
+      "",
+    ].join("\n"),
+  );
 }
 
 export async function runServeCli(argv, dependencies = {}) {
@@ -580,7 +645,8 @@ export async function runServeCli(argv, dependencies = {}) {
   }
   const abort = new AbortController();
   const signalEmitter = dependencies.signalEmitter ?? process;
-  const writeOutput = dependencies.writeOutput ?? ((text) => writeOutputSafely(process.stdout, text));
+  const writeOutput =
+    dependencies.writeOutput ?? ((text) => writeOutputSafely(process.stdout, text));
   const writeError = dependencies.writeError ?? ((text) => writeOutputSafely(process.stderr, text));
   let controller = null;
   let prompting = false;
@@ -616,9 +682,12 @@ export async function runServeCli(argv, dependencies = {}) {
       ...dependencies,
       signal: abort.signal,
       onLifecycleFailure: () => confirmationAbort?.abort(),
-      onHostStopTimeout: dependencies.onHostStopTimeout ?? ((message) => writeError(`${message}\n`)),
+      onHostStopTimeout:
+        dependencies.onHostStopTimeout ?? ((message) => writeError(`${message}\n`)),
     });
-    writeOutput(`UI and headless VST host are ready at ${uiUrl} (project: ${controller.project}). Press Ctrl+C to request shutdown.\n`);
+    writeOutput(
+      `UI and headless VST host are ready at ${uiUrl} (project: ${controller.project}). Press Ctrl+C to request shutdown.\n`,
+    );
     const result = await controller.done;
     if (result.code !== 0) {
       writeError(`${result.errors.join("\n")}\n`);
@@ -632,10 +701,12 @@ export async function runServeCli(argv, dependencies = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runServeCli(process.argv.slice(2)).then((code) => {
-    process.exitCode = code;
-  }).catch((error) => {
-    writeOutputSafely(process.stderr, `${error.message}\n`);
-    process.exitCode = 1;
-  });
+  runServeCli(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      writeOutputSafely(process.stderr, `${error.message}\n`);
+      process.exitCode = 1;
+    });
 }

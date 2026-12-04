@@ -11,39 +11,42 @@ const measures = Array.from({ length: 12 }, (_, index) => {
     id: `m-${number}`,
     orderKey: `order-${number}`,
     timeSignature: "4/4",
-    notes: index === 0
-      ? [
-          {
-            beatOffset: "0/1",
-            duration: "1/4",
-            kind: "singleNote",
-            notation: "C4",
-            articulation: "normal",
-          },
-          {
-            beatOffset: "2/1",
-            duration: "10/1",
-            kind: "chord",
-            notation: "C",
-            articulation: "strumDown",
-          },
-          {
-            beatOffset: "1/2",
-            duration: "1/2",
-            kind: "singleNote",
-            notation: "E4",
-            articulation: "normal",
-          },
-        ]
-      : index === 4
-        ? [{
-            beatOffset: "1/1",
-            duration: "1/1",
-            kind: "chord",
-            notation: "Am",
-            articulation: "normal",
-          }]
-        : [],
+    notes:
+      index === 0
+        ? [
+            {
+              beatOffset: "0/1",
+              duration: "1/4",
+              kind: "singleNote",
+              notation: "C4",
+              articulation: "normal",
+            },
+            {
+              beatOffset: "2/1",
+              duration: "10/1",
+              kind: "chord",
+              notation: "C",
+              articulation: "strumDown",
+            },
+            {
+              beatOffset: "1/2",
+              duration: "1/2",
+              kind: "singleNote",
+              notation: "E4",
+              articulation: "normal",
+            },
+          ]
+        : index === 4
+          ? [
+              {
+                beatOffset: "1/1",
+                duration: "1/1",
+                kind: "chord",
+                notation: "Am",
+                articulation: "normal",
+              },
+            ]
+          : [],
   };
 });
 
@@ -100,9 +103,8 @@ apiServer.on("connection", (socket) => {
         const page = measures.slice(start, start + 4);
         reply({
           measures: page,
-          nextCursor: start + page.length < measures.length
-            ? page.at(-1)?.orderKey ?? null
-            : null,
+          nextCursor:
+            start + page.length < measures.length ? (page.at(-1)?.orderKey ?? null) : null,
         });
         break;
       }
@@ -133,9 +135,16 @@ apiServer.on("connection", (socket) => {
             if (socket.readyState === socket.OPEN) reply(state.playback);
           }, delay);
         } else {
-          reply(state.playbackUnavailable
-            ? { error: { code: "PlaybackUnavailable", message: "playback engine is not implemented" } }
-            : state.playback);
+          reply(
+            state.playbackUnavailable
+              ? {
+                  error: {
+                    code: "PlaybackUnavailable",
+                    message: "playback engine is not implemented",
+                  },
+                }
+              : state.playback,
+          );
         }
         break;
       case "getTempoMap":
@@ -166,7 +175,10 @@ apiServer.on("connection", (socket) => {
         reply({});
         break;
       case "skipPlayback": {
-        const current = Math.max(0, measureIndex(state.playback.position?.measureId ?? measures[0].id));
+        const current = Math.max(
+          0,
+          measureIndex(state.playback.position?.measureId ?? measures[0].id),
+        );
         const delta = command.direction === "next" ? command.measureCount : -command.measureCount;
         const destination = Math.max(0, Math.min(measures.length - 1, current + delta));
         state.playback = {
@@ -203,9 +215,10 @@ apiServer.on("connection", (socket) => {
             measureId: measures[0].id,
             beatOffset: "0/1",
           };
-          state.tempoPoints = state.tempoPoints.filter((point) =>
-            point.position.measureId !== position.measureId ||
-            point.position.beatOffset !== position.beatOffset,
+          state.tempoPoints = state.tempoPoints.filter(
+            (point) =>
+              point.position.measureId !== position.measureId ||
+              point.position.beatOffset !== position.beatOffset,
           );
           state.tempoPoints.push({ position, bpm: command.bpm });
           state.playback = { ...state.playback, revision: state.playback.revision + 1 };
@@ -236,14 +249,16 @@ try {
     process.env.CHROME_PATH,
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  ].filter(Boolean).find((candidate) => {
-    try {
-      accessSync(candidate, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  ]
+    .filter(Boolean)
+    .find((candidate) => {
+      try {
+        accessSync(candidate, constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
   assert.ok(chromePath, "Chrome or Edge must be installed for isolated browser tests");
 
   browser = await chromium.launchPersistentContext(profilePath, {
@@ -255,15 +270,12 @@ try {
   const page = await browser.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
-  await page.addInitScript(
-    (url) => {
-      window.__SCORE_WS_URL__ = url;
-      const originalSetTimeout = window.setTimeout.bind(window);
-      window.setTimeout = (callback, delay, ...args) =>
-        originalSetTimeout(callback, delay === 10000 ? 1000 : delay, ...args);
-    },
-    `ws://127.0.0.1:${apiPort}`,
-  );
+  await page.addInitScript((url) => {
+    window.__SCORE_WS_URL__ = url;
+    const originalSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) =>
+      originalSetTimeout(callback, delay === 10000 ? 1000 : delay, ...args);
+  }, `ws://127.0.0.1:${apiPort}`);
   await page.goto(`http://127.0.0.1:${webPort}`, { waitUntil: "networkidle" });
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
@@ -271,7 +283,10 @@ try {
   assert.equal(await page.locator(".measure[data-measure-id]").count(), 12);
   assert.equal(await page.locator(".score-row").count(), 1);
   assert.equal(await page.getByText("96 BPM").count(), 1);
-  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).getAttribute("aria-label"), "再生");
+  assert.equal(
+    await page.getByRole("button", { name: "再生", exact: true }).getAttribute("aria-label"),
+    "再生",
+  );
   const playheadPosition = await page.locator(".playhead").evaluate((line) => {
     const canvas = document.querySelector(".score-canvas").getBoundingClientRect();
     return (line.getBoundingClientRect().left - canvas.left) / canvas.width;
@@ -290,12 +305,21 @@ try {
   assert.ok(state.commands.some((command) => command.type === "listMeasures"));
   assert.ok(state.commands.filter((command) => command.type === "getMeasure").length === 12);
   assert.ok(state.commands.every((command) => !("requestId" in command)));
-  assert.equal(await page.locator(".note[data-active='true']").count(), 0,
-    "an unknown playback position must not activate notes at score start");
-  assert.equal(await page.locator(".measure[data-current='true']").count(), 0,
-    "an unknown playback position must not mark the first measure current");
-  assert.equal(await page.locator(".score-row[data-active='true']").count(), 0,
-    "an unknown playback position must not mark a row active");
+  assert.equal(
+    await page.locator(".note[data-active='true']").count(),
+    0,
+    "an unknown playback position must not activate notes at score start",
+  );
+  assert.equal(
+    await page.locator(".measure[data-current='true']").count(),
+    0,
+    "an unknown playback position must not mark the first measure current",
+  );
+  assert.equal(
+    await page.locator(".score-row[data-active='true']").count(),
+    0,
+    "an unknown playback position must not mark a row active",
+  );
 
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await page.getByText("再生中").waitFor();
@@ -328,13 +352,24 @@ try {
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "停止", exact: true }).isEnabled(), true);
-  const startsBeforeErrorKey = state.commands.filter((command) => command.type === "startPlayback").length;
-  await page.evaluate(() => { document.body.tabIndex = -1; document.body.focus(); });
+  const startsBeforeErrorKey = state.commands.filter(
+    (command) => command.type === "startPlayback",
+  ).length;
+  await page.evaluate(() => {
+    document.body.tabIndex = -1;
+    document.body.focus();
+  });
   await page.keyboard.press("Space");
-  assert.equal(state.commands.filter((command) => command.type === "startPlayback").length, startsBeforeErrorKey);
+  assert.equal(
+    state.commands.filter((command) => command.type === "startPlayback").length,
+    startsBeforeErrorKey,
+  );
   await page.getByRole("button", { name: "停止", exact: true }).click();
-  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true,
-    "stop acknowledgement alone must not clear the error");
+  assert.equal(
+    await page.getByRole("button", { name: "再生", exact: true }).isDisabled(),
+    true,
+    "stop acknowledgement alone must not clear the error",
+  );
   state.playback = { ...state.playback, lastError: null };
   await page.waitForFunction(() => !document.querySelector('[aria-label="再生"]').disabled);
 
@@ -347,11 +382,15 @@ try {
     ["8小節進む", "next", 8],
   ]) {
     if (label === "8小節進む") state.delayStatusAfterSkip = 300;
-    const skipsBeforeClick = state.commands.filter((command) => command.type === "skipPlayback").length;
+    const skipsBeforeClick = state.commands.filter(
+      (command) => command.type === "skipPlayback",
+    ).length;
     await page.getByRole("button", { name: label }).click();
-    assert.deepEqual(await waitForSkipAfter(skipsBeforeClick),
+    assert.deepEqual(
+      await waitForSkipAfter(skipsBeforeClick),
       { type: "skipPlayback", direction, measureCount: count },
-      `the ${label} command is sent with the API's exact arguments`);
+      `the ${label} command is sent with the API's exact arguments`,
+    );
   }
   await page.waitForFunction(() => !document.querySelector('[aria-label="1小節戻る"]').disabled);
   const skipsBeforeKey = state.commands.filter((command) => command.type === "skipPlayback").length;
@@ -401,15 +440,21 @@ try {
   await horizontalScroll.hover();
   await page.mouse.wheel(350, 0);
   await page.waitForFunction(() => document.querySelector(".row-scroll").scrollLeft > 0);
-  assert.equal(await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"), "false");
+  assert.equal(
+    await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"),
+    "false",
+  );
   await page.getByRole("button", { name: "再生位置へ戻る" }).focus();
   await page.keyboard.press("Enter");
-  assert.equal(await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"), "true");
+  assert.equal(
+    await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"),
+    "true",
+  );
   await page.getByRole("button", { name: "8小節進む" }).click();
   await page.waitForFunction(() => document.querySelector(".row-scroll").scrollLeft > 0);
   assert.ok(await horizontalScroll.evaluate((element) => element.scrollLeft > 0));
   assert.ok(
-    await page.locator(".note[data-completed='true']").count() > 0,
+    (await page.locator(".note[data-completed='true']").count()) > 0,
     "notes whose ends are behind the playhead remain visible as played",
   );
 
@@ -418,13 +463,17 @@ try {
   await bpmInput.fill("0");
   await bpmInput.press("Enter");
   assert.equal(
-    state.commands.slice(commandsBeforeTyping).filter((command) => command.type === "setPlaybackTempo").length,
+    state.commands
+      .slice(commandsBeforeTyping)
+      .filter((command) => command.type === "setPlaybackTempo").length,
     0,
     "a non-positive BPM is rejected before it reaches the API",
   );
   await bpmInput.fill("112.5");
   assert.equal(
-    state.commands.slice(commandsBeforeTyping).filter((command) => command.type === "setPlaybackTempo").length,
+    state.commands
+      .slice(commandsBeforeTyping)
+      .filter((command) => command.type === "setPlaybackTempo").length,
     0,
     "typing alone never sends a tempo command",
   );
@@ -439,7 +488,9 @@ try {
   const staleWriteIndex = state.commands.lastIndexOf(tempoWrites.at(-2));
   const retryIndex = state.commands.lastIndexOf(tempoWrites.at(-1));
   assert.ok(
-    state.commands.slice(staleWriteIndex + 1, retryIndex).some((command) => command.type === "getPlaybackStatus"),
+    state.commands
+      .slice(staleWriteIndex + 1, retryIndex)
+      .some((command) => command.type === "getPlaybackStatus"),
     "a stale revision triggers a fresh status read before the retry",
   );
   assert.ok(tempoWrites.every((command) => !("requestId" in command)));
@@ -464,27 +515,50 @@ try {
   state.delayNextHydration = true;
   state.bumpRevisionOnHydration = true;
   await page.getByRole("button", { name: "1小節進む" }).click();
-  await page.getByRole("alert").getByText(/操作の結果は不明/).waitFor();
+  await page
+    .getByRole("alert")
+    .getByText(/操作の結果は不明/)
+    .waitFor();
   await page.getByText("API 未接続").waitFor();
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
   await page.getByText("API 接続中").waitFor();
   while (!state.releaseHydration) await new Promise((resolveWait) => setTimeout(resolveWait, 5));
-  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true,
-    "transport stays disabled until the score and current status have been reloaded");
+  assert.equal(
+    await page.getByRole("button", { name: "1小節進む" }).isDisabled(),
+    true,
+    "transport stays disabled until the score and current status have been reloaded",
+  );
   state.releaseHydration();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
   await page.getByText("m-07 · 0/1").waitFor();
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isEnabled(), true);
-  assert.match(await page.getByRole("alert").innerText(), /操作の結果は不明/,
-    "reconnection does not erase the uncertain result warning");
-  assert.equal(state.commands.slice(beforeTimeout).filter((command) =>
-    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
-  ).length, 1, "an uncertain skip is never automatically replayed");
-  assert.ok(state.commands.slice(beforeTimeout).some((command) => command.type === "listMeasures"),
-    "the score is reloaded on the new connection");
-  assert.ok(state.commands.slice(beforeTimeout).filter((command) =>
-    command.type === "listMeasures" && !command.afterOrderKey,
-  ).length >= 2, "a revision change during reloading triggers a fresh score read");
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /操作の結果は不明/,
+    "reconnection does not erase the uncertain result warning",
+  );
+  assert.equal(
+    state.commands
+      .slice(beforeTimeout)
+      .filter(
+        (command) =>
+          command.type === "skipPlayback" &&
+          command.direction === "next" &&
+          command.measureCount === 1,
+      ).length,
+    1,
+    "an uncertain skip is never automatically replayed",
+  );
+  assert.ok(
+    state.commands.slice(beforeTimeout).some((command) => command.type === "listMeasures"),
+    "the score is reloaded on the new connection",
+  );
+  assert.ok(
+    state.commands
+      .slice(beforeTimeout)
+      .filter((command) => command.type === "listMeasures" && !command.afterOrderKey).length >= 2,
+    "a revision change during reloading triggers a fresh score read",
+  );
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.getByText("m-08 · 0/1").waitFor();
   const beforeStatusTimeout = state.commands.length;
@@ -492,35 +566,65 @@ try {
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.getByText("API 未接続").waitFor();
   const statusFailureMessage = await page.getByRole("alert").innerText();
-  assert.match(statusFailureMessage, /操作は成功.*状態.*確認/,
-    "a successful skip followed by a failed status read must be reported as successful but unconfirmed");
-  assert.doesNotMatch(statusFailureMessage, /操作の結果は不明/,
-    "the UI must not imply that the already acknowledged skip has an unknown result");
+  assert.match(
+    statusFailureMessage,
+    /操作は成功.*状態.*確認/,
+    "a successful skip followed by a failed status read must be reported as successful but unconfirmed",
+  );
+  assert.doesNotMatch(
+    statusFailureMessage,
+    /操作の結果は不明/,
+    "the UI must not imply that the already acknowledged skip has an unknown result",
+  );
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
   await page.getByText("API 接続中").waitFor();
   await page.getByText("m-09 · 0/1").waitFor();
   assert.match(await page.getByRole("alert").innerText(), /操作は成功.*状態.*確認/);
-  assert.equal(state.commands.slice(beforeStatusTimeout).filter((command) =>
-    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
-  ).length, 1, "an acknowledged skip must never be automatically repeated");
+  assert.equal(
+    state.commands
+      .slice(beforeStatusTimeout)
+      .filter(
+        (command) =>
+          command.type === "skipPlayback" &&
+          command.direction === "next" &&
+          command.measureCount === 1,
+      ).length,
+    1,
+    "an acknowledged skip must never be automatically repeated",
+  );
 
   const beforeStatusError = state.commands.length;
   state.failStatusAfterSkip = true;
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.getByText("API 未接続").waitFor();
   assert.match(await page.getByRole("alert").innerText(), /操作は成功.*状態.*確認/);
-  assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true,
-    "even a status error without a transport timeout invalidates the displayed state");
+  assert.equal(
+    await page.getByRole("button", { name: "1小節進む" }).isDisabled(),
+    true,
+    "even a status error without a transport timeout invalidates the displayed state",
+  );
   await page.getByText("API 接続中").waitFor();
   await page.getByText("m-10 · 0/1").waitFor();
-  assert.equal(state.commands.slice(beforeStatusError).filter((command) =>
-    command.type === "skipPlayback" && command.direction === "next" && command.measureCount === 1,
-  ).length, 1, "a status error does not replay a successful skip");
+  assert.equal(
+    state.commands
+      .slice(beforeStatusError)
+      .filter(
+        (command) =>
+          command.type === "skipPlayback" &&
+          command.direction === "next" &&
+          command.measureCount === 1,
+      ).length,
+    1,
+    "a status error does not replay a successful skip",
+  );
   const lastError = state.playback.lastError;
   delete state.playback.lastError;
   await page.getByText("API 未接続").waitFor();
-  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true,
-    "a server without lastError cannot enable transport");
+  assert.equal(
+    await page.getByRole("button", { name: "再生", exact: true }).isDisabled(),
+    true,
+    "a server without lastError cannot enable transport",
+  );
   assert.match(await page.getByRole("alert").innerText(), /再生状態を確認できません/);
   state.playback.lastError = lastError;
   await page.getByText("API 接続中").waitFor();
@@ -529,7 +633,9 @@ try {
   await page.getByText("再生エンジン未提供").waitFor();
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
   assert.deepEqual(browserErrors, [], `browser runtime errors: ${browserErrors.join("; ")}`);
-  console.log("Browser UI tests passed: API normalization, note continuation, controls, keyboard, wrapping, follow, tempo conflict.");
+  console.log(
+    "Browser UI tests passed: API normalization, note continuation, controls, keyboard, wrapping, follow, tempo conflict.",
+  );
 } finally {
   await browser?.close();
   await vite.close();

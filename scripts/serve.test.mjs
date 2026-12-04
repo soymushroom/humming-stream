@@ -21,8 +21,14 @@ async function syntheticRoot() {
   await mkdir(path.join(root, "web-ui"), { recursive: true });
   await mkdir(path.join(root, "vst-host-server", "instruments"), { recursive: true });
   await writeFile(path.join(root, "build-vp", "Release", "humming_vst_host.exe"), "synthetic host");
-  await writeFile(path.join(root, "web-ui", "node_modules", "vite-plus", "bin", "vp"), "synthetic UI");
-  await writeFile(path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"), "synthetic profile");
+  await writeFile(
+    path.join(root, "web-ui", "node_modules", "vite-plus", "bin", "vp"),
+    "synthetic UI",
+  );
+  await writeFile(
+    path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"),
+    "synthetic profile",
+  );
   await mkdir(path.join(root, "plugins", "synthetic.vst3"), { recursive: true });
   return root;
 }
@@ -76,8 +82,8 @@ class FakeChild extends EventEmitter {
       } else {
         if (host && respondToStop && text === "stop\n")
           setTimeout(() => {
-            const acknowledge = acknowledgeStop &&
-              ((exitCode === 0 && !hostStopSignal) || acknowledgeWithSignal);
+            const acknowledge =
+              acknowledgeStop && ((exitCode === 0 && !hostStopSignal) || acknowledgeWithSignal);
             if (acknowledge && !this.acknowledgeAfterExit) {
               const chunks = this.acknowledgementChunks ?? [hostStoppedFrame];
               for (const chunk of chunks) this.stdout.emit("data", Buffer.from(chunk));
@@ -88,7 +94,7 @@ class FakeChild extends EventEmitter {
           }, stopDelayMs);
         setImmediate(() => callback?.());
       }
-        return true;
+      return true;
     };
     this.killCalls = [];
     this.killReturn = killReturn;
@@ -160,7 +166,8 @@ function fakeDependencies({
         killSignal: uiKillSignal,
       });
       children.push({ child, args, options, host });
-      if (host && !hostReady && hostExitBeforeReady) setImmediate(() => child.exitWith(hostExitCode));
+      if (host && !hostReady && hostExitBeforeReady)
+        setImmediate(() => child.exitWith(hostExitCode));
       return child;
     },
     probeUi: async () => portOccupied || uiSpawned,
@@ -176,14 +183,20 @@ function fakeDependencies({
 }
 
 test("parses serve paths and rejects duplicate or unknown options", () => {
-  assert.deepEqual(parseServeArgs(["--project", "projects/demo", "--plugin", "C:\\Plugins\\test.vst3"]), {
-    project: "projects/demo",
-    plugin: "C:\\Plugins\\test.vst3",
-    profile: null,
-    help: false,
-  });
+  assert.deepEqual(
+    parseServeArgs(["--project", "projects/demo", "--plugin", "C:\\Plugins\\test.vst3"]),
+    {
+      project: "projects/demo",
+      plugin: "C:\\Plugins\\test.vst3",
+      profile: null,
+      help: false,
+    },
+  );
   assert.equal(parseServeArgs(["--", "--profile", "profile.yaml"]).profile, "profile.yaml");
-  assert.throws(() => parseServeArgs(["--project", "one", "--project", "two"]), /only be specified once/);
+  assert.throws(
+    () => parseServeArgs(["--project", "one", "--project", "two"]),
+    /only be specified once/,
+  );
   assert.throws(() => parseServeArgs(["--unsafe"]), /Unknown option/);
 });
 
@@ -226,12 +239,20 @@ test("the launcher accepts a real pnpm-installed Vite+ UI toolchain", async () =
   const root = await syntheticRoot();
   try {
     await rm(path.join(root, "web-ui", "node_modules", "vite-plus"), { recursive: true });
-    await symlink(path.join(repo, "web-ui", "node_modules", "vite-plus"),
-      path.join(root, "web-ui", "node_modules", "vite-plus"), "junction");
-    const paths = await resolveServePaths(parseServeArgs([]), { repositoryRoot: root, platform: "win32" });
+    await symlink(
+      path.join(repo, "web-ui", "node_modules", "vite-plus"),
+      path.join(root, "web-ui", "node_modules", "vite-plus"),
+      "junction",
+    );
+    const paths = await resolveServePaths(parseServeArgs([]), {
+      repositoryRoot: root,
+      platform: "win32",
+    });
     assert.ok((await stat(paths.vite)).isFile());
     const result = spawnSync(process.execPath, [paths.vite, "dev", "--help"], {
-      cwd: path.join(repo, "web-ui"), encoding: "utf8", timeout: 30000,
+      cwd: path.join(repo, "web-ui"),
+      encoding: "utf8",
+      timeout: 30000,
     });
 
     assert.ifError(result.error);
@@ -248,8 +269,11 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
   let controller;
   try {
     await rm(path.join(root, "web-ui", "node_modules", "vite-plus"), { recursive: true });
-    await symlink(path.join(repo, "web-ui", "node_modules", "vite-plus"),
-      path.join(root, "web-ui", "node_modules", "vite-plus"), "junction");
+    await symlink(
+      path.join(repo, "web-ui", "node_modules", "vite-plus"),
+      path.join(root, "web-ui", "node_modules", "vite-plus"),
+      "junction",
+    );
     await new Promise((resolve, reject) => {
       socket.once("error", reject);
       socket.listen(0, "127.0.0.1", resolve);
@@ -258,8 +282,11 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
     await new Promise((resolve) => socket.close(resolve));
     const url = `http://127.0.0.1:${port}/`;
     const probeUi = async () => {
-      try { return (await fetch(url, { signal: AbortSignal.timeout(750) })).ok; }
-      catch { return false; }
+      try {
+        return (await fetch(url, { signal: AbortSignal.timeout(750) })).ok;
+      } catch {
+        return false;
+      }
     };
     const hostSource = `
       process.stdout.write("HUMMING_HOST_READY\\n");
@@ -273,9 +300,12 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
       probeUi,
       writeHostOutput: () => {},
       spawnProcess: (executable, args, options) => {
-        if (Array.isArray(options.stdio)) return spawn(process.execPath, ["-e", hostSource], options);
+        if (Array.isArray(options.stdio))
+          return spawn(process.execPath, ["-e", hostSource], options);
         return spawn(executable, [...args, "--port", String(port)], {
-          ...options, cwd: path.join(repo, "web-ui"), stdio: "ignore",
+          ...options,
+          cwd: path.join(repo, "web-ui"),
+          stdio: "ignore",
         });
       },
     });
@@ -306,17 +336,23 @@ test("reuses explicit project data and refuses writable source directories", asy
       /repository root/,
     );
     await assert.rejects(
-      resolveServePaths({ project: "vst-host-server" }, { repositoryRoot: root, platform: "win32" }),
+      resolveServePaths(
+        { project: "vst-host-server" },
+        { repositoryRoot: root, platform: "win32" },
+      ),
       /ignored projects/,
     );
     await assert.rejects(stat(path.join(root, "vst-host-server", "score_stream.db")));
     const alias = path.join(root, "external-link");
     await symlink(path.join(root, "vst-host-server"), alias, "junction");
     await assert.rejects(
-      resolveServePaths({ project: path.join("external-link", "not-a-project") }, {
-        repositoryRoot: root,
-        platform: "win32",
-      }),
+      resolveServePaths(
+        { project: path.join("external-link", "not-a-project") },
+        {
+          repositoryRoot: root,
+          platform: "win32",
+        },
+      ),
       /ignored projects/,
     );
     await assert.rejects(stat(path.join(root, "vst-host-server", "not-a-project")));
@@ -330,11 +366,14 @@ test("starts UI before the headless host and keeps both when shutdown is decline
   const { children, dependencies } = fakeDependencies();
   dependencies.repositoryRoot = root;
   try {
-    const controller = await startServe({
-      project: null,
-      plugin: path.join("plugins", "synthetic.vst3"),
-      profile: null,
-    }, dependencies);
+    const controller = await startServe(
+      {
+        project: null,
+        plugin: path.join("plugins", "synthetic.vst3"),
+        profile: null,
+      },
+      dependencies,
+    );
     assert.equal(controller.state, "running");
     assert.equal(children.length, 2);
     assert.equal(children[0].host, false);
@@ -347,7 +386,10 @@ test("starts UI before the headless host and keeps both when shutdown is decline
 
     assert.deepEqual(await controller.requestStop(false), { code: 0, keptRunning: true });
     assert.equal(controller.state, "running");
-    assert.deepEqual(children.map(({ child }) => child.killCalls), [[], []]);
+    assert.deepEqual(
+      children.map(({ child }) => child.killCalls),
+      [[], []],
+    );
 
     const result = await controller.requestStop(true);
     assert.deepEqual(result, { code: 0, errors: [] });
@@ -368,7 +410,9 @@ test("Ctrl+C confirmation keeps services on decline and stops them on approval",
   dependencies.writeOutput = () => {};
   dependencies.writeError = () => {};
   let ready;
-  const isReady = new Promise((resolve) => { ready = resolve; });
+  const isReady = new Promise((resolve) => {
+    ready = resolve;
+  });
   dependencies.writeOutput = (text) => {
     if (text.includes("are ready")) ready();
   };
@@ -380,7 +424,10 @@ test("Ctrl+C confirmation keeps services on decline and stops them on approval",
     signals.emit("SIGINT");
     while (confirmations === 0) await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(children.map(({ child }) => child.killCalls), [[], []]);
+    assert.deepEqual(
+      children.map(({ child }) => child.killCalls),
+      [[], []],
+    );
     assert.deepEqual(children[1].child.stdin.writes, []);
 
     signals.emit("SIGINT");
@@ -463,7 +510,9 @@ test("recognizes fragmented shutdown framing after an unterminated diagnostic", 
     ],
   });
   dependencies.repositoryRoot = root;
-  dependencies.writeHostOutput = (text) => { forwardedOutput += text; };
+  dependencies.writeHostOutput = (text) => {
+    forwardedOutput += text;
+  };
   try {
     const controller = await startServe({}, dependencies);
     const result = await controller.requestStop(true);
@@ -539,7 +588,9 @@ test("a host timeout keeps the launcher alive until the host exits", async () =>
     assert.deepEqual(children[1].child.killCalls, []);
     assert.equal(children[1].child.exitCode, undefined);
     let settled = false;
-    stopping.finally(() => { settled = true; });
+    stopping.finally(() => {
+      settled = true;
+    });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(settled, false);
     children[1].child.exitWith(7);
@@ -656,9 +707,13 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
   const { children, dependencies } = fakeDependencies();
   const signals = new EventEmitter();
   let ready;
-  const isReady = new Promise((resolve) => { ready = resolve; });
+  const isReady = new Promise((resolve) => {
+    ready = resolve;
+  });
   let promptStarted;
-  const started = new Promise((resolve) => { promptStarted = resolve; });
+  const started = new Promise((resolve) => {
+    promptStarted = resolve;
+  });
   let promptAborted = false;
   dependencies.repositoryRoot = root;
   dependencies.signalEmitter = signals;
@@ -666,13 +721,18 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
     if (text.includes("are ready")) ready();
   };
   dependencies.writeError = () => {};
-  dependencies.askToStop = (signal) => new Promise((resolve) => {
-    promptStarted();
-    signal.addEventListener("abort", () => {
-      promptAborted = true;
-      resolve(false);
-    }, { once: true });
-  });
+  dependencies.askToStop = (signal) =>
+    new Promise((resolve) => {
+      promptStarted();
+      signal.addEventListener(
+        "abort",
+        () => {
+          promptAborted = true;
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
 
   try {
     const command = runServeCli([], dependencies);
@@ -688,16 +748,22 @@ test("an unexpected child exit aborts an open shutdown confirmation", async () =
   }
 });
 
-test("vp run serve keeps a startup-cleanup host alive until capture completes", { skip: process.platform !== "win32" }, async () => {
-  const root = await syntheticRoot();
-  const marker = path.join(root, "synthetic-host");
-  await mkdir(path.join(root, "scripts"), { recursive: true });
-  await writeFile(path.join(root, "package.json"), JSON.stringify({
-    name: "synthetic-vp-serve-test",
-    private: true,
-    scripts: { serve: "node scripts/serve-test-runner.mjs" },
-  }));
-  const runnerSource = `
+test(
+  "vp run serve keeps a startup-cleanup host alive until capture completes",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const root = await syntheticRoot();
+    const marker = path.join(root, "synthetic-host");
+    await mkdir(path.join(root, "scripts"), { recursive: true });
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "synthetic-vp-serve-test",
+        private: true,
+        scripts: { serve: "node scripts/serve-test-runner.mjs" },
+      }),
+    );
+    const runnerSource = `
     import { EventEmitter } from "node:events";
     import { spawn } from "node:child_process";
     import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
@@ -745,59 +811,80 @@ test("vp run serve keeps a startup-cleanup host alive until capture completes", 
       (error) => { dependencies.writeError(error.message + "\\n"); process.exitCode = 1; },
     );
   `;
-  const runnerScript = path.join(root, "scripts", "serve-test-runner.mjs");
-  await writeFile(runnerScript, runnerSource);
-  const runner = spawn("vp", ["run", "serve"], {
-    cwd: root,
-    env: { ...process.env, SERVE_TEST_MARKER: marker },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let stderr = "";
-  runner.stderr.setEncoding("utf8");
-  runner.stderr.on("data", (chunk) => { stderr += chunk; });
-  try {
-    const start = Date.now();
-    const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 4_000);
-      runner.once("exit", (code, signal) => {
-        clearTimeout(timer);
-        resolve({ code, signal, elapsedMs: Date.now() - start });
+    const runnerScript = path.join(root, "scripts", "serve-test-runner.mjs");
+    await writeFile(runnerScript, runnerSource);
+    const runner = spawn("vp", ["run", "serve"], {
+      cwd: root,
+      env: { ...process.env, SERVE_TEST_MARKER: marker },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    runner.stderr.setEncoding("utf8");
+    runner.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    try {
+      const start = Date.now();
+      const result = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), 4_000);
+        runner.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal, elapsedMs: Date.now() - start });
+        });
       });
-    });
-    const aliveMarker = await waitForFile(`${marker}.alive`, 500);
-    const captureStarted = await waitForFile(`${marker}.capture-start`, 500);
-    const captureCompleted = await waitForFile(`${marker}.capture-complete`, 100);
-    assert.ok(result, `vp run serve did not exit after startup cleanup; host alive=${aliveMarker}; capture started=${captureStarted}; capture completed=${captureCompleted}; stderr: ${stderr}`);
-    assert.equal(result.code, 1);
-    assert.equal(captureCompleted, "yes", `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`);
-    assert.ok(result.elapsedMs >= 900, `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`);
-    assert.equal(aliveMarker, "yes", stderr);
-    assert.equal(captureStarted, "yes");
-    assert.match(stderr, /Web UI exited before VST host was ready/);
-    assert.match(stderr, /keeping vp run serve active until the host exits/);
-    const hostSpawn = JSON.parse(stderr.match(/host spawn (.+)/)?.[1] ?? "null");
-    assert.deepEqual(hostSpawn, {
-      stdio: ["pipe", "pipe", "inherit"],
-      windowsHide: true,
-      detached: true,
-    });
-    assert.equal(captureCompleted, "yes");
-  } finally {
-    if (runner.exitCode === null) runner.kill("SIGKILL");
-    if (await waitForFile(`${marker}.alive`, 100)) await waitForFile(`${marker}.capture-complete`, 2_000);
-    await removeSyntheticRoot(root);
-  }
-});
+      const aliveMarker = await waitForFile(`${marker}.alive`, 500);
+      const captureStarted = await waitForFile(`${marker}.capture-start`, 500);
+      const captureCompleted = await waitForFile(`${marker}.capture-complete`, 100);
+      assert.ok(
+        result,
+        `vp run serve did not exit after startup cleanup; host alive=${aliveMarker}; capture started=${captureStarted}; capture completed=${captureCompleted}; stderr: ${stderr}`,
+      );
+      assert.equal(result.code, 1);
+      assert.equal(
+        captureCompleted,
+        "yes",
+        `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`,
+      );
+      assert.ok(
+        result.elapsedMs >= 900,
+        `vp run serve exited before synthetic capture completed (${result.elapsedMs}ms); stderr: ${stderr}`,
+      );
+      assert.equal(aliveMarker, "yes", stderr);
+      assert.equal(captureStarted, "yes");
+      assert.match(stderr, /Web UI exited before VST host was ready/);
+      assert.match(stderr, /keeping vp run serve active until the host exits/);
+      const hostSpawn = JSON.parse(stderr.match(/host spawn (.+)/)?.[1] ?? "null");
+      assert.deepEqual(hostSpawn, {
+        stdio: ["pipe", "pipe", "inherit"],
+        windowsHide: true,
+        detached: true,
+      });
+      assert.equal(captureCompleted, "yes");
+    } finally {
+      if (runner.exitCode === null) runner.kill("SIGKILL");
+      if (await waitForFile(`${marker}.alive`, 100))
+        await waitForFile(`${marker}.capture-complete`, 2_000);
+      await removeSyntheticRoot(root);
+    }
+  },
+);
 
 for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
-  test(`vp capture remains safe with ${scenario}`, { skip: process.platform !== "win32" }, async () => {
-    const root = await syntheticRoot();
-    const marker = path.join(root, "probe");
-    await mkdir(path.join(root, "scripts"));
-    await writeFile(path.join(root, "package.json"), JSON.stringify({
-      private: true, scripts: { serve: "node scripts/probe.mjs" },
-    }));
-    const hostSource = `
+  test(
+    `vp capture remains safe with ${scenario}`,
+    { skip: process.platform !== "win32" },
+    async () => {
+      const root = await syntheticRoot();
+      const marker = path.join(root, "probe");
+      await mkdir(path.join(root, "scripts"));
+      await writeFile(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          private: true,
+          scripts: { serve: "node scripts/probe.mjs" },
+        }),
+      );
+      const hostSource = `
       const fs = require("node:fs");
       const marker = process.env.SERVE_TEST_MARKER;
       process.stdin.on("data", () => {
@@ -813,7 +900,9 @@ for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
       });
       setTimeout(() => process.exit(9), 8000);
     `;
-    await writeFile(path.join(root, "scripts", "probe.mjs"), `
+      await writeFile(
+        path.join(root, "scripts", "probe.mjs"),
+        `
       import { spawn } from "node:child_process";
       import fs from "node:fs";
       import { runServeCli } from ${JSON.stringify(pathToFileURL(path.join(repo, "scripts", "serve.mjs")).href)};
@@ -847,38 +936,54 @@ for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
         fs.writeFileSync(marker + ".launcher-done", "yes");
         process.exitCode = code;
       });
-    `);
-    const runner = spawn("vp", ["run", "serve"], {
-      cwd: root, env: { ...process.env, SERVE_TEST_MARKER: marker },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const exited = new Promise((resolve) => runner.once("exit", resolve));
-    runner.stdout.resume();
-    runner.stderr.resume();
-    try {
-      assert.equal(await waitForFile(`${marker}.capturing`, 4000), "yes");
-      assert.equal(await waitForFile(`${marker}.timeout`, 1000), "yes");
-      if (scenario !== "startup-ui-cleanup") runner[scenario].destroy();
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      assert.equal(await waitForFile(`${marker}.crashed`, 50), null, "launcher crashed while host captured");
-      assert.equal(await waitForFile(`${marker}.launcher-done`, 50), null);
-      if (scenario === "startup-ui-cleanup")
-        assert.equal(await waitForFile(`${marker}.ui-stopped`, 100), "yes", "owned UI remained running while capture was blocked");
-      await writeFile(`${marker}.release`, "yes");
-      assert.equal(await waitForFile(`${marker}.saved`, 2000), "yes");
-      assert.equal(await exited, 1);
-    } finally {
-      await writeFile(`${marker}.release`, "yes");
-      let cleanupTimer;
+    `,
+      );
+      const runner = spawn("vp", ["run", "serve"], {
+        cwd: root,
+        env: { ...process.env, SERVE_TEST_MARKER: marker },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const exited = new Promise((resolve) => runner.once("exit", resolve));
+      runner.stdout.resume();
+      runner.stderr.resume();
       try {
-        await Promise.race([exited, new Promise((resolve) => { cleanupTimer = setTimeout(resolve, 8500); })]);
+        assert.equal(await waitForFile(`${marker}.capturing`, 4000), "yes");
+        assert.equal(await waitForFile(`${marker}.timeout`, 1000), "yes");
+        if (scenario !== "startup-ui-cleanup") runner[scenario].destroy();
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.equal(
+          await waitForFile(`${marker}.crashed`, 50),
+          null,
+          "launcher crashed while host captured",
+        );
+        assert.equal(await waitForFile(`${marker}.launcher-done`, 50), null);
+        if (scenario === "startup-ui-cleanup")
+          assert.equal(
+            await waitForFile(`${marker}.ui-stopped`, 100),
+            "yes",
+            "owned UI remained running while capture was blocked",
+          );
+        await writeFile(`${marker}.release`, "yes");
+        assert.equal(await waitForFile(`${marker}.saved`, 2000), "yes");
+        assert.equal(await exited, 1);
       } finally {
-        clearTimeout(cleanupTimer);
+        await writeFile(`${marker}.release`, "yes");
+        let cleanupTimer;
+        try {
+          await Promise.race([
+            exited,
+            new Promise((resolve) => {
+              cleanupTimer = setTimeout(resolve, 8500);
+            }),
+          ]);
+        } finally {
+          clearTimeout(cleanupTimer);
+        }
+        if (runner.exitCode === null) runner.kill("SIGKILL");
+        await removeSyntheticRoot(root);
       }
-      if (runner.exitCode === null) runner.kill("SIGKILL");
-      await removeSyntheticRoot(root);
-    }
-  });
+    },
+  );
 }
 
 test("a completed host frame is parsed before stdout closes and does not pin the launcher", async () => {
@@ -969,6 +1074,8 @@ test("a completed host frame is parsed before stdout closes and does not pin the
         await removeSyntheticRoot(root);
         break;
       } catch (cause) {
+        // A cleanup failure must fail the test, even when the test body also failed.
+        // oxlint-disable-next-line no-unsafe-finally
         if (cause.code !== "EBUSY" || attempt === 9) throw cause;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
