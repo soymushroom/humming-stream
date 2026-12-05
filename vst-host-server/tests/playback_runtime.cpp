@@ -651,6 +651,56 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
     }
 }
 
+void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "24001/24000", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start short held note");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24096, output, written, consumed); },
+               "render short held note to waiting boundary");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with one sample remaining");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append after short held note");
+    eventually([&] {
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing" ||
+               !runtime.lastError().empty();
+    }, "prepare short held note continuation");
+    require(runtime.lastError().empty(), "short held note continuation succeeds");
+    eventually([&] { return processedRender(runtime, 24, output, written, consumed); },
+               "render preparation before first tempo edit");
+    auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":400,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 3, "shorten held note below one sample");
+    eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
+               "render replanned preparation");
+    changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
+    require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
+    eventually([&] {
+        return !runtime.lastError().empty() || processedRender(runtime, 97, output, written, consumed);
+    }, "finish preparation after second tempo edit");
+    if (!runtime.lastError().empty()) std::cerr << "short held note failed: " << runtime.lastError() << '\n';
+    require(runtime.lastError().empty(), "zero score remainder must not fail the tempo replan");
+    bool released = false;
+    bool triggered = false;
+    for (std::size_t i = 0; i < written; ++i)
+    {
+        released |= output[i].number == 40 && output[i].message == MidiMessage::noteOff &&
+                    output[i].sampleOffset == 96;
+        triggered |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
+                     output[i].sampleOffset == 96;
+    }
+    require(released && triggered, "held note ends at the resumed score origin");
+}
+
 void spanningSeek(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -1384,6 +1434,11 @@ int main(int argc, char** argv) try
         waitingAppendAtBeatZero(profile, 64, true);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--waiting-append-short-voice")
+    {
+        tempoEditWithSubSampleHeldNote(profile);
+        return 0;
+    }
     pausedSkipReportsTarget(profile);
     waitingPauseKeepsPosition(profile);
     initialAppendPlayback(profile);
@@ -1399,6 +1454,7 @@ int main(int argc, char** argv) try
     waitingAppendAtBeatZero(profile, 64);
     waitingAppendAtBeatZero(profile, 24, true);
     waitingAppendAtBeatZero(profile, 64, true);
+    tempoEditWithSubSampleHeldNote(profile);
     spanningSeek(profile);
     failedEditCapture(profile);
     HummingbirdMidi converter(profile);

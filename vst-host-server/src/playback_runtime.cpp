@@ -540,7 +540,7 @@ bool PlaybackRuntime::service()
                         throw ScoreError("PlaybackUnavailable", "active voice snapshot changed during the edit");
                     if (voice.remainingSamples)
                     {
-                        voice.remainingSamples = static_cast<std::uint64_t>(
+                        voice.remainingSamples = captured->beats == "0/1" ? 0 : static_cast<std::uint64_t>(
                             samplesForScoreDuration(stream_, *snapshot, options_.maxMeasures, position,
                                                     captured->beats, options_.sampleRate));
                         voice.remainingSamples = withPreparation(voice.remainingSamples,
