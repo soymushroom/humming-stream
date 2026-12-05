@@ -306,13 +306,13 @@ std::optional<NavigationResult> ScorePlaybackBoundary::findAppended()
     return next;
 }
 bool ScorePlaybackBoundary::completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
-                                              std::int64_t sampleRate)
+                                              std::int64_t sampleRate, std::uint64_t preRollSamples)
 {
     LockedLease lock(mutex_, fence_);
-    return completeAppendedLocked(snapshot, first, sampleRate);
+    return completeAppendedLocked(snapshot, first, sampleRate, preRollSamples);
 }
 bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, const ScorePosition& first,
-                                                    std::int64_t sampleRate)
+                                                    std::int64_t sampleRate, std::uint64_t preRollSamples)
 {
     if (!fence_ || !waitingTail_) return false;
     const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
@@ -323,16 +323,18 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
     auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate);
     const auto length = clock->samplesToWindowEnd(first);
     if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
+    if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
+        throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
     if (!control_.appended(first)) return false;
     waitingTail_.reset();
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;
-    preRoll_ = 0;
+    preRoll_ = preRollSamples;
     ++clockEpoch_;
     clockSyncedSamples_ = 0;
     clockConfirmedSamples_ = 0;
     clock_ = std::move(clock);
-    fence_->reset(static_cast<std::uint64_t>(length));
+    fence_->reset(preRollSamples + static_cast<std::uint64_t>(length));
     publish({});
     fence_->resume();
     return true;

@@ -48,9 +48,11 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                                    std::size_t maxEvents, PlanMode mode)
 {
     const bool starting = mode == PlanMode::startOrSeek || mode == PlanMode::initialAppend;
-    if (preRollSamples < 0 || (!starting && preRollSamples != 0) ||
+    const bool waitingContinuation = mode == PlanMode::waitingContinuation;
+    const bool ledgerChange = mode == PlanMode::tempoChangeFromLedger;
+    if (preRollSamples < 0 || (!starting && !waitingContinuation && !ledgerChange && preRollSamples != 0) ||
         !maxEvents || (!starting &&
-        mode != PlanMode::continuation && mode != PlanMode::tempoChange &&
+        mode != PlanMode::continuation && !waitingContinuation && mode != PlanMode::tempoChange &&
         mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
     const auto snapshot = stream.readAhead(position.measureId, maxMeasures);

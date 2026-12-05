@@ -76,8 +76,8 @@ int main(int argc, char** argv)
     plugin->setRateAndBufferSizeDetails(48000, 512);
     plugin->prepareToPlay(48000, 512);
 
-    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
-    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 64});
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 100ms, {}, {}, {}};
+    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 64});
     Observer observer;
     PluginRender render(*plugin, server.playback(), &observer);
     render.start();
@@ -94,7 +94,21 @@ int main(int argc, char** argv)
                                           R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start playback");
     eventually([&] { return (observer.flags.load() & 15) == 15 && observer.sounding.load(); },
                "initialization and score MIDI reach synthetic VST audio output");
-    require(observer.onset == 96, "sample-accurate MIDI onset");
+    require(observer.onset == 192, "sample-accurate MIDI onset");
+
+    eventually([&] {
+        return server.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData" &&
+               !observer.sounding.load();
+    }, "reach score end before appending");
+    observer.onset = -1;
+    const auto appended = server.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append beat-zero note at waiting tail");
+    eventually([&] {
+        return observer.sounding.load() || !server.playback()->lastError().empty();
+    }, "appended note reaches synthetic VST");
+    require(server.playback()->lastError().empty() && observer.sounding.load(),
+            "waiting append produces audio without schedule conflict");
 
     std::atomic<bool> done{false};
     juce::var failed;

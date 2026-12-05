@@ -437,6 +437,16 @@ bool PlaybackRuntime::service()
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
             if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
+            TempoTimeline continuationTimeline(*snapshot, options_.sampleRate);
+            auto firstOnset = options_.preRollSamples;
+            for (const auto& measure : snapshot->measures)
+                for (const auto& note : measure.data.notes)
+                {
+                    const auto onset = continuationTimeline.samplesBetween(
+                        *successor.position, {measure.id, note.beatOffset});
+                    firstOnset = std::min(firstOnset, onset);
+                }
+            const auto preRoll = options_.preRollSamples - firstOnset;
             retimes.assign(voices.begin(), voices.begin() + count);
             for (auto& voice : retimes)
                 if (voice.remainingSamples)
@@ -447,8 +457,8 @@ bool PlaybackRuntime::service()
                         stream_, *snapshot, options_.maxMeasures, *successor.position, beats, options_.sampleRate));
                 }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-                stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, 0,
-                options_.maxEvents, PlanMode::continuation));
+                stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, preRoll,
+                options_.maxEvents, PlanMode::waitingContinuation));
             if (plan->revision != snapshot->revision || stream_.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
             plan->retimes = std::move(retimes);
@@ -458,7 +468,8 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             waitingBpm_ = nextBpm;
-            if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate))
+            if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate,
+                                                   static_cast<std::uint64_t>(preRoll)))
                 throw ScoreError("RevisionConflict", "waiting continuation became stale");
         }
         else
@@ -486,7 +497,8 @@ bool PlaybackRuntime::service()
             const bool restart = !boundary_.clock_;
             const auto mode = initialWaiting ? PlanMode::initialAppend :
                               restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
-            const auto preRoll = restart ? options_.preRollSamples : 0;
+            const bool preparing = !restart && fence_.samples() < boundary_.preRoll_;
+            const auto preRoll = restart || preparing ? options_.preRollSamples : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, position, options_.maxMeasures, options_.sampleRate, preRoll,
