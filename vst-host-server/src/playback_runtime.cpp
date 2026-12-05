@@ -27,6 +27,14 @@ ScoreError publicPlaybackError(const ScoreError& error)
     result.position = error.position;
     return result;
 }
+
+std::uint64_t withPreparation(std::uint64_t duration, std::uint64_t preRoll)
+{
+    const auto limit = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (duration > limit || preRoll > limit - duration)
+        throw ScoreError("PlaybackLimitReached", "voice duration exceeds sample range");
+    return duration + preRoll;
+}
 }
 
 PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState,
@@ -97,10 +105,16 @@ void PlaybackRuntime::captureVoiceDurations()
         throw ScoreError("PlaybackLimitReached", "cannot snapshot active voices");
     std::vector<CapturedVoice> captured;
     captured.reserve(count);
+    const auto rendered = fence_.samples();
+    const auto preparationLeft = rendered < boundary_.preRoll_ ? boundary_.preRoll_ - rendered : 0;
     for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto remaining = voices[i].remainingSamples > preparationLeft
+            ? voices[i].remainingSamples - preparationLeft : 0;
         captured.push_back({voices[i].channel, voices[i].note,
                             durationForScoreSamples(stream_, *snapshot, options_.maxMeasures,
-                                                    position, voices[i].remainingSamples, options_.sampleRate)});
+                                                    position, remaining, options_.sampleRate)});
+    }
     if (stream_.revision() != revision)
         throw ScoreError("RevisionConflict", "score changed while capturing voices");
     capturedVoices_ = std::move(captured);
@@ -455,6 +469,8 @@ bool PlaybackRuntime::service()
                                                                  options_.sampleRate);
                     voice.remainingSamples = static_cast<std::uint64_t>(samplesForScoreDuration(
                         stream_, *snapshot, options_.maxMeasures, *successor.position, beats, options_.sampleRate));
+                    voice.remainingSamples = withPreparation(voice.remainingSamples,
+                                                             static_cast<std::uint64_t>(preRoll));
                 }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, preRoll,
@@ -523,9 +539,13 @@ bool PlaybackRuntime::service()
                     if (captured == capturedVoices_.end())
                         throw ScoreError("PlaybackUnavailable", "active voice snapshot changed during the edit");
                     if (voice.remainingSamples)
+                    {
                         voice.remainingSamples = static_cast<std::uint64_t>(
                             samplesForScoreDuration(stream_, *snapshot, options_.maxMeasures, position,
                                                     captured->beats, options_.sampleRate));
+                        voice.remainingSamples = withPreparation(voice.remainingSamples,
+                                                                 static_cast<std::uint64_t>(preRoll));
+                    }
                     plan->retimes.push_back(voice);
                 }
             }

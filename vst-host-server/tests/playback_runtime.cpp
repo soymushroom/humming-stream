@@ -615,6 +615,18 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
         }, "tempo edit renders appended note");
         if (!runtime.lastError().empty()) std::cerr << "tempo edit failed: " << runtime.lastError() << '\n';
         require(runtime.lastError().empty() && triggered, "tempo edit preserves appended note");
+        if (heldVoice)
+        {
+            eventually([&] { return processedRender(runtime, 31968, output, written, consumed); },
+                       "render retimed held note to score boundary");
+            require(written == 0 && consumed == 31968, "retimed held note remains active");
+            eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
+                       "finish retimed held note");
+            require(written == 2 && output[0].number == 40 && output[1].number == 41 &&
+                    output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 0 &&
+                    output[1].message == MidiMessage::noteOff && output[1].sampleOffset == 0,
+                    "tempo edit retains the original held note's score end");
+        }
         return;
     }
     eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
@@ -627,10 +639,14 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
             "appended note emits selection and trigger");
     if (heldVoice)
     {
-        eventually([&] { return processedRender(runtime, 23873, output, written, consumed); },
+        eventually([&] { return processedRender(runtime, 23968, output, written, consumed); },
+                   "render up to held note end after append");
+        require(written == 0 && consumed == 23968, "held note continues through the score boundary");
+        eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
                    "render held note end after append");
-        require(written == 1 && output[0].number == 40 &&
-                output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 23872,
+        require(written == 2 && output[0].number == 40 && output[1].number == 41 &&
+                output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 0 &&
+                output[1].message == MidiMessage::noteOff && output[1].sampleOffset == 0,
                 "waiting preparation preserves held note duration");
     }
 }
@@ -1364,6 +1380,8 @@ int main(int argc, char** argv) try
     {
         waitingAppendAtBeatZero(profile, 24);
         waitingAppendAtBeatZero(profile, 64);
+        waitingAppendAtBeatZero(profile, 24, true);
+        waitingAppendAtBeatZero(profile, 64, true);
         return 0;
     }
     pausedSkipReportsTarget(profile);
@@ -1379,6 +1397,8 @@ int main(int argc, char** argv) try
     waitingAppendAtBeatZero(profile, 0, true);
     waitingAppendAtBeatZero(profile, 24);
     waitingAppendAtBeatZero(profile, 64);
+    waitingAppendAtBeatZero(profile, 24, true);
+    waitingAppendAtBeatZero(profile, 64, true);
     spanningSeek(profile);
     failedEditCapture(profile);
     HummingbirdMidi converter(profile);
