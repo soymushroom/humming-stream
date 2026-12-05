@@ -46,7 +46,9 @@ that the sent operation's result is unknown; it is never automatically
 replayed. Reconnection reloads the score, tempo and playback status before
 enabling controls. Check the refreshed state before deliberately trying an
 operation again. If a continuously changing score cannot be reloaded after
-three attempts, reload the page.
+three attempts, reload the page. A changed playback-status revision also reloads
+the score snapshot, so external MCP edits appear without reconnecting. Reaching
+`WaitingForData` keeps the loaded measures visible.
 
 An acknowledged operation followed by a failed status read is reported as
 successful with its subsequent state unconfirmed, not as an unknown operation
@@ -68,6 +70,14 @@ keeps every bar intact while moving navigation into vertical rows.
 launches headless Chrome with a dedicated profile under `.browser-profile`
 and an in-process WebSocket mock. It never connects to a Kontakt instance or
 produces audio.
+
+On Windows, `vp run test:streaming` uses the Release host and synthetic VST
+already built in `build-vp` to check external HTTP MCP appends, score display,
+sustained AudioWorklet output and the end-of-score waiting state. It creates a
+temporary project and uses ephemeral host, MCP and UI ports, leaving an existing
+`vp run serve` instance alone. The headless browser is muted; an analyser checks
+the rendered signal, not physical speakers or Kontakt. The host shuts down
+through its normal stop/save path; a failed shutdown retains the temporary project.
 
 On Windows, after building `humming_vst_profile_process_test` in `build-vp`,
 `node tests/synthetic-serve.mjs` runs the real `vp run serve` with a disposable

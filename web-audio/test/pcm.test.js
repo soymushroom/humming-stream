@@ -123,6 +123,96 @@ test("subscription, bounded delivery, disconnect and fresh reconnect", async () 
   }
 });
 
+test("a subscribed stream that never sends its first block has bounded recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const sockets = [], states = [];
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "running"; this.destination = {};
+      this.audioWorklet = { addModule: async () => {} };
+    }
+    async resume() {}
+    async close() { this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, close() {} }; }
+    connect() { queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } })); }
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    send() {}
+    close() { this.closed = true; }
+  };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  try {
+    await client.start();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      sockets[attempt].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+      t.mock.timers.tick(5000);
+      await flush();
+      if (attempt < 3) {
+        assert.equal(states.at(-1).state, "recovering");
+        t.mock.timers.tick(100);
+        await flush();
+      }
+    }
+    assert.equal(states.at(-1).state, "error");
+    assert.match(states.at(-1).message, /PCM underrun recovery limit exceeded/);
+    assert.equal(sockets.length, 4);
+    assert.ok(sockets.every((socket) => socket.closed));
+  } finally {
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
+test("the first-block deadline is cancelled by data or stop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
+  const sockets = [], states = [];
+  globalThis.AudioContext = class {
+    constructor() {
+      this.sampleRate = 48000; this.state = "running"; this.destination = {};
+      this.audioWorklet = { addModule: async () => {} };
+    }
+    async resume() {}
+    async close() { this.state = "closed"; }
+  };
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, close() {} }; }
+    connect() { queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } })); }
+    disconnect() {}
+  };
+  globalThis.WebSocket = class {
+    constructor() { sockets.push(this); }
+    send() {}
+    close() {}
+  };
+  const client = new PcmClient({ onState: (state) => states.push(state) });
+  try {
+    await client.start();
+    sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    sockets[0].onmessage({ data: block(1000n) });
+    t.mock.timers.tick(5000);
+    await Promise.resolve();
+    assert.equal(states.at(-1).state, "receiving");
+    await client.stop();
+    await client.start();
+    sockets[1].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    await client.stop();
+    t.mock.timers.tick(5000);
+    await Promise.resolve();
+    assert.equal(states.at(-1).state, "stopped");
+    assert.equal(sockets.length, 2);
+  } finally {
+    await client.stop();
+    [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket] = old;
+  }
+});
+
 test("a delayed stop cannot overwrite a restarted session's subscribed state", async () => {
   const sockets = [], contexts = [], states = [];
   const old = [globalThis.AudioContext, globalThis.AudioWorkletNode, globalThis.WebSocket];
@@ -313,12 +403,13 @@ test("a hung worklet module load times out and late failure cannot affect a retr
 
     await client.start();
     sockets[0].onmessage({ data: '{"type":"pcmSubscription","ok":true}' });
+    sockets[0].onmessage({ data: block(0n) });
     rejectLoad(new Error("late module failure"));
     finishClose();
     await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(10000);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(states.at(-1).state, "subscribed");
+    assert.equal(states.at(-1).state, "receiving");
     assert.equal(contexts[0].state, "closed");
     assert.equal(contexts[1].state, "running");
     assert.equal(nodes.length, 1);

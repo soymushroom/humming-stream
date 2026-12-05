@@ -7,7 +7,8 @@
     "dev": "vp dev --host 127.0.0.1",
     "build": "tsc -b && vp build",
     "check": "tsc --noEmit",
-    "test": "node tests/api-timeout.mjs && node tests/browser.mjs"
+    "test": "node tests/api-timeout.mjs && node tests/browser.mjs",
+    "test:streaming": "node tests/streaming.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.2.0",

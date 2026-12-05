@@ -64,9 +64,21 @@ The worklet holds at most 8192 source frames by default; up to 16 blocks may als
 be in transit to it. Overload disconnects rather than growing these queues or
 silently shifting audio. WebSocket/browser-internal buffering is not controlled
 by this bound. Sparse future positions occupy only their actual samples, not the
-gap. After the first block arrives, each rendered frame advances the source
-position, including silence during gaps and underruns; data arriving after its
-playback time is discarded. Before the first block there is no position baseline.
+gap. Before the first block there is no position baseline.
+At each connection, `PcmClient` first buffers 2048 frames of timeline coverage
+(normally four blocks, about 42.7 ms at 48 kHz), capped by the configured ring
+capacity. Known gaps count as timed silence, not missing data. During this
+initial buffering the worklet outputs silence without consuming source positions.
+This bounded lead absorbs normal delivery jitter instead of immediately making
+the next block late. It uses the existing ring capacity and does not increase
+queue limits. Once output starts, positions advance normally; it does not pause
+the timeline or replay late data to hide a later underrun. Each rendered frame
+then advances the source position, including silence during gaps and underruns;
+data arriving after its playback time is discarded. If data starts but the
+prebuffer never fills within its target duration plus 2048 output frames, the
+worklet requests the same bounded recovery without consuming source positions.
+If the first PCM block does not arrive within five seconds after subscription,
+the client also requests bounded recovery without inventing a consumed position.
 
 An empty ring for 2048 consecutive output frames (about 42.7 ms at 48 kHz)
 indicates an **unknown-data underrun**, not a known position gap. Advancing

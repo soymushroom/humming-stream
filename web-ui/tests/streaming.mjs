@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createListener } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { startHttpMcpServer } from "../../scripts/http-mcp.mjs";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const project = await mkdtemp(path.join(tmpdir(), "humming-streaming-"));
+const profile = path.join(project, "synthetic.yaml");
+await writeFile(
+  profile,
+  `schemaVersion: 2
+instrumentId: hummingbird
+midi:
+  channel: 5
+  velocity: 96
+  stageGapMs: 100
+  singleNoteMappings: {E3: 40}
+  chordShapeKeys: {}
+  strumKeys: {}
+  controllers: {autoSustain: 54}
+  controllerValues: {autoSustainOff: 127}
+notationMappings:
+  chords: {}
+logicalActions:
+  singleNote:
+    instrumentSelection: {method: instrumentSelectKey, midiNote: 17}
+articulations:
+  normal: {trigger: normalKey}
+`,
+);
+const listener = createListener();
+await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+const port = listener.address().port;
+await new Promise((resolve) => listener.close(resolve));
+const host = spawn(
+  path.join(root, "build-vp", "Release", "humming_vst_host.exe"),
+  [
+    "--serve",
+    "--controlled-shutdown",
+    "--port",
+    String(port),
+    "--plugin",
+    path.join(
+      root,
+      "build-vp",
+      "humming_synthetic_vst_artefacts",
+      "Release",
+      "VST3",
+      "Humming Synthetic.vst3",
+    ),
+    "--profile",
+    profile,
+  ],
+  { cwd: project, env: { ...process.env, HUMMING_SYNTHETIC_SILENT: "1" } },
+);
+let output = "";
+host.stdout.on("data", (chunk) => (output += chunk));
+host.stderr.on("data", (chunk) => (output += chunk));
+const exited = new Promise((resolve, reject) => {
+  host.once("exit", resolve);
+  host.once("error", reject);
+});
+const vite = await createServer({
+  server: { host: "127.0.0.1", port: 0 },
+  logLevel: "error",
+});
+let browser, client, mcp;
+async function call(name, args = {}) {
+  const result = await client.callTool({ name, arguments: args });
+  assert.notEqual(result.isError, true, `${name}: ${JSON.stringify(result)}`);
+  return JSON.parse(result.content[0].text);
+}
+try {
+  const deadline = Date.now() + 15000;
+  while (!output.includes("HUMMING_HOST_READY")) {
+    assert.ok(Date.now() < deadline && host.exitCode === null, output || "host readiness timeout");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  mcp = await startHttpMcpServer({ port: 0, hostPort: port });
+  client = new Client({ name: "streaming-regression", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url)));
+  await call("stopPlayback");
+  while ((await call("getPlaybackStatus")).state !== "Stopped")
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  await vite.listen();
+  browser = await chromium.launch({
+    executablePath:
+      process.env.CHROME_PATH ?? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    headless: true,
+    args: ["--mute-audio", "--no-first-run", "--no-default-browser-check"],
+  });
+  const page = await browser.newPage();
+  await page.addInitScript((url) => {
+    window.__SCORE_WS_URL__ = url;
+    window.__pcmPeak = 0;
+    window.__pcmLastNonzero = 0;
+    const connect = AudioWorkletNode.prototype.connect;
+    AudioWorkletNode.prototype.connect = function (destination) {
+      const analyser = this.context.createAnalyser();
+      const splitter = this.context.createChannelSplitter(2);
+      const mute = this.context.createGain();
+      mute.gain.value = 0;
+      connect.call(this, splitter);
+      splitter.connect(analyser, 0);
+      analyser.connect(mute);
+      mute.connect(destination);
+      const samples = new Float32Array(analyser.fftSize);
+      setInterval(() => {
+        analyser.getFloatTimeDomainData(samples);
+        const peak = Math.max(...samples.map(Math.abs));
+        window.__pcmPeak = Math.max(window.__pcmPeak, peak);
+        if (peak >= 0.24) window.__pcmLastNonzero = performance.now();
+      }, 20);
+      return connect.call(this, destination);
+    };
+  }, `ws://127.0.0.1:${port}`);
+  await page.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
+  await page.getByText("停止中", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "音声を有効化" }).click();
+  await page.getByText("音声: PCM受信中").waitFor();
+  const measure = {
+    timeSignature: "4/4",
+    notes: [
+      {
+        beatOffset: "0/1",
+        duration: "4/1",
+        kind: "singleNote",
+        notation: "E3",
+        articulation: "normal",
+      },
+    ],
+  };
+  await call("applyScoreBatch", {
+    expectedRevision: 0,
+    operations: [{ op: "appendMeasures", measures: [measure] }],
+  });
+  await page.locator(".measure[data-measure-id]").waitFor({ timeout: 5000 });
+  const batch = await call("applyScoreBatch", {
+    expectedRevision: 1,
+    operations: [{ op: "appendMeasures", measures: Array.from({ length: 8 }, () => measure) }],
+  });
+  await page.locator(".measure[data-measure-id]").nth(8).waitFor({ timeout: 5000 });
+  await call("startPlayback", {
+    position: { measureId: batch.inserted[0].id, beatOffset: "0/1" },
+  });
+  for (let second = 0; second < 12; second++) {
+    await page.waitForTimeout(1000);
+    const audio = await page.locator(".audio-controls").innerText();
+    assert.ok(!audio.includes("エラー"), audio);
+    assert.equal((await call("getPlaybackStatus")).lastError, null);
+    assert.ok(
+      await page.evaluate(() => performance.now() - window.__pcmLastNonzero < 500),
+      "worklet continues rendering signal, not just receiving packets",
+    );
+  }
+  assert.ok((await page.evaluate(() => window.__pcmPeak)) >= 0.24, "worklet renders signal");
+  assert.equal((await call("getPlaybackStatus")).lastError, null);
+  await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator(".measure[data-measure-id]").count(), 9);
+  assert.equal(await page.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("音声: PCM受信中", { exact: true }).count(), 1);
+  assert.equal((await call("getPlaybackStatus")).lastError, null);
+  console.log(
+    "Isolated HTTP MCP: external append, score display, sustained PCM and end-of-score passed.",
+  );
+} catch (error) {
+  console.error("Streaming failure:", error);
+  throw error;
+} finally {
+  if (client) await call("stopPlayback");
+  await browser?.close();
+  await client?.close();
+  await mcp?.close();
+  await vite.close();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  if (host.exitCode === null) host.stdin.end("stop\n");
+  const code = await exited;
+  assert.equal(code, 0, `safe host shutdown failed; retained ${project}\n${output}`);
+  await rm(project, { recursive: true, force: true });
+}

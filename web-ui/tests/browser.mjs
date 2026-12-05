@@ -69,6 +69,7 @@ const state = {
   delayNextHydration: false,
   releaseHydration: null,
   bumpRevisionOnHydration: false,
+  visibleMeasureCount: measures.length,
   commands: [],
   pcmSocket: null,
 };
@@ -109,14 +110,15 @@ apiServer.on("connection", (socket) => {
         state.pcmSocket = socket;
         break;
       case "listMeasures": {
+        const available = measures.slice(0, state.visibleMeasureCount);
         const start = command.afterOrderKey
-          ? measures.findIndex((measure) => measure.orderKey === command.afterOrderKey) + 1
+          ? available.findIndex((measure) => measure.orderKey === command.afterOrderKey) + 1
           : 0;
-        const page = measures.slice(start, start + 4);
+        const page = available.slice(start, start + 4);
         reply({
           measures: page,
           nextCursor:
-            start + page.length < measures.length ? (page.at(-1)?.orderKey ?? null) : null,
+            start + page.length < available.length ? (page.at(-1)?.orderKey ?? null) : null,
         });
         break;
       }
@@ -279,6 +281,29 @@ try {
     viewport: { width: 1280, height: 800 },
     args: ["--mute-audio", "--no-first-run", "--no-default-browser-check"],
   });
+  const savedPlayback = state.playback;
+  state.visibleMeasureCount = 0;
+  const loadingPage = await browser.newPage();
+  await loadingPage.addInitScript((url) => {
+    window.__SCORE_WS_URL__ = url;
+  }, `ws://127.0.0.1:${apiPort}`);
+  await loadingPage.goto(`http://127.0.0.1:${webPort}`);
+  await loadingPage.getByText("停止中", { exact: true }).waitFor();
+  state.visibleMeasureCount = 1;
+  state.playback = { ...state.playback, revision: 1 };
+  await loadingPage.locator(".measure[data-measure-id]").waitFor({ timeout: 5000 });
+  state.visibleMeasureCount = measures.length;
+  state.playback = {
+    state: "WaitingForData",
+    position: { measureId: measures.at(-1).id, beatOffset: "95999/24000" },
+    revision: 2,
+    lastError: null,
+  };
+  await loadingPage.getByText("データ待機中", { exact: true }).waitFor();
+  await loadingPage.locator(".measure[data-measure-id]").nth(11).waitFor({ timeout: 5000 });
+  assert.equal(await loadingPage.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
+  await loadingPage.close();
+  state.playback = savedPlayback;
   const page = await browser.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -321,7 +346,11 @@ try {
   await waitForPcmSocket();
   state.pcmSocket.send(JSON.stringify({ type: "pcmSubscription", ok: true }));
   await page.getByText("音声: 購読承認済み（データ待ち）").waitFor();
-  state.pcmSocket.send(pcmBlock);
+  for (let block = 0; block < 4; block++) {
+    const data = Buffer.alloc(4104);
+    data.writeBigUInt64LE(BigInt(block * 512));
+    state.pcmSocket.send(data);
+  }
   state.pcmSocket = null;
   await page.getByText(/音声: 復旧中/).waitFor();
   await waitForPcmSocket();
