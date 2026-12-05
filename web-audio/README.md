@@ -77,6 +77,8 @@ then advances the source position, including silence during gaps and underruns;
 data arriving after its playback time is discarded. If data starts but the
 prebuffer never fills within its target duration plus 2048 output frames, the
 worklet requests the same bounded recovery without consuming source positions.
+If the first PCM block does not arrive within five seconds after subscription,
+the client also requests bounded recovery without inventing a consumed position.
 
 An empty ring for 2048 consecutive output frames (about 42.7 ms at 48 kHz)
 indicates an **unknown-data underrun**, not a known position gap. Advancing

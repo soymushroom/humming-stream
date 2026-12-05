@@ -4,6 +4,7 @@ const UINT64_LIMIT = 2n ** 64n;
 const MAX_RECOVERIES = 3;
 const RECOVERY_DELAY_MS = 100;
 const AUDIO_START_TIMEOUT_MS = 5000;
+const FIRST_BLOCK_TIMEOUT_MS = 5000;
 
 export function decodePcm(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== FRAME_BYTES) throw new Error("Invalid PCM frame size");
@@ -101,6 +102,10 @@ export class PcmClient {
             if (message.type === "pcmSubscription") {
               if (session.subscribed || message.ok !== true) throw new Error("PCM subscription rejected");
               session.subscribed = true;
+              session.firstBlockTimer = setTimeout(() => {
+                session.firstBlockTimer = null;
+                this.recover(session, sequence, recovery.minimumPosition ?? 0n);
+              }, FIRST_BLOCK_TIMEOUT_MS);
               this.onState({ state: "subscribed" });
             }
             return;
@@ -109,6 +114,8 @@ export class PcmClient {
           const { start, samples } = decodePcm(data);
           if (session.lastEnd !== null && start < session.lastEnd) throw new Error("Overlapping PCM block");
           if (session.pending >= MAX_IN_FLIGHT) throw new Error("PCM delivery capacity exceeded");
+          clearTimeout(session.firstBlockTimer);
+          session.firstBlockTimer = null;
           session.lastEnd = start + 512n;
           session.pending++;
           node.port.postMessage({ start, samples: samples.buffer }, [samples.buffer]);
@@ -167,6 +174,8 @@ export class PcmClient {
 
   async closeSession(session) {
     session.closed = true;
+    clearTimeout(session.firstBlockTimer);
+    session.firstBlockTimer = null;
     session.finishStartup?.();
     session.finishReady?.();
     if (this.session === session) this.session = null;
