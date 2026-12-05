@@ -66,7 +66,11 @@ export class PcmClient {
       if (session.closed) return;
       const node = new AudioWorkletNode(context, "humming-pcm", {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-        processorOptions: { capacityFrames: this.capacityFrames, minimumPosition: recovery.minimumPosition }
+        processorOptions: {
+          capacityFrames: this.capacityFrames,
+          minimumPosition: recovery.minimumPosition,
+          prebufferFrames: Math.min(2048, this.capacityFrames)
+        }
       });
       session.node = node;
       const ready = new Promise((resolve) => {

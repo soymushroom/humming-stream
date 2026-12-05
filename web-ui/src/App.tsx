@@ -53,6 +53,7 @@ function App() {
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
   const [measures, setMeasures] = useState<Measure[]>([]);
+  const [scoreRevision, setScoreRevision] = useState<number | null>(null);
   const [status, setStatus] = useState<PlaybackStatus | null>(null);
   const [playbackNotice, setPlaybackNotice] = useState("");
   const [bpm, setBpm] = useState<number | null>(null);
@@ -166,10 +167,12 @@ function App() {
       setReady(false);
       setStatus(null);
       setMeasures([]);
+      setScoreRevision(null);
       setBpm(null);
       setTempoPoints([]);
       return;
     }
+    if (scoreRevision !== null && (!status || scoreRevision === status.revision)) return;
     let active = true;
     const api = apiRef.current!;
     setReady(false);
@@ -210,6 +213,7 @@ function App() {
         }
         if (!active) return;
         setMeasures(score);
+        setScoreRevision(tempo.revision as number);
         setBpm(tempo.defaultBpm);
         setBpmInput((value) => value || String(tempo.defaultBpm));
         setTempoPoints(tempo.points as Array<{ position: PlaybackPosition; bpm: number }>);
@@ -228,7 +232,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [connected]);
+  }, [connected, scoreRevision, status?.revision]);
 
   useEffect(() => {
     if (!connected || !ready || !status) return;
