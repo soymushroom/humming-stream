@@ -21,7 +21,7 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     {
         if (!candidate.cancelPending(events, count) || !candidate.retime(prepared.retimes)) return false;
     }
-    else if (prepared.mode == PlanMode::continuation)
+    else if (prepared.mode == PlanMode::continuation || prepared.mode == PlanMode::waitingContinuation)
     {
         if (!candidate.detach() || !candidate.retime(prepared.retimes)) return false;
     }

@@ -55,7 +55,7 @@ public:
     // Called after the render maintenance callback installed the candidate.
     // Stale candidates leave the transport suspended and waiting.
     bool completeAppended(const ReadAhead& snapshot, const ScorePosition& first,
-                          std::int64_t sampleRate);
+                          std::int64_t sampleRate, std::uint64_t preRollSamples = 0);
     // Worker only after retiming waiting voices and invalidating stale plans.
     bool completeWaitingTempo(std::int64_t revision);
     bool takeNotice(PlaybackNotice& notice) noexcept;
@@ -74,7 +74,7 @@ private:
     void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
     void failLocked(const ScoreError&);
     void reachedEndLocked();
-    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t);
+    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
     bool room() const noexcept;
     void publish(PlaybackEffects effects) noexcept;
     ScorePlaybackControl control_;

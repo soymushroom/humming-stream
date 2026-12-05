@@ -7,7 +7,7 @@
 
 namespace humming
 {
-enum class PlanMode { startOrSeek, initialAppend, continuation, tempoChange, tempoChangeFromLedger };
+enum class PlanMode { startOrSeek, initialAppend, continuation, waitingContinuation, tempoChange, tempoChangeFromLedger };
 
 struct PreparedScorePlan
 {
@@ -26,9 +26,10 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
 // Control/worker thread only. The caller supplies the next-unrendered position
 // at a host-established block fence and an explicitly configured converter.
 // The producer must publish only while the result revision remains current.
-// Pre-roll is supported for start/seek and initial append. Initial append does
-// not restore unplayed notes from stored earlier measures. Continuation and
-// tempo plans start at the fence. The tempoChange mode cannot derive retimes after waiting:
+// Pre-roll is supported for start/seek, initial append, waiting continuation,
+// and ledger replans that replace a partially rendered preparation.
+// Initial append does not restore unplayed notes from stored earlier measures.
+// Ordinary continuation and tempoChange plans start at the fence. The tempoChange mode cannot derive retimes after waiting:
 // continuation must instead use a fenced snapshot of the actual voice ledger.
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
                                    const ScorePosition& position, std::size_t maxMeasures,
