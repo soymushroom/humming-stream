@@ -133,6 +133,12 @@ void PlaybackRuntime::captureVoiceDurations()
     captured_ = true;
 }
 
+std::string PlaybackRuntime::waitingEndPhase(const VoiceRetime& voice) const
+{
+    const auto found = waitingEndPhases_.find({voice.channel, voice.note});
+    return found == waitingEndPhases_.end() ? "0/1" : found->second;
+}
+
 bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> output,
                              std::size_t& written, std::uint32_t& consumed, std::uint64_t& receipt) noexcept
 {
@@ -417,7 +423,16 @@ bool PlaybackRuntime::service()
         if (next.position->measureId != last) boundary_.confirmedPosition_ = *next.position;
         if (next.position->measureId == last)
         {
+            std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+            std::size_t count = 0;
+            if (!renderer_.snapshotVoices(voices, count))
+                throw ScoreError("PlaybackLimitReached", "cannot snapshot waiting voices");
+            waitingEndPhases_.clear();
+            for (const auto& voice : std::span(voices).first(count))
+                waitingEndPhases_[{voice.channel, voice.note}] =
+                    voiceEndPhase(active_.get(), voice, fence_.samples());
             waitingBpm_ = boundary_.clock_->bpmAtWindowEnd();
+            waitingSamplePhase_ = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
             boundary_.reachedEndLocked();
             state = boundary_.control_.state();
         }
@@ -470,7 +485,7 @@ bool PlaybackRuntime::service()
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
             if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
-            TempoTimeline continuationTimeline(*snapshot, options_.sampleRate);
+            TempoTimeline continuationTimeline(*snapshot, options_.sampleRate, waitingSamplePhase_);
             auto firstOnset = options_.preRollSamples;
             for (const auto& measure : snapshot->measures)
                 for (const auto& note : measure.data.notes)
@@ -483,20 +498,23 @@ bool PlaybackRuntime::service()
             retimes.assign(voices.begin(), voices.begin() + count);
             std::vector<PlannedVoiceEnd> heldEnds;
             for (auto& voice : retimes)
-                if (voice.remainingSamples)
+            {
+                const auto beats = waitingDurationForSamples(voice.remainingSamples, waitingBpm_,
+                                                             options_.sampleRate, waitingEndPhase(voice),
+                                                             waitingSamplePhase_);
+                if (beats != "0/1")
                 {
-                    const auto beats = waitingDurationForSamples(voice.remainingSamples, waitingBpm_,
-                                                                 options_.sampleRate);
                     const auto end = samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures,
-                        *successor.position, *successor.position, beats, options_.sampleRate);
+                        *successor.position, *successor.position, beats, options_.sampleRate, waitingSamplePhase_);
                     voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
                     voice.remainingSamples = withPreparation(voice.remainingSamples,
                                                              static_cast<std::uint64_t>(preRoll));
                     heldEnds.push_back({voice.channel, voice.note, voice.remainingSamples, end.phase});
                 }
+            }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, preRoll,
-                options_.maxEvents, PlanMode::waitingContinuation));
+                options_.maxEvents, PlanMode::waitingContinuation, waitingSamplePhase_));
             if (plan->revision != snapshot->revision || stream_.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
             plan->retimes = std::move(retimes);
@@ -508,12 +526,20 @@ bool PlaybackRuntime::service()
             cleanupCount_ = written;
             waitingBpm_ = nextBpm;
             if (!boundary_.completeAppendedLocked(*snapshot, *successor.position, options_.sampleRate,
-                                                   static_cast<std::uint64_t>(preRoll)))
+                                                   static_cast<std::uint64_t>(preRoll), waitingSamplePhase_))
                 throw ScoreError("RevisionConflict", "waiting continuation became stale");
         }
         else
         {
             retimes = prepareWaitingRetimes(std::span(voices).first(count), waitingBpm_, nextBpm);
+            for (std::size_t i = 0; i < retimes.size(); ++i)
+            {
+                auto& voice = retimes[i];
+                const auto end = retimeWaitingDuration(voices[i].remainingSamples, waitingBpm_, nextBpm,
+                                                       waitingEndPhase(voice), waitingSamplePhase_);
+                voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
+                waitingEndPhases_[{voice.channel, voice.note}] = end.phase;
+            }
             if (stream_.revision() != tailSnapshot->revision || !renderer_.retime(retimes))
                 throw ScoreError("RevisionConflict", "cannot apply waiting tempo");
             waitingBpm_ = nextBpm;
@@ -561,7 +587,7 @@ bool PlaybackRuntime::service()
                         });
                     if (captured == capturedVoices_.end())
                         throw ScoreError("PlaybackUnavailable", "active voice snapshot changed during the edit");
-                    if (voice.remainingSamples)
+                    if (voice.remainingSamples || captured->beats != "0/1")
                     {
                         const auto end = captured->beats == "0/1" ? ScoreSampleEnd{0, "0/1"} :
                             samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures, position,

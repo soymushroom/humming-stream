@@ -36,6 +36,17 @@ std::int64_t roundedSamples(const BeatFraction& total)
         throw ScoreError("PlaybackLimitReached", "sample duration exceeds range");
     return rounded.toInt64();
 }
+BeatFraction remainingSamplesExact(std::uint64_t samples, const std::string& endSamplePhase)
+{
+    if (samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        throw ScoreError("PlaybackLimitReached", "sample duration exceeds range");
+    const auto phase = BeatFraction::parse(endSamplePhase);
+    if (phase.n >= phase.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
+    if (!samples && phase.n * Integer(2) >= phase.d) return zero();
+    const auto remaining = BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1)) + phase -
+        BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(phase))), Integer(1));
+    return remaining < zero() ? zero() : remaining;
+}
 }
 
 class TempoTimeline::Impl
@@ -277,12 +288,7 @@ std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
 {
     if (!maxMeasures || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw ScoreError("PlaybackLimitReached", "invalid sample duration or read-ahead limit");
-    const auto phase = BeatFraction::parse(endSamplePhase);
-    if (phase.n >= phase.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
-    auto remaining = BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1));
-    if (samples)
-        remaining = remaining + phase -
-            BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(phase))), Integer(1));
+    auto remaining = remainingSamplesExact(samples, endSamplePhase);
     auto beats = zero();
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)
@@ -313,13 +319,32 @@ std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
         window = owned.get();
     }
 }
-std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate)
+std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate,
+                                     const std::string& endSamplePhase, const std::string& originSamplePhase)
 {
     checkBpm(bpm);
     if (sampleRate <= 0 || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw ScoreError("PlaybackLimitReached", "invalid waiting duration");
-    return (BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1)) /
-            samplesPerBeat(sampleRate, bpm)).text();
+    const auto origin = BeatFraction::parse(originSamplePhase);
+    if (origin.n >= origin.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
+    const auto elapsed = remainingSamplesExact(samples, endSamplePhase) +
+        BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(origin))), Integer(1));
+    const auto duration = elapsed < origin ? zero() : elapsed - origin;
+    return (duration / samplesPerBeat(sampleRate, bpm)).text();
+}
+ScoreSampleEnd retimeWaitingDuration(std::uint64_t samples, double previousBpm, double nextBpm,
+                                   const std::string& endSamplePhase, const std::string& originSamplePhase)
+{
+    checkBpm(previousBpm);
+    checkBpm(nextBpm);
+    const auto origin = BeatFraction::parse(originSamplePhase);
+    if (origin.n >= origin.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
+    const auto elapsed = remainingSamplesExact(samples, endSamplePhase) +
+        BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(origin))), Integer(1));
+    const auto duration = elapsed < origin ? zero() : elapsed - origin;
+    const auto exact = origin + duration *
+        (samplesPerBeat(1, nextBpm) / samplesPerBeat(1, previousBpm));
+    return {roundedSamples(exact) - roundedSamples(origin), BeatFraction(exact.n % exact.d, exact.d).text()};
 }
 std::vector<VoiceRetime> prepareWaitingRetimes(std::span<const VoiceRetime> voices,
                                               double previousBpm, double nextBpm)

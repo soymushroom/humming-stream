@@ -587,6 +587,53 @@ void fractionalTempoWindows(int tempoChanges = 0)
             "fractional sample windows preserve a held note ending at a same-key onset");
 }
 
+void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editWhileWaiting = false)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "5/2", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    stream.updateTempoMap(140, {}, {}, 1);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+        first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional waiting note");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 100000, output, written, consumed); },
+               "render fractional waiting tail");
+    eventually([&] { return runtime.commands().executeJson(
+        R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; }, "reach fractional waiting");
+    if (editWhileWaiting)
+    {
+        require(processedRender(runtime, 1000, output, written, consumed) && written == 0,
+                "held note advances while waiting");
+        require(runtime.commands().executeJson(
+            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"].isVoid(),
+            "apply tempo while waiting with a fractional held endpoint");
+    }
+    const auto revision = editWhileWaiting ? "3" : "2";
+    const auto onset = editWhileWaiting ? "209/144" : "3/2";
+    require(runtime.commands().executeJson(
+        std::string(R"({"type":"applyScoreBatch","expectedRevision":)") + revision +
+        R"(,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":")" +
+        onset + R"(","duration":"1/2","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})"
+        )["error"].isVoid(), "append fractional same-key continuation");
+    int noteOns = 1, noteOffs = 0;
+    eventually([&] {
+        if (processedRender(runtime, 512, output, written, consumed))
+            for (std::size_t i = 0; i < written; ++i)
+                if (output[i].role == MidiRole::trigger)
+                {
+                    if (output[i].message == MidiMessage::noteOn) ++noteOns;
+                    if (output[i].message == MidiMessage::noteOff) ++noteOffs;
+                }
+        return noteOffs == 2 || !runtime.lastError().empty();
+    }, "finish fractional same-key waiting continuation");
+    require(runtime.lastError().empty() && noteOns == 2 && noteOffs == 2,
+            "waiting continuation preserves fractional note ends");
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -847,7 +894,7 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
     require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
     eventually([&] {
-        return !runtime.lastError().empty() || processedRender(runtime, 97, output, written, consumed);
+        return !runtime.lastError().empty() || processedRender(runtime, 98, output, written, consumed);
     }, "finish preparation after second tempo edit");
     if (!runtime.lastError().empty()) std::cerr << "short held note failed: " << runtime.lastError() << '\n';
     require(runtime.lastError().empty(), "zero score remainder must not fail the tempo replan");
@@ -856,11 +903,11 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     for (std::size_t i = 0; i < written; ++i)
     {
         released |= output[i].number == 40 && output[i].message == MidiMessage::noteOff &&
-                    output[i].sampleOffset == 96;
+                    output[i].sampleOffset == 97;
         triggered |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
                      output[i].sampleOffset == 96;
     }
-    require(released && triggered, "held note ends at the resumed score origin");
+    require(released && triggered, "sub-sample held remainder survives repeated preparation tempo edits");
 }
 
 void spanningSeek(const HummingbirdProfile& profile)
@@ -1563,6 +1610,8 @@ int main(int argc, char** argv) try
         fractionalTempoWindows();
         fractionalTempoWindows(1);
         fractionalTempoWindows(2);
+        fractionalWaitingContinuation(profile);
+        fractionalWaitingContinuation(profile, true);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--dense-tempo")
@@ -1631,6 +1680,8 @@ int main(int argc, char** argv) try
     fractionalTempoWindows();
     fractionalTempoWindows(1);
     fractionalTempoWindows(2);
+    fractionalWaitingContinuation(profile);
+    fractionalWaitingContinuation(profile, true);
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
     waitingAppendAtBeatZero(profile);

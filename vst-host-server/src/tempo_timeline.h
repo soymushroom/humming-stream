@@ -64,7 +64,11 @@ std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate,
                                     const std::string& endSamplePhase = "0/1");
-std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate);
+std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate,
+                                     const std::string& endSamplePhase = "0/1",
+                                     const std::string& originSamplePhase = "0/1");
+ScoreSampleEnd retimeWaitingDuration(std::uint64_t samples, double previousBpm, double nextBpm,
+                                   const std::string& endSamplePhase, const std::string& originSamplePhase);
 
 // Worker-side conversion for held voices after time elapsed in WaitingForData.
 // The snapshot must remain fenced until the returned retimes are installed.

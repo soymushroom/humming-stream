@@ -5,6 +5,7 @@
 #include "capture_gate.h"
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -59,6 +60,7 @@ private:
     bool service();
     void servicePendingStop();
     void captureVoiceDurations();
+    std::string waitingEndPhase(const VoiceRetime& voice) const;
     void updateConfirmedPosition();
     void updateConfirmedPositionLocked();
     struct CapturedVoice { int channel; int note; std::string beats; };
@@ -74,6 +76,8 @@ private:
     std::array<RenderMidiEvent, 16 * 128 + RealtimeVoices::capacity * 4> cleanup_{};
     std::size_t cleanupCount_ = 0;
     double waitingBpm_ = 0;
+    std::string waitingSamplePhase_ = "0/1";
+    std::map<std::pair<int, int>, std::string> waitingEndPhases_;
     bool captured_ = false;
     std::int64_t capturedRevision_ = 0;
     std::vector<CapturedVoice> capturedVoices_;

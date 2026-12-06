@@ -33,6 +33,16 @@ before converting remaining samples to beats. No score rescan or render-thread
 fraction arithmetic is needed. The regression passes uninterrupted playback,
 one live change, and a second live change while the same note is held.
 
+The same phase is retained through WaitingForData and appended-score
+continuation, including time spent waiting and tempo edits in that state.
+`--fractional-tempo-windows` also reproduces and fixes the same-key waiting
+append case; a variant renders 1000 waiting samples, changes to 90 BPM, and
+appends the retrigger at its exact remaining beat offset. The existing
+`--waiting-append-short-voice` regression now asserts that a positive
+sub-sample remainder survives 120 -> 400 -> 90 BPM edits during preparation:
+the held release occurs one sample after the new score trigger, not at it.
+Already-due nonpositive exact remainders remain due.
+
 The rebuilt host then reported a different error at revision 8 / 180 BPM:
 `overlapping MIDI selection sequences`. A sixteenth note lasts 83.333 ms at
 that tempo, less than the bundled 100 ms selection sequence. Two notes suffice
