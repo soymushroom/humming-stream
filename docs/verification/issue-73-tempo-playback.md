@@ -22,6 +22,17 @@ delivers both NoteOn/NoteOff pairs. Window lengths are now 20571, 20572 and
 20571 samples, rather than independently rounding each to 20571. Inverse
 clock positions include that phase when applying a live tempo edit.
 
+A follow-up review supplied a live-edit counterexample, reproduced by the
+same command: after the first window and 10000 samples of the second, apply
+90 BPM. Reconstructing a held voice's remaining beats from its rounded sample
+count lost its note-end fraction, placing its retimed release at 32446 while
+the next same-key onset was 32445. Plans now retain exact end phases alongside
+their sample deadlines on the worker side. Only metadata matching the actual
+voice ledger is carried between windows; tempo capture restores the fraction
+before converting remaining samples to beats. No score rescan or render-thread
+fraction arithmetic is needed. The regression passes uninterrupted playback,
+one live change, and a second live change while the same note is held.
+
 The rebuilt host then reported a different error at revision 8 / 180 BPM:
 `overlapping MIDI selection sequences`. A sixteenth note lasts 83.333 ms at
 that tempo, less than the bundled 100 ms selection sequence. Two notes suffice

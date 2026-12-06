@@ -532,7 +532,7 @@ void stoppedTempoDensePlayback()
     }
 }
 
-void fractionalTempoWindows()
+void fractionalTempoWindows(int tempoChanges = 0)
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
     const HummingbirdMidi converter(profile);
@@ -549,6 +549,29 @@ void fractionalTempoWindows()
     std::size_t written = 0;
     std::uint32_t consumed = 0;
     int noteOns = 0, noteOffs = 0;
+    if (tempoChanges)
+    {
+        eventually([&] { return processedRender(runtime, 100000, output, written, consumed); },
+                   "render first fractional window");
+        for (std::size_t i = 0; i < written; ++i)
+            if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn) ++noteOns;
+        require(consumed == 25371, "first fractional window length including pre-roll");
+        eventually([&] { return processedRender(runtime, 10000, output, written, consumed); },
+                   "render second fractional window before tempo edit");
+        require(consumed == 10000, "second fractional window advances before tempo edit");
+        require(runtime.commands().executeJson(
+            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"].isVoid(),
+            "apply live tempo across fractional windows");
+        if (tempoChanges > 1)
+        {
+            eventually([&] { return processedRender(runtime, 5000, output, written, consumed); },
+                       "render after first fractional live edit");
+            require(consumed == 5000 && written == 0, "held voice survives first fractional live edit");
+            require(runtime.commands().executeJson(
+                R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})")["error"].isVoid(),
+                "apply another live tempo while holding the same voice");
+        }
+    }
     eventually([&] {
         if (processedRender(runtime, 512, output, written, consumed))
             for (std::size_t i = 0; i < written; ++i)
@@ -1538,6 +1561,8 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--fractional-tempo-windows")
     {
         fractionalTempoWindows();
+        fractionalTempoWindows(1);
+        fractionalTempoWindows(2);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--dense-tempo")
@@ -1604,6 +1629,8 @@ int main(int argc, char** argv) try
     stoppedTempoPlayback();
     stoppedTempoDensePlayback();
     fractionalTempoWindows();
+    fractionalTempoWindows(1);
+    fractionalTempoWindows(2);
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
     waitingAppendAtBeatZero(profile);

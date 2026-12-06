@@ -7,6 +7,12 @@
 
 namespace humming
 {
+struct ScoreSampleEnd
+{
+    std::int64_t samples;
+    std::string phase;
+};
+
 // Built and queried off the render thread from one validated read-ahead.
 // Fractional beat boundaries are exact; elapsed sample counts are rounded once.
 class TempoTimeline
@@ -35,11 +41,12 @@ public:
     std::int64_t samplesForDuration(const ScorePosition& from, const std::string& duration,
                                     bool waitingAtScoreEnd = false) const;
 private:
-    friend std::int64_t samplesToScoreNoteEnd(ScoreStream&, const ReadAhead&, std::size_t,
+    friend ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream&, const ReadAhead&, std::size_t,
                                               const ScorePosition&, const ScorePosition&,
                                               const std::string&, std::int64_t, const std::string&);
     friend std::string durationForScoreSamples(ScoreStream&, const ReadAhead&, std::size_t,
-                                                const ScorePosition&, std::uint64_t, std::int64_t);
+                                                const ScorePosition&, std::uint64_t, std::int64_t,
+                                                const std::string&);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -49,13 +56,14 @@ std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first
                                      std::size_t maxMeasures, const ScorePosition& from,
                                      const std::string& duration, std::int64_t sampleRate);
 // Round the end relative to the same origin as scheduled onsets, not onset + rounded duration.
-std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
+ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& start, const std::string& duration,
                                    std::int64_t sampleRate, const std::string& samplePhase = "0/1");
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
-                                    std::uint64_t samples, std::int64_t sampleRate);
+                                    std::uint64_t samples, std::int64_t sampleRate,
+                                    const std::string& endSamplePhase = "0/1");
 std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate);
 
 // Worker-side conversion for held voices after time elapsed in WaitingForData.

@@ -35,6 +35,16 @@ std::uint64_t withPreparation(std::uint64_t duration, std::uint64_t preRoll)
         throw ScoreError("PlaybackLimitReached", "voice duration exceeds sample range");
     return duration + preRoll;
 }
+
+std::string voiceEndPhase(const PreparedScorePlan* plan, const VoiceRetime& voice, std::uint64_t rendered)
+{
+    if (plan)
+        for (const auto& end : plan->voiceEnds)
+            if (end.channel == voice.channel && end.note == voice.note &&
+                end.sample >= rendered && end.sample - rendered == voice.remainingSamples)
+                return end.phase;
+    return "0/1";
+}
 }
 
 PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState,
@@ -113,7 +123,8 @@ void PlaybackRuntime::captureVoiceDurations()
             ? voices[i].remainingSamples - preparationLeft : 0;
         captured.push_back({voices[i].channel, voices[i].note,
                             durationForScoreSamples(stream_, *snapshot, options_.maxMeasures,
-                                                    position, remaining, options_.sampleRate)});
+                                                    position, remaining, options_.sampleRate,
+                                                    voiceEndPhase(active_.get(), voices[i], rendered))});
     }
     if (stream_.revision() != revision)
         throw ScoreError("RevisionConflict", "score changed while capturing voices");
@@ -419,6 +430,13 @@ bool PlaybackRuntime::service()
                 options_.maxEvents, PlanMode::continuation, samplePhase));
             if (plan->revision != snapshot->revision || plan->revision != stream_.revision())
                 throw ScoreError("RevisionConflict", "continuation changed while preparing");
+            std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+            std::size_t count = 0;
+            if (!renderer_.snapshotVoices(voices, count))
+                throw ScoreError("PlaybackLimitReached", "cannot snapshot continuation voices");
+            for (const auto& voice : std::span(voices).first(count))
+                plan->voiceEnds.push_back({voice.channel, voice.note, voice.remainingSamples,
+                    voiceEndPhase(active_.get(), voice, fence_.samples())});
             std::size_t written = 0;
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install continuation");
@@ -463,15 +481,18 @@ bool PlaybackRuntime::service()
                 }
             const auto preRoll = options_.preRollSamples - firstOnset;
             retimes.assign(voices.begin(), voices.begin() + count);
+            std::vector<PlannedVoiceEnd> heldEnds;
             for (auto& voice : retimes)
                 if (voice.remainingSamples)
                 {
                     const auto beats = waitingDurationForSamples(voice.remainingSamples, waitingBpm_,
                                                                  options_.sampleRate);
-                    voice.remainingSamples = static_cast<std::uint64_t>(samplesForScoreDuration(
-                        stream_, *snapshot, options_.maxMeasures, *successor.position, beats, options_.sampleRate));
+                    const auto end = samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures,
+                        *successor.position, *successor.position, beats, options_.sampleRate);
+                    voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
                     voice.remainingSamples = withPreparation(voice.remainingSamples,
                                                              static_cast<std::uint64_t>(preRoll));
+                    heldEnds.push_back({voice.channel, voice.note, voice.remainingSamples, end.phase});
                 }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *successor.position, options_.maxMeasures, options_.sampleRate, preRoll,
@@ -479,6 +500,7 @@ bool PlaybackRuntime::service()
             if (plan->revision != snapshot->revision || stream_.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
             plan->retimes = std::move(retimes);
+            plan->voiceEnds.insert(plan->voiceEnds.end(), heldEnds.begin(), heldEnds.end());
             std::size_t written = 0;
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install waiting continuation");
@@ -541,11 +563,13 @@ bool PlaybackRuntime::service()
                         throw ScoreError("PlaybackUnavailable", "active voice snapshot changed during the edit");
                     if (voice.remainingSamples)
                     {
-                        voice.remainingSamples = captured->beats == "0/1" ? 0 : static_cast<std::uint64_t>(
-                            samplesForScoreDuration(stream_, *snapshot, options_.maxMeasures, position,
-                                                    captured->beats, options_.sampleRate));
+                        const auto end = captured->beats == "0/1" ? ScoreSampleEnd{0, "0/1"} :
+                            samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures, position,
+                                                 position, captured->beats, options_.sampleRate);
+                        voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
                         voice.remainingSamples = withPreparation(voice.remainingSamples,
                                                                  static_cast<std::uint64_t>(preRoll));
+                        plan->voiceEnds.push_back({voice.channel, voice.note, voice.remainingSamples, end.phase});
                     }
                     plan->retimes.push_back(voice);
                 }

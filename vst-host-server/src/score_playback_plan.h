@@ -9,12 +9,21 @@ namespace humming
 {
 enum class PlanMode { startOrSeek, initialAppend, continuation, waitingContinuation, tempoChange, tempoChangeFromLedger };
 
+struct PlannedVoiceEnd
+{
+    int channel;
+    int note;
+    std::uint64_t sample;
+    std::string phase;
+};
+
 struct PreparedScorePlan
 {
     std::int64_t revision;
     PlanMode mode;
     std::unique_ptr<MidiRenderPlan> plan;
     std::vector<VoiceRetime> retimes;
+    std::vector<PlannedVoiceEnd> voiceEnds;
 };
 
 // Render thread only at a host-established block fence. On failure no state is

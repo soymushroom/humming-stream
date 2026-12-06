@@ -227,9 +227,9 @@ std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first
                                      std::size_t maxMeasures, const ScorePosition& from,
                                      const std::string& duration, std::int64_t sampleRate)
 {
-    return samplesToScoreNoteEnd(stream, first, maxMeasures, from, from, duration, sampleRate);
+    return samplesToScoreNoteEnd(stream, first, maxMeasures, from, from, duration, sampleRate).samples;
 }
-std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
+ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& from, const std::string& duration,
                                    std::int64_t sampleRate, const std::string& samplePhase)
@@ -243,7 +243,8 @@ std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");
-        return roundedSamples(value) - roundedSamples(initial.impl_->samplePhase);
+        return ScoreSampleEnd{roundedSamples(value) - roundedSamples(initial.impl_->samplePhase),
+                              BeatFraction(value.n % value.d, value.d).text()};
     };
     const ReadAhead* window = &first;
     std::shared_ptr<const ReadAhead> owned;
@@ -271,11 +272,17 @@ std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
 }
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
-                                    std::uint64_t samples, std::int64_t sampleRate)
+                                    std::uint64_t samples, std::int64_t sampleRate,
+                                    const std::string& endSamplePhase)
 {
     if (!maxMeasures || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw ScoreError("PlaybackLimitReached", "invalid sample duration or read-ahead limit");
+    const auto phase = BeatFraction::parse(endSamplePhase);
+    if (phase.n >= phase.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
     auto remaining = BeatFraction(Integer(static_cast<juce::int64>(samples)), Integer(1));
+    if (samples)
+        remaining = remaining + phase -
+            BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(phase))), Integer(1));
     auto beats = zero();
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)
