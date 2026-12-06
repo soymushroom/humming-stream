@@ -317,7 +317,7 @@ int main() try
         require(page.nextCursor.has_value(), "next cursor");
         auto page2 = stream.listMeasures(page.nextCursor, 1);
         require(page.measures[0].id != page2.measures[0].id, "cursor advances");
-        const auto rev = stream.revision();
+        auto rev = stream.revision();
         expect("MeasureNotFound", [&] { stream.applyScoreBatch({InsertMeasuresBefore{"missing", {good}}}, rev); });
         expect("RevisionConflict", [&] { stream.applyScoreBatch({AppendMeasures{{good}}}, rev - 1); });
         expect("InvalidArgument", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 2, {good}}}, rev); });
@@ -333,6 +333,26 @@ int main() try
                     "invalid batch returns precise note location");
         }
         require(stream.revision() == rev && stream.getMeasure(first).data.notes[0].beatOffset == "0/1", "invalid batch rolls back");
+        auto invalidVelocity = good;
+        invalidVelocity.notes[0].velocity = 0;
+        expect("InvalidScore", [&] {
+            stream.applyScoreBatch({AppendMeasures{{invalidVelocity}}}, rev);
+        });
+        invalidVelocity.notes[0].velocity = 128;
+        expect("InvalidScore", [&] {
+            stream.applyScoreBatch({AppendMeasures{{invalidVelocity}}}, rev);
+        });
+        require(stream.revision() == rev, "invalid typed velocities do not mutate the stream");
+        auto correctedVelocity = good;
+        correctedVelocity.notes[0].velocity = 96;
+        invalidVelocity.notes[0].velocity = 0;
+        stream.applyScoreBatch({
+            ReplaceMeasureRange{first, 1, {invalidVelocity}},
+            ReplaceMeasureRange{first, 1, {correctedVelocity}}
+        }, rev);
+        require(stream.getMeasure(first).data.notes[0].velocity == 96,
+                "batch validates final velocity while allowing corrected intermediate state");
+        rev = stream.revision();
         stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {invalid}}, ReplaceMeasureRange{first, 1, {good}}}, rev);
         require(stream.revision() == rev + 1, "validate only final state");
         expect("PlaybackConflict", [&] { stream.applyScoreBatch({InsertMeasuresBefore{first, {good}}}, rev + 1, {first, true}); });

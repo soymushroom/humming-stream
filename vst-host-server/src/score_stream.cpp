@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -223,7 +225,16 @@ std::string encodeNotes(const std::vector<ScoreNote>& notes)
         putString(data, note.notation);
         putString(data, note.articulation);
         if (hasVelocity)
-            data.push_back(static_cast<char>(note.velocity.value_or(0)));
+        {
+            data.push_back(note.velocity ? 1 : 0);
+            if (note.velocity)
+            {
+                const auto bits = std::bit_cast<std::uint32_t>(
+                    static_cast<std::int32_t>(*note.velocity));
+                for (int i = 0; i < 4; ++i)
+                    data.push_back(static_cast<char>(bits >> (i * 8)));
+            }
+        }
     }
     return data;
 }
@@ -254,9 +265,16 @@ MeasureData decode(const std::string& data)
         if (hasVelocity)
         {
             if (pos == data.size()) throw ScoreError("StorageError", "corrupt measure");
-            const auto velocity = static_cast<unsigned char>(data[pos++]);
-            if (velocity > 127) throw ScoreError("StorageError", "corrupt measure");
-            if (velocity != 0) note.velocity = static_cast<int>(velocity);
+            const auto present = static_cast<unsigned char>(data[pos++]);
+            if (present > 1) throw ScoreError("StorageError", "corrupt measure");
+            if (present == 1)
+            {
+                if (data.size() - pos < 4) throw ScoreError("StorageError", "corrupt measure");
+                std::uint32_t bits = 0;
+                for (int i = 0; i < 4; ++i)
+                    bits |= std::uint32_t(static_cast<unsigned char>(data[pos++])) << (i * 8);
+                note.velocity = static_cast<int>(std::bit_cast<std::int32_t>(bits));
+            }
         }
         result.notes.push_back(std::move(note));
     }

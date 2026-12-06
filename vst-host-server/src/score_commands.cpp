@@ -81,8 +81,8 @@ MeasureData measureData(const V& v)
             string(property(n, "kind")), string(property(n, "notation")), string(property(n, "articulation"))};
         if (n.getDynamicObject()->hasProperty("velocity"))
         {
-            const auto velocity = numberInteger(property(n, "velocity"));
-            if (velocity < 1 || velocity > 127)
+            const auto velocity = number(property(n, "velocity"));
+            if (std::trunc(velocity) != velocity || velocity < 1 || velocity > 127)
                 throw ScoreError("InvalidArgument", "velocity must be an integer from 1 to 127");
             note.velocity = static_cast<int>(velocity);
         }

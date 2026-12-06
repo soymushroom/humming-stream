@@ -51,7 +51,7 @@ int main()
     FakePlayback playback;
     ScoreCommands api(stream, capabilities, playback);
     auto call = [&](const std::string& command) { return api.executeJson(command); };
-    auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":71},{"beatOffset":"1/2","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]})");
+    auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":1.0},{"beatOffset":"1/2","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown","velocity":127.0},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]})");
     require(static_cast<int>(result["revision"]) == 1 && result["inserted"].isArray(), "append JSON");
     const auto id = (*result["inserted"].getArray())[0]["id"].toString().toStdString();
     const auto createdAt = (*result["inserted"].getArray())[0]["createdAt"].toString();
@@ -67,8 +67,9 @@ int main()
     require(result["error"]["code"] == "InvalidArgument", "requestId not allowed in payload");
     result = call(R"({"type":"getMeasure","measureId":")" + id + R"("})");
     require(result["measure"]["notes"][0]["duration"] == "5/1" &&
-            static_cast<int>(result["measure"]["notes"][0]["velocity"]) == 71 &&
-            !result["measure"]["notes"][1].getDynamicObject()->hasProperty("velocity") &&
+            static_cast<int>(result["measure"]["notes"][0]["velocity"]) == 1 &&
+            static_cast<int>(result["measure"]["notes"][1]["velocity"]) == 127 &&
+            !result["measure"]["notes"][2].getDynamicObject()->hasProperty("velocity") &&
             result["measure"]["createdAt"] == createdAt && result["measure"]["updatedAt"] == updatedAt,
             "getMeasure returns optional event velocity and timestamp fields");
     result = call(R"({"type":"listMeasures","limit":10})");
