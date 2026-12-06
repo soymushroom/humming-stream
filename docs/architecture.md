@@ -24,7 +24,7 @@
 
 `HummingbirdMidi`はプロファイルに定義された記譜・奏法を論理アクションからMIDIへ変換します。キー・スイッチ、発音ノート、CCを区別し、対応する場合は選択、形状選択、発音トリガーの順に時間差を付けて送ります。起動時にはCC #24=0とAuto Sustain無効値を初期化します。CC #53による形状選択と自動ストローク方向のCC #57/#58は、現在のプロファイルschemaとruntimeでは利用できません。
 
-現在の同梱`hummingbird.yaml`は単音キーラベルだけを公開し、コード・形状・Strum Keyのmapは空です。このため通常のVSTホストで現在利用できるのは`E3–C7`の単音ラベルと`normal`奏法です。コード関連の変換処理や上記のキー/CC説明は、対応mapを持つ別プロファイルでのみ有効です。根拠は[公式マニュアル](https://prominy.com/data/pdf/manual/en/Hummingbird/Hummingbird_user_manual.pdf)、同梱profileと、構成を限定した[検証記録](verification/issue-3-production-comparison.md)です。
+現在の同梱`hummingbird.yaml`は単音キーラベルだけを公開し、コード・形状・Strum Keyのmapは空です。このため通常のVSTホストで現在利用できるのは`E3–C7`の単音ラベルと`normal`奏法です。コード関連の変換処理や上記のキー/CC説明は、対応mapを持つ別プロファイルでのみ有効です。C/G認識、shape 1、down-strumの過去の実機候補と、現行profileへ公開しない理由は[Issue #80の検証記録](verification/issue-80-code-strum-publication.md)を参照してください。
 
 現在のMCP/WebSocket APIは直接MIDI送信コマンドを公開せず、譜面再生を通じてMIDIを出力します。プロファイルで対応を確認できない記譜・奏法・アクションは推測せず拒否します。
 
