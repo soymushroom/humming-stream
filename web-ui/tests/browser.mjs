@@ -778,7 +778,7 @@ try {
   const originalMeasures = measures;
   measures = measures.map((measure, index) => ({
     ...measure,
-    id: index === 0 ? measure.id : `project-b-${String(index + 1).padStart(2, "0")}`,
+    id: index < 7 ? measure.id : `project-b-${String(index + 1).padStart(2, "0")}`,
     orderKey: `project-b-order-${String(index + 1).padStart(2, "0")}`,
     memo: undefined,
   }));
@@ -793,7 +793,7 @@ try {
   await page.getByText("API 接続中").waitFor();
   await page.locator(`[data-measure-id="${measures[11].id}"]`).waitFor();
   assert.equal(await page.locator(".generation-memo").count(), 0);
-  assert.equal(await page.locator(".current-measure-id").innerText(), "project-b-03");
+  assert.equal(await page.locator(".current-measure-id").innerText(), "m-03");
   measures = originalMeasures;
   state.playback = {
     ...state.playback,

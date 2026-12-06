@@ -91,7 +91,7 @@ function App() {
     createdAt: string;
     updatedAt: string;
   } | null>(null);
-  const projectMeasureIdsRef = useRef<Set<string> | null>(null);
+  const projectMeasureIdentityRef = useRef<string | null>(null);
   const lastPlaybackMeasureIdRef = useRef<string | null>(null);
   const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
   const currentMeasureIndex = useMemo(() => {
@@ -113,22 +113,20 @@ function App() {
   useEffect(() => {
     if (!connected || !ready) return;
 
-    const projectMeasureIds = new Set(measures.map((measure) => measure.id));
-    const previousProjectMeasureIds = projectMeasureIdsRef.current;
-    const sharedMeasureCount =
-      previousProjectMeasureIds === null
-        ? 0
-        : [...projectMeasureIds].filter((measureId) => previousProjectMeasureIds.has(measureId))
-            .length;
+    // The score API has no project ID, so use the complete measure-ID set.
+    const projectMeasureIdentity = measures
+      .map((measure) => measure.id)
+      .sort()
+      .join("\0");
     if (
-      previousProjectMeasureIds !== null &&
-      sharedMeasureCount * 2 <= Math.min(previousProjectMeasureIds.size, projectMeasureIds.size)
+      projectMeasureIdentityRef.current !== null &&
+      projectMeasureIdentityRef.current !== projectMeasureIdentity
     ) {
       setDisplayedMemo(null);
       lastPlaybackMeasureIdRef.current = null;
       lastPlaybackStateRef.current = null;
     }
-    projectMeasureIdsRef.current = projectMeasureIds;
+    projectMeasureIdentityRef.current = projectMeasureIdentity;
 
     if (!currentMeasure) return;
     if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
