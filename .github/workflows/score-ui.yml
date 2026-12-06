@@ -113,3 +113,6 @@ jobs:
       - name: Test toolchain and workspace behavior
         if: steps.scope.outputs.run == 'true'
         run: vp run test:toolchain
+      - name: Test repository agent skills
+        if: steps.scope.outputs.run == 'true'
+        run: vp run test:agent-skills
