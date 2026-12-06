@@ -2,17 +2,15 @@
 
 ## Decision
 
-The bundled profile continues to publish only single-note Normal Key labels
-`E3–C7`. Its chord, chord-shape, and Strum Key maps remain empty, so no chord
-symbol or strum articulation is currently available through the host/MCP API.
+The bundled profile publishes single-note Normal Key labels `E3–C7` and a
+strictly limited chord path: **C major** and **G major**, shape 1, down-strum.
+Chord stages use a dedicated 100 ms gap to match the historical hardware runs;
+single-note stages retain the 50 ms gap. The profile therefore does not infer
+that chord recognition or strumming works at the single-note timing.
 
-Existing hardware records identify **C major** and **G major**, shape 1, and
-down-strum as candidates, but they do not justify enabling them in the current
-profile: those runs used a 100 ms stage gap, while the bundled profile now uses
-50 ms. The 50 ms hardware comparison covered single-note selections, not chord
-recognition or strumming. No Kontakt process was available in the current
-session to recheck these candidates at the bundled timing. Do not infer that
-the 50 ms chord sequence works from the single-note timing results.
+No new Kontakt run was performed for this publication. The enabled set is
+limited to the exact configurations in the historical records below; it does
+not verify additional chord symbols, shapes, or articulations.
 
 The connected MCP capability snapshot during this review reported
 `singleNoteRange: E3–C7`, no chords, and only the `normal` articulation. It did
@@ -54,9 +52,6 @@ settings.
 
 ## Keep unpublished pending
 
-- Rechecking C major and G major with the current 50 ms profile timing, or
-  otherwise establishing a configuration whose chord timing matches the
-  recorded 100 ms runs.
 - Confirming any additional chord symbols, User Chord root mappings, shapes,
   or strum articulations. In particular, strum-up, muted strums, and shapes
   other than shape 1 have no approval from these records.

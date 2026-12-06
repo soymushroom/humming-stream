@@ -60,6 +60,14 @@ int main()
     const auto updatedAt = (*result["inserted"].getArray())[0]["updatedAt"].toString();
     require(!id.empty() && playback.changes == 1, "insert ID and publication notification");
     require(!createdAt.isEmpty() && updatedAt == createdAt, "insert response includes measure timestamps");
+    const auto reportedCapabilities = call(R"({"type":"getNotationCapabilities"})");
+    require(reportedCapabilities["chords"][0] == "C" &&
+            reportedCapabilities["articulations"][0] == "normal" &&
+            reportedCapabilities["articulations"][1] == "strumDown",
+            "public capabilities expose only configured chord and strum values");
+    result = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"Am","articulation":"strumDown"}]}]}]})");
+    require(result["error"]["code"] == "InvalidScore" && stream.revision() == 1,
+            "unconfigured chord is rejected without changing the score");
     result = call(R"({"type":"applyScoreBatch","expectedRevision":1,"requestId":"x","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] } ]})");
     require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
             "score payload rejects requestId");
@@ -159,14 +167,16 @@ int main()
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
             playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
             "MCP and JSON share skip behavior");
-    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83}]}]}]}}})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
     require(!static_cast<bool>(rpc["result"]["isError"]) &&
             static_cast<int>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
                 ["inserted"][0]["notes"][0]["velocity"]) == 83 &&
             juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
-                ["inserted"][0]["memo"] == "MCP prompt and concise outcome",
-            "MCP writes and returns event velocity and generation memo");
+                ["inserted"][0]["memo"] == "MCP prompt and concise outcome" &&
+            juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
+                ["inserted"][0]["notes"][1]["notation"] == "C",
+            "MCP writes and returns chord notation, velocity, and generation memo");
 
     ScoreStream memoStream(":memory:", capabilities);
     FakePlayback memoPlayback;

@@ -6,6 +6,7 @@
 #include <string>
 
 using namespace humming;
+using namespace std::chrono_literals;
 
 void require(bool condition, const char* message)
 {
@@ -30,9 +31,11 @@ int main() try
     const auto init = target.initialization();
     require(init.size() == 2 && init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto capabilities = target.capabilities();
-    require(capabilities.chords.empty() && capabilities.singleNotes.size() == 45 &&
+    require(capabilities.chords == std::map<std::string, std::set<std::string>>{
+                {"C", {"strumDown"}}, {"G", {"strumDown"}}} &&
+            capabilities.singleNotes.size() == 45 &&
             capabilities.singleNoteArticulations == std::set<std::string>{"normal"},
-            "target exposes Normal Key labels from E3 through C7");
+            "target exposes only the verified chords, strum, and Normal Key labels");
     const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
     const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});
     require(firstSingle.size() == 4 && firstSingle[0].number == 40 &&
@@ -43,13 +46,29 @@ int main() try
             firstSingle[3].anchor == MidiAnchor::end &&
             lastSingle[2].number == 108 && lastSingle[3].number == 108,
             "Normal Key boundaries map to their profile MIDI input values");
+    const auto cStrum = target.convert({"0/1", "1/1", "chord", "C", "strumDown"});
+    const auto gStrum = target.convert({"0/1", "1/1", "chord", "G", "strumDown"});
+    require(cStrum.size() == 10 && cStrum[0].number == 0 && cStrum[0].offset == -200ms &&
+            cStrum[3].number == 0 && cStrum[3].offset == -100ms &&
+            cStrum[6].number == 113 && cStrum[6].offset == -100ms &&
+            cStrum[8].number == 48 && cStrum[8].offset == 0us &&
+            cStrum[9].number == 48 && cStrum[9].anchor == MidiAnchor::end &&
+            gStrum.size() == 10 && gStrum[0].number == 7 &&
+            gStrum[1].number == 11 && gStrum[2].number == 14 &&
+            gStrum[8].number == 48,
+            "verified C/G down-strums use the recorded ordered MIDI sequence");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E2", "normal"}); },
             "label below supported range");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "C#7", "normal"}); },
             "label above supported range");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "Am", "strumDown"}); },
+            "unverified chord is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumUp"}); },
+            "unverified strum is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "normal"}); },
+            "unconfigured normal chord key");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "strumDown"}); },
             "single-note strum is not released");
-    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumDown"}); }, "unverified chord");
     rejects([] { loadHummingbirdProfile("missing-profile.yaml"); }, "missing file");
 
     const std::string fixture = R"yaml(
@@ -59,6 +78,7 @@ midi:
   channel: 5
   velocity: 96
   stageGapMs: 10
+  chordStageGapMs: 20
   singleNoteMappings: {}
   chordShapeKeys: {shape1: 19}
   strumKeys: {fullDown: 25}
@@ -79,7 +99,9 @@ articulations:
     const HummingbirdMidi synthetic(parseHummingbirdProfile(fixture));
     const auto chord = synthetic.convert({"0/1", "1/1", "chord", "C", "strumDown"});
     require(chord.size() == 10 && chord[0].number == 18 && chord[6].number == 19 &&
-            chord[8].number == 25 && chord[0].channel == 5, "synthetic chord conversion");
+            chord[8].number == 25 && chord[0].channel == 5 &&
+            chord[0].offset == -40ms && chord[3].offset == -20ms,
+            "chord timing is independently configured from single-note timing");
 
     // Synthetic input keys, not measurements or Hummingbird assignments.
     auto mapped = fixture;

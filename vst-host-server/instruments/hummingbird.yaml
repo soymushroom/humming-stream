@@ -4,6 +4,7 @@ midi:
   channel: 1
   velocity: 100
   stageGapMs: 50
+  chordStageGapMs: 100
   # Symbolic Normal Key labels map to MIDI input keys, not sounding pitches.
   singleNoteMappings:
     E3: 64
@@ -51,19 +52,39 @@ midi:
     A#6: 106
     B6: 107
     C7: 108
-  chordShapeKeys: {}
-  strumKeys: {}
+  chordShapeKeys:
+    shape1: 113
+  strumKeys:
+    fullDown: 48
   controllers:
     autoSustain: 54
   controllerValues:
     autoSustainOff: 127
 notationMappings:
-  chords: {}
+  chords:
+    C: cMajor
+    G: gMajor
 logicalActions:
   singleNote:
     instrumentSelection:
       method: instrumentSelectKey
       midiNote: 40
+  cMajor:
+    chordSelection:
+      method: chordRecognition
+      midiNotes: [0, 4, 7]
+    shapeSelection:
+      method: keySwitch
+      midiNote: 113
+  gMajor:
+    chordSelection:
+      method: chordRecognition
+      midiNotes: [7, 11, 14]
+    shapeSelection:
+      method: keySwitch
+      midiNote: 113
 articulations:
   normal:
     trigger: normalKey
+  strumDown:
+    triggerKey: fullDown

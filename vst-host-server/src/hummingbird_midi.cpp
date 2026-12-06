@@ -35,6 +35,10 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
     check(profile_.stageGap.count() > 0 &&
           profile_.stageGap.count() <= std::numeric_limits<std::chrono::microseconds::rep>::max() / 2,
           "invalid stage gap");
+    if (profile_.chordStageGap.count() == 0) profile_.chordStageGap = profile_.stageGap;
+    check(profile_.chordStageGap.count() > 0 &&
+          profile_.chordStageGap.count() <= std::numeric_limits<std::chrono::microseconds::rep>::max() / 2,
+          "invalid chord stage gap");
     for (const auto& [name, action] : profile_.chordActions)
     {
         check(!name.empty() && name != "singleNote", "invalid chord action id");
@@ -116,7 +120,7 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
         out.push_back({message, role, profile_.channel, key,
                        velocity, anchor, offset});
     };
-    const auto gap = profile_.stageGap;
+    const auto gap = note.kind == "singleNote" ? profile_.stageGap : profile_.chordStageGap;
     int trigger;
     if (note.kind == "singleNote")
     {
