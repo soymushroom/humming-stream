@@ -85,6 +85,12 @@ function App() {
     };
   }, []);
 
+  const [displayedMemo, setDisplayedMemo] = useState<{
+    sourceMeasureId: string;
+    text: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -92,8 +98,38 @@ function App() {
     }
     return -1;
   }, [measures, status?.position]);
+  const currentMeasure = currentMeasureIndex >= 0 ? measures[currentMeasureIndex] : null;
   const currentPosition = status?.position ?? null;
   const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
+  const formatLocalDateTime = (value: string) =>
+    new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(value));
+
+  useEffect(() => {
+    if (!connected) {
+      setDisplayedMemo(null);
+      return;
+    }
+    const memo = currentMeasure?.memo;
+    if (!currentMeasure || !memo) return;
+    const next = {
+      sourceMeasureId: currentMeasure.id,
+      text: memo,
+      createdAt: currentMeasure.createdAt,
+      updatedAt: currentMeasure.updatedAt,
+    };
+    setDisplayedMemo((previous) =>
+      previous?.sourceMeasureId === next.sourceMeasureId &&
+      previous.text === next.text &&
+      previous.createdAt === next.createdAt &&
+      previous.updatedAt === next.updatedAt
+        ? previous
+        : next,
+    );
+  }, [connected, currentMeasure]);
+
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
     const positionIndex = measures.findIndex((measure) => measure.id === currentPosition.measureId);
@@ -533,6 +569,68 @@ function App() {
           <span className="summary-label">MEASURES</span>
           <strong>{measures.length}</strong>
         </div>
+      </section>
+
+      <section className="score-context" aria-label="小節の詳細">
+        <section className="context-panel measure-metadata" aria-label="現在小節の日時">
+          <h2>現在小節</h2>
+          {currentMeasure ? (
+            <dl>
+              <div>
+                <dt>小節作成日時</dt>
+                <dd>
+                  <time dateTime={currentMeasure.createdAt}>
+                    {formatLocalDateTime(currentMeasure.createdAt)}
+                  </time>
+                </dd>
+              </div>
+              <div>
+                <dt>小節更新日時</dt>
+                <dd>
+                  <time dateTime={currentMeasure.updatedAt}>
+                    {formatLocalDateTime(currentMeasure.updatedAt)}
+                  </time>
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p>再生位置がありません</p>
+          )}
+        </section>
+        {displayedMemo && (
+          <section
+            className="context-panel generation-memo"
+            aria-label="最後に表示した生成メモ"
+            aria-live="polite"
+          >
+            <header className="memo-header">
+              <h2>生成メモ</h2>
+              <dl className="memo-source">
+                <div>
+                  <dt>メモ小節ID</dt>
+                  <dd className="memo-source-id">{displayedMemo.sourceMeasureId}</dd>
+                </div>
+                <div>
+                  <dt>小節作成日時</dt>
+                  <dd>
+                    <time dateTime={displayedMemo.createdAt}>
+                      {formatLocalDateTime(displayedMemo.createdAt)}
+                    </time>
+                  </dd>
+                </div>
+                <div>
+                  <dt>小節更新日時</dt>
+                  <dd>
+                    <time dateTime={displayedMemo.updatedAt}>
+                      {formatLocalDateTime(displayedMemo.updatedAt)}
+                    </time>
+                  </dd>
+                </div>
+              </dl>
+            </header>
+            <p className="generation-memo-text">{displayedMemo.text}</p>
+          </section>
+        )}
       </section>
 
       <section className="score-panel" aria-label="スコア">

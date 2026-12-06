@@ -10,8 +10,9 @@ const measures = Array.from({ length: 12 }, (_, index) => {
   return {
     id: `m-${number}`,
     orderKey: `order-${number}`,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: `2026-01-${number}T03:04:05.000Z`,
+    updatedAt: `2026-01-${number}T06:07:08.000Z`,
+    ...(index === 1 ? { memo: "Generated memo from m-02" } : {}),
     timeSignature: "4/4",
     notes:
       index === 0
@@ -73,6 +74,7 @@ const state = {
   bumpRevisionOnHydration: false,
   visibleMeasureCount: measures.length,
   commands: [],
+  apiSocket: null,
   pcmSocket: null,
 };
 
@@ -112,6 +114,7 @@ await new Promise((resolveListen, reject) => {
 });
 
 apiServer.on("connection", (socket) => {
+  state.apiSocket = socket;
   socket.on("message", (raw) => {
     const command = JSON.parse(raw.toString());
     state.commands.push(command);
@@ -650,6 +653,100 @@ try {
     (await horizontalScroll.evaluate((element) => element.scrollLeft)) > followedMeasure,
     "changing the current measure advances the score by a measure",
   );
+  await setPlaybackPosition("m-02", "0/1");
+  const expectedLocalDate = (value) =>
+    page.evaluate(
+      (timestamp) =>
+        new Intl.DateTimeFormat(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(new Date(timestamp)),
+      value,
+    );
+  const currentMeasureDates = page.locator(".measure-metadata");
+  const memoPanel = page.locator(".generation-memo");
+  await memoPanel.waitFor();
+  assert.equal(await memoPanel.getByText("Generated memo from m-02").count(), 1);
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  assert.equal(
+    await memoPanel.locator("time").nth(0).innerText(),
+    await expectedLocalDate(measures[1].createdAt),
+  );
+  assert.equal(
+    await memoPanel.locator("time").nth(1).innerText(),
+    await expectedLocalDate(measures[1].updatedAt),
+  );
+  assert.equal(
+    await currentMeasureDates.locator("time").nth(0).getAttribute("datetime"),
+    measures[1].createdAt,
+  );
+  await setPlaybackPosition("m-03", "0/1");
+  assert.equal(
+    await currentMeasureDates.locator("time").nth(0).getAttribute("datetime"),
+    measures[2].createdAt,
+  );
+  assert.equal(
+    await currentMeasureDates.locator("time").nth(1).getAttribute("datetime"),
+    measures[2].updatedAt,
+  );
+  assert.equal(
+    await currentMeasureDates.locator("time").nth(0).innerText(),
+    await expectedLocalDate(measures[2].createdAt),
+  );
+  assert.equal(
+    await currentMeasureDates.locator("time").nth(1).innerText(),
+    await expectedLocalDate(measures[2].updatedAt),
+  );
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  assert.equal(
+    await memoPanel.locator("time").nth(0).innerText(),
+    await expectedLocalDate(measures[1].createdAt),
+  );
+  const measureReadsBeforePolling = state.commands.filter(
+    (command) => command.type === "getMeasure",
+  ).length;
+  await page.waitForTimeout(1600);
+  assert.equal(
+    state.commands.filter((command) => command.type === "getMeasure").length,
+    measureReadsBeforePolling,
+    "playback polling does not refetch measures or memos",
+  );
+  await page.getByRole("button", { name: "一時停止" }).click();
+  await page.getByText("一時停止", { exact: true }).waitFor();
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await page.getByText("再生中").waitFor();
+  await page.getByRole("button", { name: "1小節進む" }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-measure-id="m-04"]')?.getAttribute("data-current") === "true",
+  );
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await page.getByRole("button", { name: "1小節戻る" }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-measure-id="m-03"]')?.getAttribute("data-current") === "true",
+  );
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.getByText("停止中", { exact: true }).waitFor();
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+  assert.equal(await page.locator(".generation-memo").count(), 0);
+  await setPlaybackPosition("m-02", "0/1");
+  await page.locator(".generation-memo").waitFor();
+  state.playback = {
+    ...state.playback,
+    position: { measureId: "m-03", beatOffset: "0/1" },
+  };
+  assert.ok(state.apiSocket);
+  state.apiSocket.terminate();
+  await page.getByText("API 未接続").waitFor();
+  await page.locator(".generation-memo").waitFor({ state: "detached" });
+  await page.getByText("API 接続中").waitFor();
+  await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+  assert.equal(await page.locator(".generation-memo").count(), 0);
   assert.equal(
     await page.locator(".note.is-active, .note.is-completed").count(),
     0,

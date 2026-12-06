@@ -54,7 +54,7 @@ button:disabled {
   display: grid;
   width: min(1500px, 100%);
   min-height: 100vh;
-  grid-template-rows: auto auto auto minmax(390px, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(390px, 1fr) auto auto;
   gap: 16px;
   margin: 0 auto;
   padding: 22px 28px 15px;
@@ -191,6 +191,76 @@ h1 {
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.score-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 12px;
+}
+
+.context-panel {
+  min-width: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #171d19d9;
+}
+
+.context-panel h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.context-panel dl {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+}
+
+.context-panel dl div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+}
+
+.context-panel dt {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.context-panel dd {
+  min-width: 0;
+  margin: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.context-panel time {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.memo-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.memo-source {
+  flex: 1;
+}
+
+.generation-memo-text {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .score-panel {
