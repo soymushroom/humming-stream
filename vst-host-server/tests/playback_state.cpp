@@ -30,10 +30,14 @@ int main()
     require(p.state() == PlaybackState::WaitingForData, "end waits");
     effects = p.skip({"a", "0/1"});
     require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::WaitingForData, "waiting skip");
-    require(p.appended({"c", "0/1"}) && p.position()->measureId == "c", "append resumes");
+    require(p.appended({"c", "0/1"}) && p.position()->measureId == "a",
+            "append resumes from the waiting rewind position");
     p.reachedEnd();
     p.pause();
-    require(p.appended({"d", "0/1"}) && p.state() == PlaybackState::Paused, "append while paused");
+    effects = p.skip({"b", "0/1"});
+    require(effects.endNotes && p.state() == PlaybackState::Paused, "waiting rewind while paused");
+    require(p.appended({"d", "0/1"}) && p.state() == PlaybackState::Paused &&
+            p.position()->measureId == "b", "paused append keeps the waiting rewind position");
     require(p.resume(effects) && p.state() == PlaybackState::Playing && !effects.restoreNotes, "resume appended range");
     effects = p.stop(ScorePosition{"a", "0/1"});
     require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Stopped, "stop");

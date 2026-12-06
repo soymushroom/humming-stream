@@ -9,6 +9,7 @@ PlaybackEffects PlaybackStateMachine::start(ScorePosition position)
     position_ = std::move(position);
     state_ = PlaybackState::Playing;
     restoreOnResume_ = false;
+    waitingSeek_ = false;
     return {true, true};
 }
 
@@ -36,11 +37,14 @@ PlaybackEffects PlaybackStateMachine::stop(std::optional<ScorePosition> firstPos
     position_ = std::move(firstPosition);
     state_ = PlaybackState::Stopped;
     restoreOnResume_ = false;
+    waitingSeek_ = false;
     return {true, false};
 }
 
 PlaybackEffects PlaybackStateMachine::skip(ScorePosition destination)
 {
+    waitingSeek_ = state_ == PlaybackState::WaitingForData ||
+        (state_ == PlaybackState::Paused && pausedFrom_ == PlaybackState::WaitingForData);
     position_ = std::move(destination);
     restoreOnResume_ = state_ == PlaybackState::Paused && pausedFrom_ == PlaybackState::Playing;
     return {true, state_ == PlaybackState::Playing};
@@ -60,14 +64,16 @@ bool PlaybackStateMachine::appended(ScorePosition firstNewPosition)
 {
     if (state_ == PlaybackState::WaitingForData)
     {
-        position_ = std::move(firstNewPosition);
+        if (!waitingSeek_) position_ = std::move(firstNewPosition);
         state_ = PlaybackState::Playing;
+        waitingSeek_ = false;
         return true;
     }
     if (state_ == PlaybackState::Paused && pausedFrom_ == PlaybackState::WaitingForData)
     {
-        position_ = std::move(firstNewPosition);
+        if (!waitingSeek_) position_ = std::move(firstNewPosition);
         pausedFrom_ = PlaybackState::Playing;
+        waitingSeek_ = false;
         return true;
     }
     return false;
