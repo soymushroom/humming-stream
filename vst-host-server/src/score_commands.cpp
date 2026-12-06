@@ -76,9 +76,17 @@ MeasureData measureData(const V& v)
     auto notes = property(v, "notes");
     for (const auto& n : array(notes))
     {
-        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation"});
-        result.notes.push_back({string(property(n, "beatOffset")), string(property(n, "duration")),
-            string(property(n, "kind")), string(property(n, "notation")), string(property(n, "articulation"))});
+        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation", "velocity"});
+        ScoreNote note{string(property(n, "beatOffset")), string(property(n, "duration")),
+            string(property(n, "kind")), string(property(n, "notation")), string(property(n, "articulation"))};
+        if (n.getDynamicObject()->hasProperty("velocity"))
+        {
+            const auto velocity = number(property(n, "velocity"));
+            if (std::trunc(velocity) != velocity || velocity < 1 || velocity > 127)
+                throw ScoreError("InvalidArgument", "velocity must be an integer from 1 to 127");
+            note.velocity = static_cast<int>(velocity);
+        }
+        result.notes.push_back(std::move(note));
     }
     return result;
 }
@@ -99,7 +107,9 @@ V measureJson(const Measure& m)
         auto item = object();
         put(item, "beatOffset", text(n.beatOffset)); put(item, "duration", text(n.duration));
         put(item, "kind", text(n.kind)); put(item, "notation", text(n.notation));
-        put(item, "articulation", text(n.articulation)); notes.add(item);
+        put(item, "articulation", text(n.articulation));
+        if (n.velocity) put(item, "velocity", integer(*n.velocity));
+        notes.add(item);
     }
     put(o, "notes", V(notes)); return o;
 }

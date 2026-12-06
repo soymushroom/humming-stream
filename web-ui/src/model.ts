@@ -19,6 +19,7 @@ export type MeasureNote = {
   kind: "chord" | "singleNote";
   notation: string;
   articulation: string;
+  velocity?: number;
 };
 
 export type Measure = {
@@ -130,7 +131,12 @@ export function normalizeMeasure(raw: unknown): Measure {
       typeof note.duration !== "string" ||
       (note.kind !== "chord" && note.kind !== "singleNote") ||
       typeof note.notation !== "string" ||
-      typeof note.articulation !== "string"
+      typeof note.articulation !== "string" ||
+      (note.velocity !== undefined &&
+        (typeof note.velocity !== "number" ||
+          !Number.isInteger(note.velocity) ||
+          note.velocity < 1 ||
+          note.velocity > 127))
     ) {
       throw new Error("Invalid note fields");
     }
@@ -145,6 +151,7 @@ export function normalizeMeasure(raw: unknown): Measure {
       kind: note.kind,
       notation: note.notation,
       articulation: note.articulation,
+      ...(note.velocity === undefined ? {} : { velocity: note.velocity }),
     };
   });
   return {

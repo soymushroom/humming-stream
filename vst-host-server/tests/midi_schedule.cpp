@@ -1,6 +1,7 @@
 #include "midi_schedule.h"
 #include "midi_schedule_handoff.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -42,6 +43,30 @@ int main()
             "single selection and trigger");
     require(events[8].sample == 700 && events[8].number == 25 &&
             events[9].sample == 900 && events[9].number == 40, "independent held note ends");
+
+    auto accentedChord = chord;
+    accentedChord.velocity = 42;
+    auto accentedSingle = single;
+    accentedSingle.velocity = 73;
+    const std::array accentedNotes{
+        TimedScoreNote{accentedChord, 96, 700}, TimedScoreNote{accentedSingle, 400, 900}
+    };
+    const MidiSchedule accentedSchedule(converter, accentedNotes, 48000, 10);
+    const auto accentedEvents = accentedSchedule.events();
+    const auto chordTrigger = std::find_if(accentedEvents.begin(), accentedEvents.end(),
+        [](const ScheduledMidi& event) {
+            return event.sample == 96 && event.message == MidiMessage::noteOn &&
+                   event.role == MidiRole::trigger;
+        });
+    const auto singleTrigger = std::find_if(accentedEvents.begin(), accentedEvents.end(),
+        [](const ScheduledMidi& event) {
+            return event.sample == 400 && event.message == MidiMessage::noteOn &&
+                   event.role == MidiRole::trigger;
+        });
+    require(chordTrigger != accentedEvents.end() && chordTrigger->value == 42 &&
+            singleTrigger != accentedEvents.end() && singleTrigger->value == 73 &&
+            accentedEvents.front().value == 96,
+            "scheduled MIDI uses per-event velocity only on playback triggers");
 
     MidiScheduleCursor cursor(schedule);
     std::array<ScheduledMidi, 10> out{};

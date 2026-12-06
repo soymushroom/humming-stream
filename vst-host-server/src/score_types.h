@@ -16,6 +16,7 @@ struct ScoreNote
     std::string kind;
     std::string notation;
     std::string articulation;
+    std::optional<int> velocity;
 };
 
 struct MeasureData
