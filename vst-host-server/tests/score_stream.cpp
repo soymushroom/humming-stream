@@ -2,6 +2,7 @@
 #include <sqlite3.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -127,10 +128,105 @@ void newDatabaseUsesHummingbirdKeyLabels()
     std::remove((path + "-shm").c_str());
 }
 
+void measureTimestampsArePersistedAndLegacyReadsDoNotMigrate()
+{
+    const std::string path = "measure_timestamps_test.sqlite";
+    std::remove(path.c_str());
+    const MeasureData original{"4/4", {}};
+    const MeasureData updated{"4/4", {{"0/1", "3/1", "chord", "C", "strumDown"}}};
+    std::string id;
+    std::string createdAt;
+    std::string updatedAt;
+    {
+        ScoreStream stream(path, {{{"C", {"strumDown"}}}, {}, {}});
+        const auto inserted = stream.applyScoreBatch({AppendMeasures{{original}}}, 0).inserted.front();
+        id = inserted.id;
+        createdAt = inserted.createdAt;
+        updatedAt = inserted.updatedAt;
+        require(createdAt.size() == 24 && createdAt[4] == '-' && createdAt[10] == 'T' &&
+                createdAt[23] == 'Z' && updatedAt == createdAt,
+                "new measure timestamps use millisecond UTC and start equal");
+        const auto listed = stream.listMeasures({}, 1).measures.front();
+        require(listed.createdAt == createdAt && listed.updatedAt == updatedAt,
+                "list measure returns persisted timestamps");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        stream.applyScoreBatch({ReplaceMeasureRange{id, 1, {original}}}, stream.revision());
+        require(stream.getMeasure(id).updatedAt == updatedAt,
+                "unchanged measure content preserves updatedAt");
+        const MeasureData changedSignature{"3/4", {}};
+        stream.applyScoreBatch({ReplaceMeasureRange{id, 1, {changedSignature}}}, stream.revision());
+        require(stream.getMeasure(id).updatedAt == updatedAt,
+                "time signature changes alone preserve updatedAt");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        stream.applyScoreBatch({ReplaceMeasureRange{id, 1, {updated}}}, stream.revision());
+        const auto changed = stream.getMeasure(id);
+        require(changed.createdAt == createdAt && changed.updatedAt != updatedAt,
+                "content change preserves createdAt and updates updatedAt");
+        updatedAt = changed.updatedAt;
+    }
+    {
+        ScoreStream reopened(path, {{{"C", {"strumDown"}}}, {}, {}});
+        const auto persisted = reopened.getMeasure(id);
+        require(persisted.createdAt == createdAt && persisted.updatedAt == updatedAt,
+                "timestamps persist across reopening the score");
+    }
+
+    sqlite3* db = nullptr;
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy timestamp fixture");
+    require(sqlite3_exec(db,
+        "ALTER TABLE measures DROP COLUMN updated_at;"
+        "ALTER TABLE measures DROP COLUMN created_at;"
+        "UPDATE measures SET id='00000000-0000-7000-8000-000000000000';",
+        nullptr, nullptr, nullptr) == SQLITE_OK, "create legacy measure schema");
+    sqlite3_close(db);
+    id = "00000000-0000-7000-8000-000000000000";
+    {
+        ScoreStream legacy(path, {{{"C", {"strumDown"}}}, {}, {}});
+        const auto inferred = legacy.getMeasure(id);
+        require(inferred.createdAt == "1970-01-01T00:00:00.000Z" &&
+                inferred.updatedAt == inferred.createdAt,
+                "legacy UUIDv7 timestamps are inferred");
+        const auto listed = legacy.listMeasures({}, 1).measures.front();
+        require(listed.createdAt == inferred.createdAt && listed.updatedAt == inferred.updatedAt,
+                "legacy list returns inferred timestamps");
+    }
+
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "reopen legacy timestamp fixture");
+    sqlite3_stmt* statement = nullptr;
+    require(sqlite3_prepare_v2(db, "PRAGMA table_info(measures)", -1, &statement, nullptr) == SQLITE_OK,
+            "prepare legacy schema inspection");
+    bool hasCreatedAt = false;
+    bool hasUpdatedAt = false;
+    while (sqlite3_step(statement) == SQLITE_ROW)
+    {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(statement, 1));
+        if (name && std::string(name) == "created_at") hasCreatedAt = true;
+        if (name && std::string(name) == "updated_at") hasUpdatedAt = true;
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    require(!hasCreatedAt && !hasUpdatedAt, "legacy reads do not migrate timestamp columns");
+
+    {
+        ScoreStream upgraded(path, {{{"C", {"strumDown"}}}, {}, {}});
+        upgraded.applyScoreBatch({ReplaceMeasureRange{id, 1, {original}}}, upgraded.revision());
+        const auto changed = upgraded.getMeasure(id);
+        require(changed.createdAt == "1970-01-01T00:00:00.000Z" &&
+                changed.updatedAt != changed.createdAt,
+                "legacy content updates preserve inferred creation time and persist update time");
+    }
+
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}
+
 int main() try
 {
     legacySingleNotesStayUnsupported();
     newDatabaseUsesHummingbirdKeyLabels();
+    measureTimestampsArePersistedAndLegacyReadsDoNotMigrate();
     const std::string path = "score_stream_test.sqlite";
     std::remove(path.c_str());
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};

@@ -9,6 +9,8 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -145,6 +147,48 @@ std::string uuid7()
     return result;
 }
 
+std::string utcTimestamp(std::uint64_t milliseconds)
+{
+    const auto seconds = static_cast<std::time_t>(milliseconds / 1000);
+    std::tm utc{};
+    if (gmtime_s(&utc, &seconds) != 0)
+        throw ScoreError("StorageError", "UUIDv7 timestamp is outside the supported range");
+    char value[25]{};
+    const auto written = std::snprintf(value, sizeof(value), "%04d-%02d-%02dT%02d:%02d:%02d.%03uZ",
+        utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec,
+        static_cast<unsigned>(milliseconds % 1000));
+    if (written != 24)
+        throw ScoreError("StorageError", "cannot format measure timestamp");
+    return std::string(value, static_cast<std::size_t>(written));
+}
+
+std::string timestampFromUuid7(const std::string& id)
+{
+    if (id.size() != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' ||
+        id[14] != '7' || (id[19] != '8' && id[19] != '9' && id[19] != 'a' && id[19] != 'b'))
+        throw ScoreError("StorageError", "measure ID is not a valid UUIDv7");
+    std::uint64_t milliseconds = 0;
+    for (std::size_t i = 0; i < 12; ++i)
+    {
+        const char c = id[i < 8 ? i : i + 1];
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
+        else throw ScoreError("StorageError", "measure ID is not a valid UUIDv7");
+        milliseconds = (milliseconds << 4) | digit;
+    }
+    return utcTimestamp(milliseconds);
+}
+
+std::string currentTimestamp()
+{
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (now < 0) throw ScoreError("StorageError", "system clock is before the Unix epoch");
+    return utcTimestamp(static_cast<std::uint64_t>(now));
+}
+
 void putString(std::string& out, const std::string& value)
 {
     const auto n = static_cast<std::uint64_t>(value.size());
@@ -163,11 +207,10 @@ std::string getString(const std::string& data, std::size_t& offset)
     return result;
 }
 
-std::string encode(const MeasureData& measure)
+std::string encodeNotes(const std::vector<ScoreNote>& notes)
 {
     std::string data;
-    putString(data, measure.timeSignature);
-    for (const auto& note : measure.notes)
+    for (const auto& note : notes)
     {
         putString(data, note.beatOffset);
         putString(data, note.duration);
@@ -175,6 +218,14 @@ std::string encode(const MeasureData& measure)
         putString(data, note.notation);
         putString(data, note.articulation);
     }
+    return data;
+}
+
+std::string encode(const MeasureData& measure)
+{
+    std::string data;
+    putString(data, measure.timeSignature);
+    data += encodeNotes(measure.notes);
     return data;
 }
 
@@ -231,7 +282,7 @@ public:
             }
             exec(db, "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, single_note_notation TEXT);"
                      "INSERT OR IGNORE INTO metadata(id,revision) VALUES(1,0);"
-                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
+                     "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT, created_at TEXT, updated_at TEXT);"
                      "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
                      "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
                      "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
@@ -257,9 +308,20 @@ public:
             {
                 // Earlier versions stored only hot blobs and declared data NOT NULL.
                 exec(db, "ALTER TABLE measures RENAME TO measures_old;"
-                         "CREATE TABLE measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT);"
+                         "CREATE TABLE measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT, created_at TEXT, updated_at TEXT);"
                          "INSERT INTO measures(id,order_key,data) SELECT id,order_key,data FROM measures_old;"
                          "DROP TABLE measures_old;");
+            }
+            {
+                Statement columns(db, "PRAGMA table_info(measures)");
+                bool hasCreatedAt = false;
+                bool hasUpdatedAt = false;
+                while (columns.step())
+                {
+                    if (columns.text(1) == "created_at") hasCreatedAt = true;
+                    if (columns.text(1) == "updated_at") hasUpdatedAt = true;
+                }
+                hasMeasureTimestamps = hasCreatedAt && hasUpdatedAt;
             }
             transaction.commit();
         }
@@ -275,6 +337,15 @@ public:
             candidate.singleNoteArticulations.clear();
         }
         return candidate;
+    }
+
+    bool ensureMeasureTimestampColumns()
+    {
+        if (hasMeasureTimestamps) return false;
+        exec(db, "ALTER TABLE measures ADD COLUMN created_at TEXT;"
+                 "ALTER TABLE measures ADD COLUMN updated_at TEXT;");
+        hasMeasureTimestamps = true;
+        return true;
     }
 
     std::uint64_t availableSpace(std::filesystem::path path)
@@ -410,12 +481,17 @@ public:
     }
     Measure get(const std::string& id, std::uint64_t maxBytes = UINT64_MAX)
     {
-        Statement q(db, "SELECT id,order_key,data,archive FROM measures WHERE id=?");
+        Statement q(db, hasMeasureTimestamps
+            ? "SELECT id,order_key,data,archive,created_at,updated_at FROM measures WHERE id=?"
+            : "SELECT id,order_key,data,archive FROM measures WHERE id=?");
         q.text(1, id);
         if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
         if (!q.isNull(2) && static_cast<std::uint64_t>(q.byteCount(2)) > maxBytes)
             throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
-        return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3), maxBytes) : q.blob(2))};
+        const auto createdAt = !hasMeasureTimestamps || q.isNull(4) ? timestampFromUuid7(q.text(0)) : q.text(4);
+        const auto updatedAt = !hasMeasureTimestamps || q.isNull(5) ? createdAt : q.text(5);
+        return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3), maxBytes) : q.blob(2)),
+                createdAt, updatedAt};
     }
     std::vector<std::pair<std::string, Key>> neighbors(Key lo, Key hi)
     {
@@ -490,6 +566,7 @@ public:
     std::mutex mutex;
     NotationCapabilities capabilities;
     bool keyLabelNotation = false;
+    bool hasMeasureTimestamps = false;
     StorageOptions options;
 };
 
@@ -518,14 +595,19 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
 {
     if (limit == 0 || limit > 1000) throw ScoreError("InvalidArgument", "limit must be 1..1000");
     std::lock_guard lock(impl->mutex);
-    Statement q(impl->db, "SELECT id,order_key,data,archive FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
+    Statement q(impl->db, impl->hasMeasureTimestamps
+        ? "SELECT id,order_key,data,archive,created_at,updated_at FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?"
+        : "SELECT id,order_key,data,archive FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
     q.integer(1, after ? parseKey(*after) : 0);
     q.integer(2, static_cast<Key>(limit + 1));
     MeasurePage page;
     while (q.step())
     {
         if (page.measures.size() == limit) { page.nextCursor = page.measures.back().orderKey; break; }
-        page.measures.push_back({q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2))});
+        const auto createdAt = !impl->hasMeasureTimestamps || q.isNull(4) ? timestampFromUuid7(q.text(0)) : q.text(4);
+        const auto updatedAt = !impl->hasMeasureTimestamps || q.isNull(5) ? createdAt : q.text(5);
+        page.measures.push_back({q.text(0), keyString(q.integer(1)),
+            decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2)), createdAt, updatedAt});
     }
     return page;
 }
@@ -781,9 +863,19 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::lock_guard lock(impl->mutex);
     Transaction transaction(impl->db);
     PendingFiles pending;
+    struct TimestampColumnGuard
+    {
+        Impl& stream;
+        bool added = false;
+        ~TimestampColumnGuard()
+        {
+            if (added) stream.hasMeasureTimestamps = false;
+        }
+    } timestampColumnGuard{*impl};
     if (impl->revision() != expectedRevision) throw ScoreError("RevisionConflict", "stale revision");
     if (expectedRevision == maxKey) throw ScoreError("StorageLimitReached", "revision exhausted");
     impl->requireDatabaseSpace();
+    timestampColumnGuard.added = impl->ensureMeasureTimestampColumns();
     std::set<std::string> changed;
     std::vector<std::string> inserted;
     const auto current = [&]() -> std::optional<Key> {
@@ -799,8 +891,10 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         for (std::size_t i = 0; i < measures.size(); ++i)
         {
             const auto id = uuid7();
-            Statement q(impl->db, "INSERT INTO measures(id,order_key,data) VALUES(?,?,?)");
-            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i])); q.step();
+            const auto timestamp = timestampFromUuid7(id);
+            Statement q(impl->db, "INSERT INTO measures(id,order_key,data,created_at,updated_at) VALUES(?,?,?,?,?)");
+            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i]));
+            q.text(4, timestamp); q.text(5, timestamp); q.step();
             changed.insert(id); inserted.push_back(id);
         }
     };
@@ -834,8 +928,25 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                     if (position && targets[i].second <= *position)
                         throw ScoreError("PlaybackConflict", "cannot replace started measure",
                                          {{targets[i].first, std::nullopt, "measure already started"}});
-                    Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
-                    update.blob(1, encode(value.replacementMeasures[i])); update.text(2, targets[i].first); update.step();
+                    const auto old = impl->get(targets[i].first);
+                    const auto replacement = encode(value.replacementMeasures[i]);
+                    if (replacement != encode(old.data))
+                    {
+                        const auto notesChanged = encodeNotes(old.data.notes) !=
+                            encodeNotes(value.replacementMeasures[i].notes);
+                        if (notesChanged)
+                        {
+                            Statement update(impl->db,
+                                "UPDATE measures SET data=?,created_at=COALESCE(created_at,?),updated_at=? WHERE id=?");
+                            update.blob(1, replacement); update.text(2, old.createdAt);
+                            update.text(3, currentTimestamp()); update.text(4, targets[i].first); update.step();
+                        }
+                        else
+                        {
+                            Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
+                            update.blob(1, replacement); update.text(2, targets[i].first); update.step();
+                        }
+                    }
                     changed.insert(targets[i].first);
                 }
             }
@@ -872,6 +983,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     for (const auto& id : inserted) result.inserted.push_back(impl->get(id));
     transaction.commit();
     pending.committed = true;
+    timestampColumnGuard.added = false;
     return result;
 }
 }

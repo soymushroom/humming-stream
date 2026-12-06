@@ -24,6 +24,8 @@ export type MeasureNote = {
 export type Measure = {
   id: string;
   orderKey: string;
+  createdAt: string;
+  updatedAt: string;
   timeSignature: string;
   notes: MeasureNote[];
 };
@@ -118,6 +120,8 @@ export function normalizeMeasure(raw: unknown): Measure {
   if (
     typeof value.id !== "string" ||
     typeof value.orderKey !== "string" ||
+    typeof value.createdAt !== "string" ||
+    typeof value.updatedAt !== "string" ||
     typeof value.timeSignature !== "string" ||
     !Array.isArray(value.notes)
   ) {
@@ -152,6 +156,8 @@ export function normalizeMeasure(raw: unknown): Measure {
   return {
     id: value.id,
     orderKey: value.orderKey,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
     timeSignature: value.timeSignature,
     notes,
   };

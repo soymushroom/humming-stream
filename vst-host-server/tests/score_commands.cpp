@@ -53,7 +53,10 @@ int main()
     auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
     require(static_cast<int>(result["revision"]) == 1 && result["inserted"].isArray(), "append JSON");
     const auto id = (*result["inserted"].getArray())[0]["id"].toString().toStdString();
+    const auto createdAt = (*result["inserted"].getArray())[0]["createdAt"].toString();
+    const auto updatedAt = (*result["inserted"].getArray())[0]["updatedAt"].toString();
     require(!id.empty() && playback.changes == 1, "insert ID and publication notification");
+    require(!createdAt.isEmpty() && updatedAt == createdAt, "insert response includes measure timestamps");
     result = call(R"({"type":"applyScoreBatch","expectedRevision":1,"requestId":"x","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] } ]})");
     require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
             "score payload rejects requestId");
@@ -62,7 +65,14 @@ int main()
     result = call(R"({"type":"getMeasure","measureId":")" + id + R"(","requestId":"x"})");
     require(result["error"]["code"] == "InvalidArgument", "requestId not allowed in payload");
     result = call(R"({"type":"getMeasure","measureId":")" + id + R"("})");
-    require(result["measure"]["notes"][0]["duration"] == "5/1", "compact score response");
+    require(result["measure"]["notes"][0]["duration"] == "5/1" &&
+            result["measure"]["createdAt"] == createdAt && result["measure"]["updatedAt"] == updatedAt,
+            "getMeasure response includes score and timestamp fields");
+    result = call(R"({"type":"listMeasures","limit":10})");
+    require(result["measures"].isArray() &&
+            (*result["measures"].getArray())[0]["createdAt"] == createdAt &&
+            (*result["measures"].getArray())[0]["updatedAt"] == updatedAt,
+            "listMeasures response includes measure timestamps");
     result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[{"position":{"measureId":")" + id + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":1})");
     require(static_cast<int>(result["revision"]) == 2, "tempo update JSON");
     result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[],"deletePoints":[],"expectedRevision":2,"requestId":"x"})");

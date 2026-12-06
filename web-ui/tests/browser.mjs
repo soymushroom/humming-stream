@@ -10,6 +10,8 @@ const measures = Array.from({ length: 12 }, (_, index) => {
   return {
     id: `m-${number}`,
     orderKey: `order-${number}`,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     timeSignature: "4/4",
     notes:
       index === 0

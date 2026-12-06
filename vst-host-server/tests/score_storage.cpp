@@ -49,12 +49,17 @@ int main()
         ScoreStream stream(db, capabilities, options);
         const auto batch = stream.applyScoreBatch({AppendMeasures{{good, good}}}, 0);
         first = batch.inserted[0].id; second = batch.inserted[1].id;
+        const auto createdAt = batch.inserted[0].createdAt;
+        const auto initialUpdatedAt = batch.inserted[0].updatedAt;
         const auto initial = stream.storageMetrics();
         stream.archiveBefore(second);
         const auto archived = stream.storageMetrics();
         require(archived.hotBytes < initial.hotBytes && archived.archiveBytes > 0, "archive moves data");
         require(archived.maxReadAheadMeasures == 2 && archived.maxReadAheadBytes == 4096, "read-ahead limits observable");
-        require(stream.getMeasure(first).data.notes[0].duration == "1/1", "archive resolves by ID");
+        const auto archivedMeasure = stream.getMeasure(first);
+        require(archivedMeasure.data.notes[0].duration == "1/1" &&
+                archivedMeasure.createdAt == createdAt && archivedMeasure.updatedAt == initialUpdatedAt,
+                "archive resolves by ID without changing timestamps");
         const auto oldFile = fs::directory_iterator(options.archiveDirectory)->path();
         std::ifstream in(oldFile, std::ios::binary);
         const std::string oldContents((std::istreambuf_iterator<char>(in)), {});
@@ -64,6 +69,9 @@ int main()
         std::ifstream after(oldFile, std::ios::binary);
         require(std::string((std::istreambuf_iterator<char>(after)), {}) == oldContents, "old segment immutable");
         after.close();
+        const auto editedMeasure = stream.getMeasure(first);
+        require(editedMeasure.createdAt == createdAt && editedMeasure.updatedAt != initialUpdatedAt,
+                "archived content updates preserve creation time and update modification time");
         const auto bytes = stream.storageMetrics().archiveBytes;
         archivedBytes = bytes;
         expect("StorageLimitReached", [&] { stream.applyScoreBatch({ReplaceMeasureRange{first, 1, {good}}}, 2); });

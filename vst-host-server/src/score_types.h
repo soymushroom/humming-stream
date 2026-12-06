@@ -29,6 +29,8 @@ struct Measure
     std::string id;
     std::string orderKey;
     MeasureData data;
+    std::string createdAt;
+    std::string updatedAt;
 };
 
 struct ScorePosition

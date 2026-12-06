@@ -91,6 +91,7 @@ std::vector<MeasureData> measures(const V& v)
 V measureJson(const Measure& m)
 {
     auto o = object(); put(o, "id", text(m.id)); put(o, "orderKey", text(m.orderKey));
+    put(o, "createdAt", text(m.createdAt)); put(o, "updatedAt", text(m.updatedAt));
     put(o, "timeSignature", text(m.data.timeSignature));
     A notes;
     for (const auto& n : m.data.notes)
