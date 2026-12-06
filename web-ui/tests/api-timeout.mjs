@@ -42,8 +42,7 @@ try {
   assert.equal(isPlaybackStatus(playback), false, "missing lastError is not a successful status");
   assert.equal(isPlaybackStatus({ ...playback, lastError: null }), true);
   assert.equal(isPlaybackStatus({ ...playback, lastError: { code: "Bad" } }), false);
-  const { noteSegments, ratio, fraction } =
-    await vite.ssrLoadModule("/src/model.ts");
+  const { noteSegments, ratio, fraction } = await vite.ssrLoadModule("/src/model.ts");
   assert.ok(
     ratio(fraction("1/100000000000000000")) > 0,
     "small finite beat values must not be truncated to zero",

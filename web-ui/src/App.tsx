@@ -93,10 +93,7 @@ function App() {
     return -1;
   }, [measures, status?.position]);
   const currentPosition = status?.position ?? null;
-  const noteSegmentsByMeasure = useMemo(
-    () => noteSegments(measures),
-    [measures],
-  );
+  const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
     const positionIndex = measures.findIndex((measure) => measure.id === currentPosition.measureId);
@@ -293,13 +290,7 @@ function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (
-      !following ||
-      currentMeasureIndex < 0 ||
-      measures.length === 0 ||
-      canvasWidth === 0
-    )
-      return;
+    if (!following || currentMeasureIndex < 0 || measures.length === 0 || canvasWidth === 0) return;
     const rows = rowsRef.current;
     const canvas = canvasRef.current;
     if (!rows || !canvas) return;
@@ -307,9 +298,7 @@ function App() {
     const row = rows.querySelector<HTMLElement>(`[data-row-index="${activeRowIndex}"]`);
     const scroller = row?.querySelector<HTMLElement>(".row-scroll");
     const measureId = measures[currentMeasureIndex].id;
-    const measure = rows.querySelector<HTMLElement>(
-      `[data-measure-id="${CSS.escape(measureId)}"]`,
-    );
+    const measure = rows.querySelector<HTMLElement>(`[data-measure-id="${CSS.escape(measureId)}"]`);
     if (!row || !scroller || !measure) return;
     const localIndex = currentMeasureIndex % rowCapacity;
     const width = measure.getBoundingClientRect().width || measureWidth;
@@ -323,15 +312,7 @@ function App() {
     requestAnimationFrame(() => {
       programmaticScroll.current = false;
     });
-  }, [
-    canvasWidth,
-    currentMeasureIndex,
-    following,
-    measureWidth,
-    measures,
-    rowCapacity,
-    zoom,
-  ]);
+  }, [canvasWidth, currentMeasureIndex, following, measureWidth, measures, rowCapacity, zoom]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -574,11 +555,7 @@ function App() {
               const first = rowIndex * rowCapacity;
               const last = Math.min(measures.length, first + rowCapacity);
               return (
-                <div
-                  className="score-row"
-                  data-row-index={rowIndex}
-                  key={rowIndex}
-                >
+                <div className="score-row" data-row-index={rowIndex} key={rowIndex}>
                   <div
                     className="row-scroll"
                     role="group"
