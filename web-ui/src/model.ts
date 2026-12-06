@@ -48,8 +48,6 @@ export type NoteSegment = {
   width: number;
   continuesFromPrevious: boolean;
   continuesToNext: boolean;
-  completed: boolean;
-  active: boolean;
 };
 
 function reduced(numerator: bigint, denominator: bigint): Fraction {
@@ -102,10 +100,6 @@ function relativeRatio(value: Fraction, total: Fraction): number {
     numerator: value.numerator * total.denominator,
     denominator: value.denominator * total.numerator,
   });
-}
-
-export function measureProgress(offset: string, timeSignature: string): number {
-  return relativeRatio(fraction(offset), beatsPerMeasure(timeSignature));
 }
 
 export function beatsPerMeasure(timeSignature: string): Fraction {
@@ -163,21 +157,13 @@ export function normalizeMeasure(raw: unknown): Measure {
   };
 }
 
-export function noteSegments(
-  measures: Measure[],
-  position: PlaybackPosition | null,
-): NoteSegment[][] {
+export function noteSegments(measures: Measure[]): NoteSegment[][] {
   const starts: Fraction[] = [];
   let cursor: Fraction = { numerator: 0n, denominator: 1n };
   for (const measure of measures) {
     starts.push(cursor);
     cursor = add(cursor, beatsPerMeasure(measure.timeSignature));
   }
-  const currentIndex = position
-    ? measures.findIndex((candidate) => candidate.id === position.measureId)
-    : -1;
-  const current =
-    currentIndex >= 0 ? add(starts[currentIndex], fraction(position!.beatOffset)) : null;
   const result = measures.map(() => [] as NoteSegment[]);
   for (let sourceIndex = 0; sourceIndex < measures.length; sourceIndex++) {
     for (const note of measures[sourceIndex].notes) {
@@ -202,9 +188,6 @@ export function noteSegments(
           width: width * 100,
           continuesFromPrevious: compare(noteStart, start) < 0,
           continuesToNext: compare(noteEnd, end) > 0,
-          completed: current !== null && compare(noteEnd, current) <= 0,
-          active:
-            current !== null && compare(noteStart, current) <= 0 && compare(current, noteEnd) < 0,
         });
       }
     }

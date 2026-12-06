@@ -87,6 +87,16 @@ async function waitForSkipAfter(count) {
   return skips.at(-1);
 }
 
+async function waitForStatusAfter(count) {
+  const deadline = Date.now() + 3000;
+  let statuses = state.commands.filter((command) => command.type === "getPlaybackStatus");
+  while (statuses.length === count && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    statuses = state.commands.filter((command) => command.type === "getPlaybackStatus");
+  }
+  assert.ok(statuses.length > count, "a playback status update is received");
+}
+
 async function waitForPcmSocket() {
   const deadline = Date.now() + 5000;
   while (!state.pcmSocket && Date.now() < deadline)
@@ -441,11 +451,7 @@ try {
     await page.getByRole("button", { name: "再生", exact: true }).getAttribute("aria-label"),
     "再生",
   );
-  const playheadPosition = await page.locator(".playhead").evaluate((line) => {
-    const canvas = document.querySelector(".score-canvas").getBoundingClientRect();
-    return (line.getBoundingClientRect().left - canvas.left) / canvas.width;
-  });
-  assert.ok(playheadPosition >= 0.2 && playheadPosition <= 0.25);
+  assert.equal(await page.locator(".playhead").count(), 0, "beat-position bar is removed");
   assert.equal(
     await page.locator('[data-measure-id="m-02"] [data-continues-from-previous="true"]').count(),
     1,
@@ -460,21 +466,15 @@ try {
   assert.ok(state.commands.filter((command) => command.type === "getMeasure").length >= 12);
   assert.ok(state.commands.every((command) => !("requestId" in command)));
   assert.equal(
-    await page.locator(".note[data-active='true']").count(),
+    await page.locator(".note.is-active, .note.is-completed").count(),
     0,
-    "an unknown playback position must not activate notes at score start",
+    "notes do not display playback progress",
   );
   assert.equal(
     await page.locator(".measure[data-current='true']").count(),
     0,
     "an unknown playback position must not mark the first measure current",
   );
-  assert.equal(
-    await page.locator(".score-row[data-active='true']").count(),
-    0,
-    "an unknown playback position must not mark a row active",
-  );
-
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await page.getByText("再生中").waitFor();
   assert.deepEqual(
@@ -584,8 +584,12 @@ try {
   assert.equal(await page.locator(".measure[data-measure-id]").count(), 12);
   assert.equal(await page.locator(".wrap-turn").count(), wrappedRows - 1);
   const perRow = await page.locator(".score-row").first().locator(".measure").count();
-  assert.ok(perRow >= 1 && perRow <= 5, "row width is derived from the viewport and zoom");
-  assert.equal(perRow, 5, "75% zoom shows five complete 171px measures at 1280px viewport width");
+  const scoreWidth = await page.locator(".score-canvas").evaluate((element) => element.clientWidth);
+  assert.equal(
+    perRow,
+    Math.max(1, Math.floor(scoreWidth / 171)),
+    "row width uses the full viewport without reserving space for a beat-position bar",
+  );
 
   for (let step = 0; step < 5; step++) {
     await page.getByRole("button", { name: "譜面を拡大" }).click();
@@ -595,21 +599,61 @@ try {
   await page.mouse.wheel(350, 0);
   await page.waitForFunction(() => document.querySelector(".row-scroll").scrollLeft > 0);
   assert.equal(
-    await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"),
+    await page.getByRole("button", { name: "現在小節へ戻る" }).getAttribute("aria-pressed"),
     "false",
   );
-  await page.getByRole("button", { name: "再生位置へ戻る" }).focus();
+  await page.getByRole("button", { name: "現在小節へ戻る" }).focus();
   await page.keyboard.press("Enter");
   assert.equal(
-    await page.getByRole("button", { name: "再生位置へ戻る" }).getAttribute("aria-pressed"),
+    await page.getByRole("button", { name: "現在小節へ戻る" }).getAttribute("aria-pressed"),
     "true",
   );
   await page.getByRole("button", { name: "8小節進む" }).click();
   await page.waitForFunction(() => document.querySelector(".row-scroll").scrollLeft > 0);
   assert.ok(await horizontalScroll.evaluate((element) => element.scrollLeft > 0));
+  const setPlaybackPosition = async (measureId, beatOffset) => {
+    const statusCount = state.commands.filter(
+      (command) => command.type === "getPlaybackStatus",
+    ).length;
+    state.playback = {
+      ...state.playback,
+      state: "Playing",
+      position: { measureId, beatOffset },
+      lastError: null,
+    };
+    await waitForStatusAfter(statusCount);
+    await page.waitForFunction(
+      ({ id }) => {
+        const measure = document.querySelector(`[data-measure-id="${id}"]`);
+        return measure?.getAttribute("data-current") === "true";
+      },
+      { id: measureId },
+    );
+    await page.waitForTimeout(50);
+  };
+  await setPlaybackPosition("m-02", "0/1");
+  assert.equal(
+    await page.locator(".summary-item:nth-child(2) strong").innerText(),
+    "2 / 12",
+    "current measure remains visible without displaying beat progress",
+  );
+  const followedMeasure = await horizontalScroll.evaluate((element) => element.scrollLeft);
+  await setPlaybackPosition("m-02", "2/1");
+  await page.waitForTimeout(100);
+  assert.equal(
+    await horizontalScroll.evaluate((element) => element.scrollLeft),
+    followedMeasure,
+    "beat progress within a measure does not move the score",
+  );
+  await setPlaybackPosition("m-03", "0/1");
   assert.ok(
-    (await page.locator(".note[data-completed='true']").count()) > 0,
-    "notes whose ends are behind the playhead remain visible as played",
+    (await horizontalScroll.evaluate((element) => element.scrollLeft)) > followedMeasure,
+    "changing the current measure advances the score by a measure",
+  );
+  assert.equal(
+    await page.locator(".note.is-active, .note.is-completed").count(),
+    0,
+    "notes are not highlighted according to playback progress",
   );
 
   const commandsBeforeTyping = state.commands.length;
@@ -684,7 +728,7 @@ try {
   );
   state.releaseHydration();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
-  await page.getByText("m-07 · 0/1").waitFor();
+  await page.getByText("7 / 12", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isEnabled(), true);
   assert.match(
     await page.getByRole("alert").innerText(),
@@ -714,7 +758,7 @@ try {
     "a revision change during reloading triggers a fresh score read",
   );
   await page.getByRole("button", { name: "1小節進む" }).click();
-  await page.getByText("m-08 · 0/1").waitFor();
+  await page.getByText("8 / 12", { exact: true }).waitFor();
   const beforeStatusTimeout = state.commands.length;
   state.delayStatusAfterSkip = true;
   await page.getByRole("button", { name: "1小節進む" }).click();
@@ -732,7 +776,7 @@ try {
   );
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
   await page.getByText("API 接続中").waitFor();
-  await page.getByText("m-09 · 0/1").waitFor();
+  await page.getByText("9 / 12", { exact: true }).waitFor();
   assert.match(await page.getByRole("alert").innerText(), /操作は成功.*状態.*確認/);
   assert.equal(
     state.commands
@@ -758,7 +802,7 @@ try {
     "even a status error without a transport timeout invalidates the displayed state",
   );
   await page.getByText("API 接続中").waitFor();
-  await page.getByText("m-10 · 0/1").waitFor();
+  await page.getByText("10 / 12", { exact: true }).waitFor();
   assert.equal(
     state.commands
       .slice(beforeStatusError)

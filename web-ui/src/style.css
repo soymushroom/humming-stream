@@ -239,12 +239,6 @@ h1 {
   align-items: stretch;
 }
 
-.score-spacer {
-  width: var(--playhead-width);
-  min-width: 0;
-  flex: 0 0 var(--playhead-width);
-}
-
 .measure {
   position: relative;
   width: var(--measure-width, var(--bar-width));
@@ -326,7 +320,6 @@ h1 {
   font-weight: 660;
   text-overflow: clip;
   white-space: nowrap;
-  transition: opacity 140ms ease, filter 140ms ease;
 }
 
 .chord-note {
@@ -341,16 +334,6 @@ h1 {
   background: #79baff30;
   color: #eef4fa;
   font-size: 9px;
-}
-
-.note.is-completed {
-  opacity: 0.44;
-  filter: saturate(0.65);
-}
-
-.note.is-active {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px #c4f06a44, 0 2px 8px #0005;
 }
 
 .note.continues-in {
@@ -369,29 +352,6 @@ h1 {
 
 .note-mark {
   font-size: 12px;
-}
-
-.playhead {
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  bottom: 0;
-  left: var(--playhead-left);
-  width: 1px;
-  background: var(--accent);
-  box-shadow: 0 0 0 1px #c4f06a33;
-  pointer-events: none;
-}
-
-.playhead::before {
-  position: absolute;
-  top: 6px;
-  left: -4px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
-  content: "";
 }
 
 .wrap-turn {
@@ -414,7 +374,7 @@ h1 {
   position: absolute;
   z-index: 4;
   top: 50%;
-  left: calc(var(--playhead-left) + (100% - var(--playhead-left)) / 2);
+  left: 50%;
   width: max-content;
   transform: translate(-50%, -50%);
   pointer-events: none;
