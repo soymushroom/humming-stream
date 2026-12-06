@@ -7,7 +7,6 @@ import {
   beatsPerMeasure,
   compare,
   fraction,
-  measureProgress,
   noteSegments,
   pitchLane,
   ratio,
@@ -23,13 +22,16 @@ declare global {
   }
 }
 
-const PLAYHEAD_RATIO = 0.22;
 const WRAP_ZOOM_THRESHOLD = 0.75;
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 1.4;
 
-function positionLabel(position: PlaybackPosition | null): string {
-  if (!position) return "—";
+function measureLabel(index: number, count: number): string {
+  if (index < 0) return "—";
+  return `${index + 1} / ${count}`;
+}
+
+function errorPositionLabel(position: PlaybackPosition): string {
   return `${position.measureId} · ${position.beatOffset}`;
 }
 
@@ -91,10 +93,7 @@ function App() {
     return -1;
   }, [measures, status?.position]);
   const currentPosition = status?.position ?? null;
-  const noteSegmentsByMeasure = useMemo(
-    () => noteSegments(measures, currentPosition),
-    [currentPosition, measures],
-  );
+  const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
     const positionIndex = measures.findIndex((measure) => measure.id === currentPosition.measureId);
@@ -124,7 +123,7 @@ function App() {
   const measureWidth = Math.round(228 * zoom);
   const rowCapacity =
     zoom <= WRAP_ZOOM_THRESHOLD && canvasWidth > 0
-      ? Math.max(1, Math.floor((canvasWidth * (1 - PLAYHEAD_RATIO)) / measureWidth))
+      ? Math.max(1, Math.floor(canvasWidth / measureWidth))
       : Math.max(1, measures.length);
   const rowCount = measures.length === 0 ? 0 : Math.ceil(measures.length / rowCapacity);
   const waiting = status?.state === "WaitingForData";
@@ -291,33 +290,20 @@ function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (
-      !following ||
-      !status?.position ||
-      currentMeasureIndex < 0 ||
-      measures.length === 0 ||
-      canvasWidth === 0
-    )
-      return;
+    if (!following || currentMeasureIndex < 0 || measures.length === 0 || canvasWidth === 0) return;
     const rows = rowsRef.current;
     const canvas = canvasRef.current;
     if (!rows || !canvas) return;
     const activeRowIndex = Math.floor(currentMeasureIndex / rowCapacity);
     const row = rows.querySelector<HTMLElement>(`[data-row-index="${activeRowIndex}"]`);
     const scroller = row?.querySelector<HTMLElement>(".row-scroll");
-    const measure = rows.querySelector<HTMLElement>(
-      `[data-measure-id="${CSS.escape(status.position.measureId)}"]`,
-    );
+    const measureId = measures[currentMeasureIndex].id;
+    const measure = rows.querySelector<HTMLElement>(`[data-measure-id="${CSS.escape(measureId)}"]`);
     if (!row || !scroller || !measure) return;
     const localIndex = currentMeasureIndex % rowCapacity;
     const width = measure.getBoundingClientRect().width || measureWidth;
-    const progress = measureProgress(
-      status.position.beatOffset,
-      measures[currentMeasureIndex].timeSignature,
-    );
-    const positionX = canvasWidth * PLAYHEAD_RATIO + localIndex * width + progress * width;
     programmaticScroll.current = true;
-    scroller.scrollLeft = Math.max(0, positionX - canvasWidth * PLAYHEAD_RATIO);
+    scroller.scrollLeft = Math.max(0, localIndex * width);
     const canvasRect = canvas.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     if (rowRect.top < canvasRect.top || rowRect.bottom > canvasRect.bottom) {
@@ -326,16 +312,7 @@ function App() {
     requestAnimationFrame(() => {
       programmaticScroll.current = false;
     });
-  }, [
-    canvasWidth,
-    currentMeasureIndex,
-    following,
-    measureWidth,
-    measures,
-    rowCapacity,
-    status?.position,
-    zoom,
-  ]);
+  }, [canvasWidth, currentMeasureIndex, following, measureWidth, measures, rowCapacity, zoom]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -438,7 +415,7 @@ function App() {
     );
   }, []);
 
-  const returnToPlayhead = () => {
+  const returnToCurrentMeasure = () => {
     setFollowing(true);
     requestAnimationFrame(() => {
       const canvas = canvasRef.current;
@@ -545,8 +522,8 @@ function App() {
           <strong>{stateLabel(status?.state ?? null, playbackNotice)}</strong>
         </div>
         <div className="summary-item">
-          <span className="summary-label">POSITION</span>
-          <strong>{positionLabel(status?.position ?? null)}</strong>
+          <span className="summary-label">MEASURE</span>
+          <strong>{measureLabel(currentMeasureIndex, measures.length)}</strong>
         </div>
         <div className="summary-item">
           <span className="summary-label">TEMPO</span>
@@ -567,12 +544,6 @@ function App() {
           onWheel={handleManualScroll}
           onTouchStart={() => setFollowing(false)}
           onScroll={handleManualScroll}
-          style={
-            {
-              "--playhead-left": `${PLAYHEAD_RATIO * 100}%`,
-              "--playhead-width": `${canvasWidth * PLAYHEAD_RATIO}px`,
-            } as React.CSSProperties
-          }
         >
           <div className="score-rows" ref={rowsRef}>
             {measures.length === 0 && (
@@ -584,12 +555,7 @@ function App() {
               const first = rowIndex * rowCapacity;
               const last = Math.min(measures.length, first + rowCapacity);
               return (
-                <div
-                  className="score-row"
-                  data-row-index={rowIndex}
-                  data-active={Math.floor(currentMeasureIndex / rowCapacity) === rowIndex}
-                  key={rowIndex}
-                >
+                <div className="score-row" data-row-index={rowIndex} key={rowIndex}>
                   <div
                     className="row-scroll"
                     role="group"
@@ -599,7 +565,6 @@ function App() {
                     onScroll={handleManualScroll}
                   >
                     <div className="row-track">
-                      <div className="score-spacer" aria-hidden="true" />
                       {measures.slice(first, last).map((measure, localIndex) => {
                         const index = first + localIndex;
                         const beats = ratio(beatsPerMeasure(measure.timeSignature));
@@ -643,17 +608,11 @@ function App() {
                                   : note.kind === "chord"
                                     ? note.notation
                                     : note.notation;
-                                const startOffset =
-                                  Number(fraction(note.beatOffset).numerator) /
-                                  Number(fraction(note.beatOffset).denominator);
                                 const lane =
                                   note.kind === "singleNote" ? pitchLane(note.notation) : 50;
                                 return (
                                   <div
-                                    className={`note ${note.kind === "singleNote" ? "single-note" : "chord-note"} ${segment.completed ? "is-completed" : ""} ${segment.active ? "is-active" : ""} ${segment.continuesFromPrevious ? "continues-in" : ""} ${segment.continuesToNext ? "continues-out" : ""}`}
-                                    data-note-start={startOffset}
-                                    data-completed={segment.completed}
-                                    data-active={segment.active}
+                                    className={`note ${note.kind === "singleNote" ? "single-note" : "chord-note"} ${segment.continuesFromPrevious ? "continues-in" : ""} ${segment.continuesToNext ? "continues-out" : ""}`}
                                     data-continues-from-previous={segment.continuesFromPrevious}
                                     data-continues-to-next={segment.continuesToNext}
                                     key={`${index}-${noteIndex}-${note.beatOffset}-${note.notation}`}
@@ -686,8 +645,8 @@ function App() {
                       viewBox="0 0 1000 13"
                       preserveAspectRatio="none"
                       style={{
-                        left: `${canvasWidth * PLAYHEAD_RATIO + rowCapacity * measureWidth}px`,
-                        width: `${Math.max(1, canvasWidth * (1 - PLAYHEAD_RATIO) - rowCapacity * measureWidth)}px`,
+                        left: `${rowCapacity * measureWidth}px`,
+                        width: `${Math.max(1, canvasWidth - rowCapacity * measureWidth)}px`,
                       }}
                     >
                       <defs>
@@ -713,7 +672,6 @@ function App() {
               );
             })}
           </div>
-          <div className="playhead" aria-hidden="true" />
           {waiting && (
             <div className="waiting-note" role="status">
               次の小節を待っています
@@ -745,11 +703,11 @@ function App() {
             <button
               type="button"
               className="follow-button"
-              aria-label="再生位置へ戻る"
+              aria-label="現在小節へ戻る"
               aria-pressed={following}
-              onClick={returnToPlayhead}
+              onClick={returnToCurrentMeasure}
             >
-              {following ? "追従中" : "再生位置へ戻る"}
+              {following ? "追従中" : "現在小節へ戻る"}
             </button>
           </div>
         </div>
@@ -850,7 +808,8 @@ function App() {
         {status?.lastError && (
           <span>
             {` ${status.lastError.code}: ${status.lastError.message} `}
-            {status.lastError.position && `失敗位置 ${positionLabel(status.lastError.position)} `}
+            {status.lastError.position &&
+              `失敗位置 ${errorPositionLabel(status.lastError.position)} `}
             {status.lastError.revision !== null && `失敗時 revision ${status.lastError.revision} `}
             {status.lastError.details.map((detail, index) => (
               <span key={index}>

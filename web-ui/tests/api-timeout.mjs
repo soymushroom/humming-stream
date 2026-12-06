@@ -42,8 +42,7 @@ try {
   assert.equal(isPlaybackStatus(playback), false, "missing lastError is not a successful status");
   assert.equal(isPlaybackStatus({ ...playback, lastError: null }), true);
   assert.equal(isPlaybackStatus({ ...playback, lastError: { code: "Bad" } }), false);
-  const { noteSegments, ratio, fraction, measureProgress } =
-    await vite.ssrLoadModule("/src/model.ts");
+  const { noteSegments, ratio, fraction } = await vite.ssrLoadModule("/src/model.ts");
   assert.ok(
     ratio(fraction("1/100000000000000000")) > 0,
     "small finite beat values must not be truncated to zero",
@@ -62,7 +61,7 @@ try {
       },
     ],
   }));
-  const geometry = noteSegments(longScore, null);
+  const geometry = noteSegments(longScore);
   assert.ok(
     geometry.every((segments) =>
       segments.every((segment) => Number.isFinite(segment.left) && Number.isFinite(segment.width)),
@@ -70,18 +69,13 @@ try {
     "long scores must retain finite note geometry",
   );
   const denominator = `1${"0".repeat(400)}`;
-  assert.equal(
-    measureProgress(`1/${denominator}`, `1/${denominator}`),
-    0.25,
-    "following computes relative position before converting very small beat values",
-  );
   const tinyMeasure = {
     ...longScore[0],
     timeSignature: `1/${denominator}`,
     notes: [{ ...longScore[0].notes[0], beatOffset: "0/1", duration: `1/${denominator}` }],
   };
   assert.equal(
-    noteSegments([tinyMeasure], null)[0][0].width,
+    noteSegments([tinyMeasure])[0][0].width,
     25,
     "large rational components preserve the relative note width",
   );
