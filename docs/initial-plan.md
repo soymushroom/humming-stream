@@ -157,7 +157,8 @@ MCPとローカルAPIは同じ型付きコマンドを公開し、`ScoreStream` 
 `getPlaybackStatus()` は再生状態、再生位置、`ScoreStream` のリビジョンと、後述の未解除の非同期再生エラー `lastError` を返す。`listMeasures(afterOrderKey, limit)` は指定カーソルの後を再生順で列挙し、次のカーソルを返すこと。`getMeasure(measureId)` は指定小節の拍子とノートを取得する。`getTempoMap()` と `getNotationCapabilities()` はテンポ情報、利用可能なコード記号、単音記譜の音域、奏法を返すこと。MIDIノート番号などの楽器固有値は記譜能力として公開しないこと。
 
 ##### 楽譜編集
-`applyScoreBatch(operations, expectedRevision)` は複数の `measureId` を対象とする操作を一括適用する。
+`applyScoreBatch(operations, expectedRevision, memo?)` は複数の `measureId` を対象とする操作を一括適用する。
+- 任意のcommand-level `memo` はMarkdown文字列とし、追加・挿入・置換で影響を受ける小節のうち再生順で最初の一小節に保存する。省略は既存値を保持し、非空文字列は置換、空文字列は消去とする。小節への影響がない要求は拒否し、メモの変更は小節の `updatedAt` と一括操作のrevision/transactionに含める。過去メモの履歴は保持しない。生成メモには元プロンプトと簡潔な結果・判断理由を含められるが、逐語的な内部思考過程は保存しない。
 - `appendMeasures([{timeSignature, notes}...])` は複数小節を末尾に追加する。`ScoreStream` が小節IDと順序キーを割り当てる。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存の `beforeMeasureId` の開始位置に、空でない小節配列を挿入する。各小節は `{timeSignature, notes}` とし、配列の順序を再生順にする。`beforeMeasureId` が存在しない場合は全体を拒否する。再生中は挿入位置を現在の再生位置より前に置かないこと。`ScoreStream` が新しいUUIDv7と順序キーを割り当て、隣接キーの間に挿入できない場合だけ対象範囲を同じトランザクション内で再配置すること。既存の小節ID、ノート、相対順序は維持する。先頭への挿入は先頭小節IDを指定すること。末尾への追加には `appendMeasures` を使うこと。
 - `insertMeasuresBefore` は `expectedRevision` で保護する。要求の応答を受信できずに再送する場合も、クライアントが状態を取得してから新しいリビジョンで要求を作ること。

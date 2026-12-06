@@ -14,7 +14,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 ## データ型と不変条件
 
-- `Measure { id: MeasureId, orderKey, timeSignature, notes }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。
+- `Measure { id: MeasureId, orderKey, timeSignature, notes, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
 - 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
 - `ScoreNote { beatOffset, duration, kind, notation, articulation }`。`kind` は `chord` または `singleNote`。`notation` はコード記号、または現行HummingbirdプロファイルのNormal Keyラベルです。単音ラベルは入力キー識別であり、実音の周波数や発音オクターブではありません。
 - 同一譜面のイベント時間は重なってもかまいません。これはスケジューラが重なるMIDIイベントを扱う契約であり、Kontakt上で音響的に同時発音する保証ではありません。
@@ -30,13 +30,14 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 ## 書込みと検証
 
-すべての譜面変更は `applyScoreBatch(operations, expectedRevision)` で行います。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
+すべての譜面変更は `applyScoreBatch(operations, expectedRevision, memo?)` で行います。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
 
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。
 - `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は連続範囲の小節全体を置換します。件数は一致し、IDと相対順序は維持します。単一小節の編集は `measureCount: 1` を使います。ノート単位の編集や拍子だけの編集コマンドは設けません。
 - 再生中の編集は未再生小節に限り、開始済み小節を含む要求は全体拒否します。拍子変更では新しい小節長に対してノート開始位置を再検証し、自動短縮・移動はしません。
 - `expectedRevision` はすべての譜面/テンポ書込みで必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
+- `applyScoreBatch` の任意のcommand-level `memo` はMarkdown文字列です。追加・挿入・置換で影響を受ける小節のうち、再生順で最初の小節だけに保存します。非空文字列は現在のメモを置き換え、省略は保持、空文字列は消去します。メモの追加・変更・消去は対象小節の `updatedAt` と同じトランザクション/revisionで確定し、過去メモの履歴は作りません。保存対象の小節がない要求は `MemoTargetUnavailable` で拒否します。生成メモには元プロンプトと簡潔な結果・判断理由を含められますが、逐語的な内部思考過程は保存しません。
 - ディスク容量上限に達した場合は `StorageLimitReached` を返して追記を停止します。古い譜面を黙って削除して容量を空けません。
 
 ## 読取り・テンポ・再生コマンド

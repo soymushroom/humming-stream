@@ -126,7 +126,8 @@ public:
     std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                 std::int64_t expectedRevision,
-                                const EditGuard& guard = {});
+                                const EditGuard& guard = {},
+                                std::optional<std::string> memo = std::nullopt);
 
 private:
     class Impl;

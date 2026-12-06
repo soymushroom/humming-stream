@@ -100,6 +100,7 @@ V measureJson(const Measure& m)
 {
     auto o = object(); put(o, "id", text(m.id)); put(o, "orderKey", text(m.orderKey));
     put(o, "createdAt", text(m.createdAt)); put(o, "updatedAt", text(m.updatedAt));
+    if (m.memo) put(o, "memo", text(*m.memo));
     put(o, "timeSignature", text(m.data.timeSignature));
     A notes;
     for (const auto& n : m.data.notes)
@@ -194,14 +195,17 @@ juce::var ScoreCommands::execute(const juce::var& command)
         }
         else if (type == "applyScoreBatch")
         {
-            fields(command, {"type", "operations", "expectedRevision"});
+            fields(command, {"type", "operations", "expectedRevision", "memo"});
             auto ops = operations(property(command, "operations"));
+            std::optional<std::string> memo;
+            auto* obj = command.getDynamicObject();
+            if (obj->hasProperty("memo")) memo = string(obj->getProperty("memo"));
             const auto revision = numberInteger(property(command, "expectedRevision"));
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             playback.beforeScoreChange();
-            auto batch = stream.applyScoreBatch(ops, revision, lease->guard);
+            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo));
             playback.scoreChanged();
             std::size_t insertedIndex = 0;
             for (const auto& operation : ops)

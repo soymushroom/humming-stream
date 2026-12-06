@@ -32,6 +32,7 @@ struct Measure
     MeasureData data;
     std::string createdAt;
     std::string updatedAt;
+    std::optional<std::string> memo;
 };
 
 struct ScorePosition
