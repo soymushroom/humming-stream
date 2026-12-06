@@ -71,10 +71,12 @@ private:
     std::unique_ptr<PlaybackLease> acquireWorkerLease();
     void synchronizeClock();
     void retireClockLocked();
-    void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
+    void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t,
+                              const std::string& samplePhase = "0/1");
     void failLocked(const ScoreError&);
     void reachedEndLocked();
-    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t);
+    bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t,
+                                const std::string& samplePhase = "0/1");
     bool room() const noexcept;
     void publish(PlaybackEffects effects) noexcept;
     ScorePlaybackControl control_;

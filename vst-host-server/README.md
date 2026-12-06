@@ -379,10 +379,12 @@ invalid assignments. `instruments/hummingbird.yaml` currently records explicit
 single-note input-key mappings, the displayed Normal Key label range, MIDI
 channel, velocity, stage gap and Auto Sustain off value. It has no chord
 mappings, so the active profile does not expose chord notation or strum
-articulations. The measured 100 ms stage gap and selection/trigger ordering are
-limited to the procedures and notes in
-[`docs/verification/issue-6-single-selection.md`](../docs/verification/issue-6-single-selection.md);
-they are not a minimum for every note or a pitch guarantee. The profile does
+articulations. The bundled single-note selection gap is 50 ms, supported by the
+limited comparison and original-score replay in
+[`docs/verification/issue-73-tempo-playback.md`](../docs/verification/issue-73-tempo-playback.md).
+The earlier 100 ms observations remain in
+[`docs/verification/issue-6-single-selection.md`](../docs/verification/issue-6-single-selection.md).
+Neither value establishes a minimum for every note or a pitch guarantee. The profile does
 not validate the loaded Kontakt configuration or establish sounding pitch.
 
 The converter returns initialization CCs and per-note actions on a 1-based MIDI

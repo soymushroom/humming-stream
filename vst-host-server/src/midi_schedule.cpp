@@ -32,6 +32,22 @@ std::int64_t add(std::int64_t a, std::int64_t b)
 }
 }
 
+std::int64_t requiredMidiPreRoll(const HummingbirdMidi& converter, std::span<const TimedScoreNote> notes,
+                                std::int64_t sampleRate)
+{
+    if (sampleRate <= 0) throw std::invalid_argument("invalid sample rate");
+    std::int64_t minimum = 0;
+    for (const auto& note : notes)
+        for (const auto& action : converter.convert(note.note))
+        {
+            const auto anchor = action.anchor == MidiAnchor::onset ? note.onsetSample : note.endSample;
+            minimum = std::min(minimum, add(anchor, offsetSamples(action.offset, sampleRate)));
+        }
+    if (minimum == std::numeric_limits<std::int64_t>::min())
+        throw std::invalid_argument("MIDI pre-roll exceeds sample range");
+    return -minimum;
+}
+
 MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
                            std::span<const TimedScoreNote> notes,
                            std::int64_t sampleRate, std::size_t maxEvents)

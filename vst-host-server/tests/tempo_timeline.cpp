@@ -106,4 +106,38 @@ int main()
     expect("RevisionConflict", [&] {
         durationForScoreSamples(fractional, *tinyWindow, 1, {tiny, "0/1"}, 0, 48000);
     });
+
+    ScoreStream rounded(":memory:", {});
+    const auto bars = rounded.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0);
+    const auto first = bars.inserted[0].id, second = bars.inserted[1].id;
+    rounded.updateTempoMap(140, {{{second, "0/1"}, 90}}, {}, 1);
+    const auto window = rounded.readAhead(first, 1);
+    const ScorePosition origin{first, "0/1"}, onset{first, "1/2"};
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "1/2", 48000).samples == 20571,
+            "adjacent note end rounds from plan origin, not rounded onset plus rounded duration");
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "3/2", 48000).samples == 52571,
+            "absolute note end integrates a tempo change across bounded read-ahead windows");
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "5/2", 48000).samples == 84571,
+            "absolute note end extrapolates only after traversing the score tail");
+
+    ScoreStream phased(":memory:", {});
+    const auto phasedBars = phased.applyScoreBatch({AppendMeasures{{
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0);
+    phased.updateTempoMap(140, {}, {}, 1);
+    const auto p = phasedBars.inserted[0].id, q = phasedBars.inserted[1].id,
+               r = phasedBars.inserted[2].id;
+    TempoTimeline firstWindow(*phased.readAhead(p, 1), 48000);
+    TempoTimeline secondWindow(*phased.readAhead(q, 1), 48000,
+                               firstWindow.samplePhaseAtWindowEnd({p, "0/1"}));
+    TempoTimeline thirdWindow(*phased.readAhead(r, 1), 48000,
+                              secondWindow.samplePhaseAtWindowEnd({q, "0/1"}));
+    require(firstWindow.samplesToWindowEnd({p, "0/1"}) == 20571 &&
+            secondWindow.samplesToWindowEnd({q, "0/1"}) == 20572 &&
+            thirdWindow.samplesToWindowEnd({r, "0/1"}) == 20571,
+            "bounded windows share the sample rounding phase instead of accumulating rounding error");
+    const auto beforeHalf = secondWindow.positionAtSample({q, "0/1"}, 10286);
+    const auto afterHalf = thirdWindow.positionAtSample({r, "0/1"}, 10286);
+    require(beforeHalf && beforeHalf->beatOffset == "71999/144000" &&
+            afterHalf && afterHalf->beatOffset == "24001/48000",
+            "inverse clock accounts for phases on both sides of the half-sample threshold");
 }

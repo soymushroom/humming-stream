@@ -44,10 +44,12 @@ int main(int argc, char** argv)
     if (argc != 4 && !(argc == 5 && (juce::String(argv[4]) == "--pitch96" ||
                                      juce::String(argv[4]) == "--user-chord" ||
                                      juce::String(argv[4]) == "--user-chord2" ||
+                                     juce::String(argv[4]) == "--single-selection-gap" ||
                                      juce::String(argv[4]) == "--pitch-low"))) {
-        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2]\n";
+        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2|--single-selection-gap]\n";
         return 2;
     }
+    const bool selectionGap = argc == 5 && juce::String(argv[4]) == "--single-selection-gap";
     const bool lowPitch = argc == 5 && juce::String(argv[4]) == "--pitch-low";
     const bool pitchProbe = lowPitch || (argc == 5 && juce::String(argv[4]) == "--pitch96");
     const bool userChord = argc == 5 && (juce::String(argv[4]) == "--user-chord" ||
@@ -171,10 +173,29 @@ int main(int argc, char** argv)
         }
         events.push_back({at(83.5), juce::MidiMessage::controllerEvent(1, 120, 0)});
     }
+    if (selectionGap) {
+        events = {
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
+            {at(60.0), juce::MidiMessage::controllerEvent(1, 24, 0)}
+        };
+        const int notes[]{64, 67, 72, 76, 81, 86};
+        for (int i = 0; i < 12; ++i) {
+            const double onset = 61.0 + i * 2.0;
+            const double gap = i % 2 == 0 ? 0.1 : 0.05;
+            events.push_back({at(onset - 0.6), juce::MidiMessage::controllerEvent(1, 120, 0)});
+            events.push_back({at(onset - 0.4), juce::MidiMessage::noteOn(1, 28, static_cast<juce::uint8>(100))});
+            events.push_back({at(onset - 0.3), juce::MidiMessage::noteOff(1, 28)});
+            events.push_back({at(onset - gap), juce::MidiMessage::noteOn(1, 40, static_cast<juce::uint8>(100))});
+            events.push_back({at(onset), juce::MidiMessage::noteOff(1, 40)});
+            events.push_back({at(onset), juce::MidiMessage::noteOn(1, notes[i / 2], static_cast<juce::uint8>(100))});
+            events.push_back({at(onset + 1.0), juce::MidiMessage::noteOff(1, notes[i / 2])});
+        }
+        events.push_back({at(85.0), juce::MidiMessage::controllerEvent(1, 120, 0)});
+    }
     std::vector<Observation> observations;
     observations.reserve(2400);
     std::vector<float> pcm;
-    pcm.reserve(25 * rate * 2);
+    pcm.reserve((selectionGap ? 27 : 25) * rate * 2);
     std::atomic<bool> done{false}, failed{false};
     std::thread render([&] {
         try {
@@ -187,7 +208,7 @@ int main(int argc, char** argv)
             auto next = std::chrono::steady_clock::now();
             const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(double(block) / rate));
-            while (position < at(84.0)) {
+            while (position < at(selectionGap ? 86.0 : 84.0)) {
                 audio.clear(); midi.clear();
                 while (nextEvent < events.size() && events[nextEvent].sample < position + block) {
                     if (events[nextEvent].sample >= position)

@@ -224,13 +224,14 @@ void ScorePlaybackBoundary::configureClock(const ReadAhead& snapshot, const Scor
     configureClockLocked(snapshot, origin, sampleRate, preRollSamples);
 }
 void ScorePlaybackBoundary::configureClockLocked(const ReadAhead& snapshot, const ScorePosition& origin,
-                                                 std::int64_t sampleRate, std::uint64_t preRollSamples)
+                                                 std::int64_t sampleRate, std::uint64_t preRollSamples,
+                                                 const std::string& samplePhase)
 {
     if (!fence_) throw ScoreError("PlaybackUnavailable", "render fence is not configured");
     if (waitingTail_) throw ScoreError("InvalidPlaybackState", "waiting continuation requires installed plan");
     if (snapshot.revision != stream_.revision())
         throw ScoreError("RevisionConflict", "playback clock revision is stale");
-    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate);
+    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate, samplePhase);
     const auto length = clock->samplesToWindowEnd(origin);
     if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
     if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
@@ -312,7 +313,8 @@ bool ScorePlaybackBoundary::completeAppended(const ReadAhead& snapshot, const Sc
     return completeAppendedLocked(snapshot, first, sampleRate, preRollSamples);
 }
 bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, const ScorePosition& first,
-                                                    std::int64_t sampleRate, std::uint64_t preRollSamples)
+                                                    std::int64_t sampleRate, std::uint64_t preRollSamples,
+                                                    const std::string& samplePhase)
 {
     if (!fence_ || !waitingTail_) return false;
     const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
@@ -320,7 +322,7 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
         next.position->measureId != first.measureId || first.beatOffset != "0/1")
         return false;
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
-    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate);
+    auto clock = std::make_unique<TempoTimeline>(snapshot, sampleRate, samplePhase);
     const auto length = clock->samplesToWindowEnd(first);
     if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
     if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
