@@ -35,6 +35,10 @@ struct ScheduledMidi
     int value;
 };
 
+// Additional preparation needed without shortening any configured MIDI stage.
+std::int64_t requiredMidiPreRoll(const HummingbirdMidi& converter, std::span<const TimedScoreNote> notes,
+                                std::int64_t sampleRate);
+
 // Built and destroyed off the render thread; immutable after construction.
 class MidiSchedule
 {

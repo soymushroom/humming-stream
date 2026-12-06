@@ -228,6 +228,8 @@ try {
   );
 } catch (error) {
   console.error("Streaming failure:", error);
+  if (client) console.error("Playback status:", JSON.stringify(await call("getPlaybackStatus")));
+  console.error("Host output:", output);
   throw error;
 } finally {
   if (client) await call("stopPlayback");

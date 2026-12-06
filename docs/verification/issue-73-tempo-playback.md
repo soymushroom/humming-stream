@@ -59,6 +59,20 @@ with 50 ms it delivers both trigger/release pairs at 180 and 240 BPM.
 Both dense-note and cross-window regressions are included in the default
 runtime test invocation, not only their command-line selectors.
 
+Repeated browser runs exposed a live-edit preparation boundary as well:
+140 -> 180 BPM at beat 7/50 leaves only 1760 samples before the next
+sixteenth-note onset, less than the required 2400-sample selection lead.
+The host correctly rejected that unprepared plan with
+`insufficient MIDI pre-roll`; this was not a flaky browser-only timeout.
+The deterministic `--dense-tempo` regression now includes this case.
+Ledger replans calculate and add only the missing MIDI preparation (640
+samples here). During that preparation score time stays at the accepted
+next-unrendered position and active notes are extended by the same amount.
+All future starts and ends retain their relative score timing. This may
+briefly prolong a sounding note on a near-onset live edit; it does not
+silence the note, shorten the measured selection gap or disable validation.
+Start/seek and ordinary continuation still reject insufficient preparation.
+
 ## Real-instrument timing comparison
 
 On Windows, the installed Kontakt 8 VST3 restored a copy of the active project's

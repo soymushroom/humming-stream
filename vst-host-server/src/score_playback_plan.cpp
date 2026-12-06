@@ -138,11 +138,23 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             }
         try
         {
+            if (ledgerChange)
+            {
+                const auto preparation = requiredMidiPreRoll(converter, notes, sampleRate);
+                preRollSamples = add(preRollSamples, preparation);
+                for (auto& note : notes)
+                {
+                    note.onsetSample = add(note.onsetSample, preparation);
+                    note.endSample = add(note.endSample, preparation);
+                }
+                for (auto& end : voiceEnds)
+                    end.sample = static_cast<std::uint64_t>(add(static_cast<std::int64_t>(end.sample), preparation));
+            }
             MidiSchedule schedule(converter, notes, sampleRate, maxEvents);
             auto plan = std::make_unique<MidiRenderPlan>(schedule);
             if (stream.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing playback");
-            return {snapshot->revision, mode, std::move(plan), std::move(retimes), std::move(voiceEnds)};
+            return {snapshot->revision, mode, std::move(plan), std::move(retimes), std::move(voiceEnds), preRollSamples};
         }
         catch (const MidiScheduleCapacityError& error)
         {

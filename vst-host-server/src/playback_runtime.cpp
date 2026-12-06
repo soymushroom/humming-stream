@@ -563,11 +563,12 @@ bool PlaybackRuntime::service()
             const auto mode = initialWaiting ? PlanMode::initialAppend :
                               restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
             const bool preparing = !restart && fence_.samples() < boundary_.preRoll_;
-            const auto preRoll = restart || preparing ? options_.preRollSamples : 0;
+            const auto requestedPreRoll = restart || preparing ? options_.preRollSamples : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-                stream_, converter_, position, options_.maxMeasures, options_.sampleRate, preRoll,
+                stream_, converter_, position, options_.maxMeasures, options_.sampleRate, requestedPreRoll,
                 options_.maxEvents, mode));
+            const auto preRoll = plan->preRollSamples;
             if (plan->revision != snapshot->revision || plan->revision != stream_.revision())
                 throw ScoreError("RevisionConflict", "score changed while preparing playback");
             if (!restart)

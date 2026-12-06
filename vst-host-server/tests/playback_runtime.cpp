@@ -532,6 +532,59 @@ void stoppedTempoDensePlayback()
     }
 }
 
+void denseLiveTempoPlayback()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    const HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "1/4", "singleNote", "E3", "normal"},
+        {"1/4", "1/4", "singleNote", "F3", "normal"}}}}}}, 0).inserted[0].id;
+    stream.updateTempoMap(140, {}, {}, 1);
+    PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+        first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start dense live tempo test");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 7680, output, written, consumed); },
+               "render to dense live tempo boundary");
+    require(consumed == 7680, "dense live edit is at beat 7/50");
+    const auto changed = runtime.commands().executeJson(
+        R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})");
+    require(changed["error"].isVoid() && changed["position"]["beatOffset"] == "7/50",
+            "apply dense live tempo at the next unrendered position");
+    int noteOns = 1, noteOffs = 0;
+    std::uint64_t rendered = 0;
+    eventually([&] {
+        if (processedRender(runtime, 512, output, written, consumed))
+        {
+            for (std::size_t i = 0; i < written; ++i)
+                if (output[i].role == MidiRole::trigger)
+                {
+                    if (output[i].message == MidiMessage::noteOn)
+                    {
+                        require(rendered + output[i].sampleOffset == 2400,
+                                "next trigger keeps the full 50 ms selection lead");
+                        ++noteOns;
+                    }
+                    if (output[i].message == MidiMessage::noteOff)
+                    {
+                        if (!noteOffs)
+                            require(rendered + output[i].sampleOffset == 2400,
+                                    "held note gains only the missing 640 preparation samples");
+                        ++noteOffs;
+                    }
+                }
+            rendered += consumed;
+        }
+        return noteOffs == 2 || !runtime.lastError().empty();
+    }, "finish dense live tempo retrigger");
+    if (!runtime.lastError().empty()) std::cerr << runtime.lastError() << '\n';
+    require(runtime.lastError().empty() && noteOns == 2 && noteOffs == 2,
+            "live tempo replan prepares selection even when the next note is closer than its lead time");
+}
+
 void fractionalTempoWindows(int tempoChanges = 0)
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
@@ -1617,12 +1670,14 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--dense-tempo")
     {
         stoppedTempoDensePlayback();
+        denseLiveTempoPlayback();
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--stopped-tempo")
     {
         stoppedTempoPlayback();
         stoppedTempoDensePlayback();
+        denseLiveTempoPlayback();
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--paused-skip")
