@@ -5,14 +5,18 @@ import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
 
-const measures = Array.from({ length: 12 }, (_, index) => {
+let measures = Array.from({ length: 12 }, (_, index) => {
   const number = String(index + 1).padStart(2, "0");
   return {
     id: `m-${number}`,
     orderKey: `order-${number}`,
     createdAt: `2026-01-${number}T03:04:05.000Z`,
     updatedAt: `2026-01-${number}T06:07:08.000Z`,
-    ...(index === 1 ? { memo: "Generated memo from m-02" } : {}),
+    ...(index === 1
+      ? { memo: "Generated memo from m-02" }
+      : index === 5
+        ? { memo: "Generated memo from m-06" }
+        : {}),
     timeSignature: "4/4",
     notes:
       index === 0
@@ -689,6 +693,7 @@ try {
     await currentMeasureDates.locator("time").nth(1).getAttribute("datetime"),
     measures[2].updatedAt,
   );
+  assert.equal(await currentMeasureDates.locator(".current-measure-id").innerText(), "m-03");
   assert.equal(
     await currentMeasureDates.locator("time").nth(0).innerText(),
     await expectedLocalDate(measures[2].createdAt),
@@ -728,6 +733,13 @@ try {
       document.querySelector('[data-measure-id="m-03"]')?.getAttribute("data-current") === "true",
   );
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await setPlaybackPosition("m-04", "0/1");
+  await setPlaybackPosition("m-07", "0/1");
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-06");
+  await setPlaybackPosition("m-03", "0/1");
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-06");
+  await setPlaybackPosition("m-01", "0/1");
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await page.getByText("停止中", { exact: true }).waitFor();
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
@@ -743,10 +755,38 @@ try {
   assert.ok(state.apiSocket);
   state.apiSocket.terminate();
   await page.getByText("API 未接続").waitFor();
-  await page.locator(".generation-memo").waitFor({ state: "detached" });
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+  assert.equal(await page.locator(".memo-source-id").innerText(), "m-02");
+
+  const originalMeasures = measures;
+  measures = measures.map((measure, index) => ({
+    ...measure,
+    id: `project-b-${String(index + 1).padStart(2, "0")}`,
+    orderKey: `project-b-order-${String(index + 1).padStart(2, "0")}`,
+    memo: undefined,
+  }));
+  state.playback = {
+    ...state.playback,
+    position: { measureId: measures[2].id, beatOffset: "0/1" },
+    revision: state.playback.revision + 1,
+  };
+  assert.ok(state.apiSocket);
+  state.apiSocket.terminate();
+  await page.getByText("API 未接続").waitFor();
+  await page.getByText("API 接続中").waitFor();
+  await page.locator(`[data-measure-id="${measures[11].id}"]`).waitFor();
   assert.equal(await page.locator(".generation-memo").count(), 0);
+  assert.equal(await page.locator(".current-measure-id").innerText(), "project-b-03");
+  measures = originalMeasures;
+  state.playback = {
+    ...state.playback,
+    state: "Stopped",
+    position: { measureId: measures[0].id, beatOffset: "0/1" },
+    lastError: null,
+  };
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator(".measure[data-measure-id]").nth(11).waitFor();
   assert.equal(
     await page.locator(".note.is-active, .note.is-completed").count(),
     0,
@@ -772,12 +812,13 @@ try {
     0,
     "typing alone never sends a tempo command",
   );
+  const revisionBeforeTempo = state.playback.revision;
   state.staleNextTempo = true;
   await bpmInput.press("Enter");
   await page.getByText("112.5 BPM").waitFor();
   const tempoWrites = state.commands.filter((command) => command.type === "setPlaybackTempo");
   assert.equal(tempoWrites.at(-2).bpm, 112.5);
-  assert.equal(tempoWrites.at(-2).expectedRevision, 0);
+  assert.equal(tempoWrites.at(-2).expectedRevision, revisionBeforeTempo);
   assert.equal(tempoWrites.at(-1).bpm, 112.5);
   assert.equal(tempoWrites.at(-1).expectedRevision, 7);
   const staleWriteIndex = state.commands.lastIndexOf(tempoWrites.at(-2));

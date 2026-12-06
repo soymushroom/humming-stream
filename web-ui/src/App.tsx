@@ -91,6 +91,8 @@ function App() {
     createdAt: string;
     updatedAt: string;
   } | null>(null);
+  const projectMeasureIdRef = useRef<string | null>(null);
+  const lastPlaybackMeasureIdRef = useRef<string | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -109,26 +111,55 @@ function App() {
 
   useEffect(() => {
     if (!connected) {
-      setDisplayedMemo(null);
+      lastPlaybackMeasureIdRef.current = null;
       return;
     }
-    const memo = currentMeasure?.memo;
-    if (!currentMeasure || !memo) return;
-    const next = {
-      sourceMeasureId: currentMeasure.id,
-      text: memo,
-      createdAt: currentMeasure.createdAt,
-      updatedAt: currentMeasure.updatedAt,
-    };
-    setDisplayedMemo((previous) =>
-      previous?.sourceMeasureId === next.sourceMeasureId &&
-      previous.text === next.text &&
-      previous.createdAt === next.createdAt &&
-      previous.updatedAt === next.updatedAt
-        ? previous
-        : next,
-    );
-  }, [connected, currentMeasure]);
+    if (!ready) return;
+
+    const projectMeasureId = measures[0]?.id ?? null;
+    if (projectMeasureIdRef.current !== null && projectMeasureIdRef.current !== projectMeasureId) {
+      setDisplayedMemo(null);
+      lastPlaybackMeasureIdRef.current = null;
+    }
+    projectMeasureIdRef.current = projectMeasureId;
+
+    if (!currentMeasure) {
+      lastPlaybackMeasureIdRef.current = null;
+      return;
+    }
+    const previousMeasureId = lastPlaybackMeasureIdRef.current;
+    const previousIndex = previousMeasureId
+      ? measures.findIndex((measure) => measure.id === previousMeasureId)
+      : -1;
+    const currentIndex = currentMeasureIndex;
+    let memoMeasure: Measure | null = null;
+    if (previousIndex < 0 || previousIndex === currentIndex) {
+      memoMeasure = currentMeasure.memo ? currentMeasure : null;
+    } else {
+      const step = currentIndex > previousIndex ? 1 : -1;
+      for (let index = previousIndex + step; index !== currentIndex + step; index += step) {
+        const measure = measures[index];
+        if (measure?.memo) memoMeasure = measure;
+      }
+    }
+    lastPlaybackMeasureIdRef.current = currentMeasure.id;
+    if (memoMeasure?.memo) {
+      const next = {
+        sourceMeasureId: memoMeasure.id,
+        text: memoMeasure.memo,
+        createdAt: memoMeasure.createdAt,
+        updatedAt: memoMeasure.updatedAt,
+      };
+      setDisplayedMemo((previous) =>
+        previous?.sourceMeasureId === next.sourceMeasureId &&
+        previous.text === next.text &&
+        previous.createdAt === next.createdAt &&
+        previous.updatedAt === next.updatedAt
+          ? previous
+          : next,
+      );
+    }
+  }, [connected, currentMeasure, currentMeasureIndex, measures, ready]);
 
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
@@ -576,6 +607,10 @@ function App() {
           <h2>現在小節</h2>
           {currentMeasure ? (
             <dl>
+              <div>
+                <dt>小節ID</dt>
+                <dd className="current-measure-id">{currentMeasure.id}</dd>
+              </div>
               <div>
                 <dt>小節作成日時</dt>
                 <dd>
