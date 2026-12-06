@@ -38,5 +38,6 @@ private:
     PlaybackState pausedFrom_ = PlaybackState::Playing;
     std::optional<ScorePosition> position_;
     bool restoreOnResume_ = false;
+    bool waitingSeek_ = false;
 };
 }
