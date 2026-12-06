@@ -426,6 +426,112 @@ void targetProfileScheduling()
 
 }
 
+void stoppedTempoPlayback()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    const HummingbirdMidi converter(profile);
+    for (const double bpm : {120.0, 112.5, 90.0, 140.0, 180.0, 240.0})
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        const auto batch = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+            {"0/1", "1/2", "singleNote", "E3", "normal"},
+            {"1/2", "1/2", "singleNote", "E3", "normal"},
+            {"1/1", "1/2", "singleNote", "E3", "normal"}}}}}}, 0);
+        PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 64});
+        auto& api = runtime.commands();
+        require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop before tempo edit");
+        const auto changed = api.executeJson(
+            std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
+            R"(,"expectedRevision":1})");
+        require(static_cast<int>(changed["revision"]) == 2, "apply stopped tempo");
+        require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "start after stopped tempo edit");
+        std::array<RenderMidiEvent, 64> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        int noteOns = 0, noteOffs = 0;
+        eventually([&] {
+            if (!processedRender(runtime, 512, output, written, consumed))
+                return !runtime.lastError().empty();
+            for (std::size_t i = 0; i < written; ++i)
+                if (output[i].role == MidiRole::trigger)
+                {
+                    if (output[i].message == MidiMessage::noteOn) ++noteOns;
+                    if (output[i].message == MidiMessage::noteOff) ++noteOffs;
+                }
+            return noteOffs == 3 || !runtime.lastError().empty();
+        }, "play after stopped tempo edit");
+        if (!runtime.lastError().empty())
+            std::cerr << "BPM " << bpm << ": " << runtime.lastError() << '\n';
+        require(runtime.lastError().empty() && noteOns == 3 && noteOffs == 3,
+                "stopped BPM change must allow every repeated note to play and end");
+    }
+
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {}},
+        {"4/4", {{"2/1", "2/1", "singleNote", "A3", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "A3", "normal"}}}}}}, 0);
+    stream.updateTempoMap(140, {}, {}, 1);
+    const auto plan = prepareScorePlan(stream, converter, {batch.inserted[0].id, "0/1"},
+                                       3, 48000, 4800, 64, PlanMode::startOrSeek);
+    RealtimeMidi renderer;
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    require(renderer.attach(*plan.plan) && renderer.render(PlaybackState::Playing, 200000, output, written),
+            "repeated A3 across a barline renders after tempo change");
+    int noteOns = 0, noteOffs = 0;
+    for (std::size_t i = 0; i < written; ++i)
+        if (output[i].role == MidiRole::trigger)
+        {
+            if (output[i].message == MidiMessage::noteOff && noteOffs++ == 0)
+                require(output[i].sampleOffset == 169371, "A3 ends at the rounded barline");
+            if (output[i].message == MidiMessage::noteOn && noteOns++ == 1)
+                require(output[i].sampleOffset == 169371, "next A3 starts at that same barline");
+        }
+    require(noteOns == 2 && noteOffs == 2, "barline retrigger preserves both notes");
+}
+
+void stoppedTempoDensePlayback()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    const HummingbirdMidi converter(profile);
+    for (const int bpm : {180, 240})
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        const auto batch = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+            {"0/1", "1/4", "singleNote", "E3", "normal"},
+            {"1/4", "1/4", "singleNote", "F3", "normal"}}}}}}, 0);
+        PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 64});
+        auto& api = runtime.commands();
+        require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop before dense tempo edit");
+        require(static_cast<int>(api.executeJson(
+            std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
+            R"(,"expectedRevision":1})")["revision"]) == 2, "apply dense tempo while stopped");
+        require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "start dense score after tempo edit");
+        std::array<RenderMidiEvent, 64> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        int noteOns = 0, noteOffs = 0;
+        eventually([&] {
+            if (processedRender(runtime, 512, output, written, consumed))
+                for (std::size_t i = 0; i < written; ++i)
+                    if (output[i].role == MidiRole::trigger)
+                    {
+                        if (output[i].message == MidiMessage::noteOn) ++noteOns;
+                        if (output[i].message == MidiMessage::noteOff) ++noteOffs;
+                    }
+            return noteOffs == 2 || !runtime.lastError().empty();
+        }, "render dense score after stopped tempo change");
+        if (!runtime.lastError().empty()) std::cerr << runtime.lastError() << '\n';
+        require(runtime.lastError().empty() && noteOns == 2 && noteOffs == 2,
+                "stopped tempo edit preserves both sixteenth-note triggers and releases");
+    }
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -1396,6 +1502,17 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--dense-tempo")
+    {
+        stoppedTempoDensePlayback();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--stopped-tempo")
+    {
+        stoppedTempoPlayback();
+        stoppedTempoDensePlayback();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--paused-skip")
     {
         pausedSkipReportsTarget(profile);
@@ -1446,6 +1563,7 @@ int main(int argc, char** argv) try
     initialPausedAppend(profile);
     explicitMappingAndLegacyDatabase();
     targetProfileScheduling();
+    stoppedTempoPlayback();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
     waitingAppendAtBeatZero(profile);

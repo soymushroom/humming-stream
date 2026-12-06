@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,12 @@ import { startHttpMcpServer } from "../../scripts/http-mcp.mjs";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const project = await mkdtemp(path.join(tmpdir(), "humming-streaming-"));
 const profile = path.join(project, "synthetic.yaml");
+const bundledProfile = await readFile(
+  path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"),
+  "utf8",
+);
+const stageGap = bundledProfile.match(/stageGapMs:\s+(\d+)/)?.[1];
+assert.ok(stageGap, "bundled selection timing is available to the synthetic regression");
 await writeFile(
   profile,
   `schemaVersion: 2
@@ -21,7 +27,7 @@ instrumentId: hummingbird
 midi:
   channel: 5
   velocity: 96
-  stageGapMs: 100
+  stageGapMs: ${stageGap}
   singleNoteMappings: {E3: 40}
   chordShapeKeys: {}
   strumKeys: {}
@@ -168,8 +174,57 @@ try {
   assert.equal(await page.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
   assert.equal(await page.getByText("音声: PCM受信中", { exact: true }).count(), 1);
   assert.equal((await call("getPlaybackStatus")).lastError, null);
+  await call("stopPlayback");
+  await page.waitForTimeout(100);
+  const denseMeasure = {
+    timeSignature: "1/4",
+    notes: Array.from({ length: 4 }, (_, index) => ({
+      beatOffset: `${index}/4`,
+      duration: "1/4",
+      kind: "singleNote",
+      notation: "E3",
+      articulation: "normal",
+    })),
+  };
+  const stored = await call("listMeasures", { limit: 16 });
+  await call("applyScoreBatch", {
+    expectedRevision: (await call("getPlaybackStatus")).revision,
+    operations: [
+      {
+        op: "replaceMeasureRange",
+        firstMeasureId: stored.measures[0].id,
+        measureCount: 9,
+        replacementMeasures: Array.from({ length: 9 }, () => denseMeasure),
+      },
+    ],
+  });
+  await page.waitForFunction(() => document.querySelectorAll(".note").length === 36);
+  const bpmInput = page.getByRole("spinbutton", { name: "テンポ BPM" });
+  const applyTempo = async (bpm) => {
+    await bpmInput.fill(String(bpm));
+    await page.getByRole("button", { name: "テンポを適用" }).click();
+    await page.getByText(`${bpm} BPM`, { exact: true }).waitFor();
+  };
+  for (const bpm of [140, 180]) {
+    if ((await call("getPlaybackStatus")).state !== "Stopped")
+      await page.getByRole("button", { name: "停止", exact: true }).click();
+    await page.getByText("停止中", { exact: true }).waitFor();
+    await applyTempo(bpm);
+    await page.getByRole("button", { name: "再生", exact: true }).click();
+    await page.getByText("再生中", { exact: true }).waitFor();
+    await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
+    assert.equal((await call("getPlaybackStatus")).lastError, null);
+  }
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.getByText("停止中", { exact: true }).waitFor();
+  await applyTempo(140);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await page.getByText("再生中", { exact: true }).waitFor();
+  await applyTempo(180);
+  await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
+  assert.equal((await call("getPlaybackStatus")).lastError, null);
   console.log(
-    "Isolated HTTP MCP: external append, score display, sustained PCM and end-of-score passed.",
+    "Isolated HTTP MCP: external append, score display, sustained PCM, stopped/live tempo and dense score completion passed.",
   );
 } catch (error) {
   console.error("Streaming failure:", error);

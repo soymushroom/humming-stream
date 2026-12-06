@@ -36,7 +36,7 @@ int main() try
     const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
     const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});
     require(firstSingle.size() == 4 && firstSingle[0].number == 40 &&
-            firstSingle[0].offset == std::chrono::milliseconds(-100) &&
+            firstSingle[0].offset == std::chrono::milliseconds(-50) &&
             firstSingle[2].message == MidiMessage::noteOn && firstSingle[2].number == 64 &&
             firstSingle[2].channel == 1 && firstSingle[2].value == 100 &&
             firstSingle[3].message == MidiMessage::noteOff && firstSingle[3].number == 64 &&

@@ -210,10 +210,18 @@ std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first
                                      std::size_t maxMeasures, const ScorePosition& from,
                                      const std::string& duration, std::int64_t sampleRate)
 {
+    return samplesToScoreNoteEnd(stream, first, maxMeasures, from, from, duration, sampleRate);
+}
+std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
+                                   std::size_t maxMeasures, const ScorePosition& origin,
+                                   const ScorePosition& from, const std::string& duration,
+                                   std::int64_t sampleRate)
+{
     if (!maxMeasures) throw ScoreError("InvalidArgument", "read-ahead limit must be positive");
     auto remaining = BeatFraction::parse(duration);
     if (remaining <= zero()) throw ScoreError("InvalidArgument", "duration must be positive");
-    auto total = zero();
+    TempoTimeline initial(first, sampleRate);
+    auto total = initial.impl_->samplesExact(initial.impl_->absolute(origin), initial.impl_->absolute(from));
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");

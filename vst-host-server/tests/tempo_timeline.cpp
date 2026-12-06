@@ -106,4 +106,17 @@ int main()
     expect("RevisionConflict", [&] {
         durationForScoreSamples(fractional, *tinyWindow, 1, {tiny, "0/1"}, 0, 48000);
     });
+
+    ScoreStream rounded(":memory:", {});
+    const auto bars = rounded.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0);
+    const auto first = bars.inserted[0].id, second = bars.inserted[1].id;
+    rounded.updateTempoMap(140, {{{second, "0/1"}, 90}}, {}, 1);
+    const auto window = rounded.readAhead(first, 1);
+    const ScorePosition origin{first, "0/1"}, onset{first, "1/2"};
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "1/2", 48000) == 20571,
+            "adjacent note end rounds from plan origin, not rounded onset plus rounded duration");
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "3/2", 48000) == 52571,
+            "absolute note end integrates a tempo change across bounded read-ahead windows");
+    require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "5/2", 48000) == 84571,
+            "absolute note end extrapolates only after traversing the score tail");
 }

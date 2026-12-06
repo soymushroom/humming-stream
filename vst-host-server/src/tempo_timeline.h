@@ -32,8 +32,9 @@ public:
     std::int64_t samplesForDuration(const ScorePosition& from, const std::string& duration,
                                     bool waitingAtScoreEnd = false) const;
 private:
-    friend std::int64_t samplesForScoreDuration(ScoreStream&, const ReadAhead&, std::size_t,
-                                                 const ScorePosition&, const std::string&, std::int64_t);
+    friend std::int64_t samplesToScoreNoteEnd(ScoreStream&, const ReadAhead&, std::size_t,
+                                              const ScorePosition&, const ScorePosition&,
+                                              const std::string&, std::int64_t);
     friend std::string durationForScoreSamples(ScoreStream&, const ReadAhead&, std::size_t,
                                                 const ScorePosition&, std::uint64_t, std::int64_t);
     class Impl;
@@ -44,6 +45,11 @@ private:
 std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first,
                                      std::size_t maxMeasures, const ScorePosition& from,
                                      const std::string& duration, std::int64_t sampleRate);
+// Round the end relative to the same origin as scheduled onsets, not onset + rounded duration.
+std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
+                                   std::size_t maxMeasures, const ScorePosition& origin,
+                                   const ScorePosition& start, const std::string& duration,
+                                   std::int64_t sampleRate);
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate);

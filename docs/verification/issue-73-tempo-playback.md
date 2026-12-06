@@ -1,0 +1,96 @@
+# BPM changes and dense single-note playback (#73)
+
+## Two independent failures
+
+The original revision-7 score at 140 BPM / 48 kHz contained adjacent A3 notes
+whose old sample calculations gave an end of 740572 and the following onset of
+740571, excluding the common pre-roll. Rounding onset and duration separately
+created a false one-sample overlap. The fix integrates each note end from the
+same plan origin as its onset and rounds only after exact tempo integration,
+including across bounded read-ahead windows. Genuine overlapping MIDI keys
+remain rejected.
+
+The rebuilt host then reported a different error at revision 8 / 180 BPM:
+`overlapping MIDI selection sequences`. A sixteenth note lasts 83.333 ms at
+that tempo, less than the bundled 100 ms selection sequence. Two notes suffice
+to reproduce this through the public tempo/start commands and real render
+loop. The same notes pass at 140 BPM. This is not a stale binary or rounding
+error. The original fix's short regression tests did not establish that the
+full score would play at every requested tempo.
+
+## Real-instrument timing comparison
+
+On Windows, the installed Kontakt 8 VST3 restored a copy of the active project's
+Hummingbird host state. The original state was not saved or modified; its
+SHA-256 was unchanged after the runs. All generated states, DBs and PCM stayed
+in ignored project build directories. No OS audio/MIDI device was opened.
+The historical environment identifies Kontakt 8 Player 8.14.1 / Hummingbird
+1.26; this run did not independently reconfirm those displayed version labels.
+
+The diagnostic's `--single-selection-gap` mode renders at 48 kHz / 512 samples,
+channel 1, velocity 100, CC24 = 0 and CC54 = 127. After a 60-second loading
+allowance, it tests input keys 64, 67, 72, 76, 81 and 86, first at 100 ms then
+at 50 ms. Before each trial it sends CC120, selects major instrument key 28,
+then selects no-legato single-note key 40. Selection NoteOff precedes the
+Normal Key NoteOn at the same sample. Each note lasts one second.
+
+Both timings produced finite, nonzero audio on all six inputs. Selection
+intervals were exactly silent, as were the windows 300-400 ms after NoteOff.
+For onset +120-900 ms, stereo RMS for 50 ms versus 100 ms was respectively:
+
+| Input key | 100 ms RMS | 50 ms RMS |
+| --- | ---: | ---: |
+| 64 | 0.04084 | 0.03214 |
+| 67 | 0.02769 | 0.02412 |
+| 72 | 0.02368 | 0.02583 |
+| 76 | 0.02441 | 0.01868 |
+| 81 | 0.02367 | 0.01868 |
+| 86 | 0.02022 | 0.01939 |
+
+Waveforms were not bit-identical. Their strong autocorrelation periods agreed
+within one sample for the first five inputs; input 86 selected periods 489
+and 163 (a 3:1 multiple). This is a timing/selection comparison, not a sounding
+pitch or octave certification. It does not establish a minimum reliable gap,
+every exposed key, other patches, chords or arbitrary density. The diagnostic
+exited with code 0. Kontakt's previously observed `VirtualUnlock` error-158
+shutdown diagnostics also occurred; their cause remains unknown.
+
+The bundled single-note gap is changed to the measured 50 ms candidate.
+Every note still receives its selection message; score onsets and durations
+are not compressed or shifted to fit. The conservative selection, same-key,
+stage-separation, pre-roll and capacity checks remain active.
+
+## Original-score replay
+
+Separate production Release host runs used a fresh DB and separate copies of
+the original saved state. The original 17 measures were captured read-only
+through the local API; no original DB edits or retagging were performed.
+
+| Selection gap | BPM | Result | Stereo peak |
+| --- | ---: | --- | ---: |
+| 100 ms | 140 | WaitingForData, no error | 0.30139 |
+| 100 ms | 180 | Stopped, selection-sequence conflict | 0 |
+| 50 ms | 140 | WaitingForData, no error | 0.30459 |
+| 50 ms | 180 | WaitingForData, no error | 0.30667 |
+
+Successful runs produced finite stereo PCM and traversed the complete score.
+Both owned production hosts exited normally with code 0. Nonzero PCM is not
+proof that every individual note was acoustically distinct, nor physical
+speaker verification. The automated synthetic tests separately assert
+individual trigger/release delivery and exercise the real browser Apply,
+public HTTP MCP/control API, host render and end-of-score path.
+
+The original score was also replayed through headless Chrome against a separate
+real Kontakt production host using the bundled 50 ms profile. BPM was entered
+in the actual UI and submitted using Apply, followed by Play:
+
+| UI operation | Completion | PCM blocks (512 frames) | Stereo peak |
+| --- | --- | ---: | ---: |
+| Stopped: apply 140 BPM, play | Last measure, WaitingForData, no error | 2815 | 0.30765 |
+| Stopped: apply 180 BPM, play | Last measure, WaitingForData, no error | 2186 | 0.30667 |
+| Play at 140, apply 180 while playing | Last measure, WaitingForData, no error | 2267 | 0.31290 |
+
+All samples received in those runs were finite, and the browser reported no
+runtime errors. The live edit added an automation point at the next unrendered
+position rather than rewriting the first tempo point. Audio was observed via
+the production PCM WebSocket, not by listening to physical speakers.

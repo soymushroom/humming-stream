@@ -117,10 +117,10 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                 const ScorePosition start{measure.id, note.beatOffset};
                 validatePlannedNote(note, start, i, snapshot->revision, capabilities);
                 const auto onset = add(preRollSamples, timeline.samplesBetween(position, start));
-                const auto duration = samplesForScoreDuration(stream, *snapshot, maxMeasures, start,
-                                                              note.duration, sampleRate);
-                if (duration <= 0) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
-                notes.push_back({note, onset, add(onset, duration)});
+                const auto end = add(preRollSamples, samplesToScoreNoteEnd(
+                    stream, *snapshot, maxMeasures, position, start, note.duration, sampleRate));
+                if (end <= onset) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
+                notes.push_back({note, onset, end});
             }
         try
         {
