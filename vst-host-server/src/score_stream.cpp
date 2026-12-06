@@ -348,6 +348,13 @@ public:
         return true;
     }
 
+    std::pair<std::string, std::string> measureTimestamps(const std::string& id, const Statement& row) const
+    {
+        const auto createdAt = !hasMeasureTimestamps || row.isNull(4) ? timestampFromUuid7(id) : row.text(4);
+        const auto updatedAt = !hasMeasureTimestamps || row.isNull(5) ? createdAt : row.text(5);
+        return {createdAt, updatedAt};
+    }
+
     std::uint64_t availableSpace(std::filesystem::path path)
     {
         std::error_code ec;
@@ -488,8 +495,7 @@ public:
         if (!q.step()) throw ScoreError("MeasureNotFound", "measure not found: " + id);
         if (!q.isNull(2) && static_cast<std::uint64_t>(q.byteCount(2)) > maxBytes)
             throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
-        const auto createdAt = !hasMeasureTimestamps || q.isNull(4) ? timestampFromUuid7(q.text(0)) : q.text(4);
-        const auto updatedAt = !hasMeasureTimestamps || q.isNull(5) ? createdAt : q.text(5);
+        const auto [createdAt, updatedAt] = measureTimestamps(q.text(0), q);
         return {q.text(0), keyString(q.integer(1)), decode(q.isNull(2) ? readArchive(q.text(3), maxBytes) : q.blob(2)),
                 createdAt, updatedAt};
     }
@@ -604,8 +610,7 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
     while (q.step())
     {
         if (page.measures.size() == limit) { page.nextCursor = page.measures.back().orderKey; break; }
-        const auto createdAt = !impl->hasMeasureTimestamps || q.isNull(4) ? timestampFromUuid7(q.text(0)) : q.text(4);
-        const auto updatedAt = !impl->hasMeasureTimestamps || q.isNull(5) ? createdAt : q.text(5);
+        const auto [createdAt, updatedAt] = impl->measureTimestamps(q.text(0), q);
         page.measures.push_back({q.text(0), keyString(q.integer(1)),
             decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2)), createdAt, updatedAt});
     }
