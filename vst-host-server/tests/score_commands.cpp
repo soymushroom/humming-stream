@@ -7,10 +7,12 @@
 #include <ixwebsocket/IXSocketFactory.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
+#include <thread>
 
 using namespace humming;
 
@@ -147,16 +149,82 @@ int main()
     require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {
         return field == "velocity";
     }), "MCP event velocity remains optional");
+    const auto memoSchema = (*applyTool)["inputSchema"]["properties"]["memo"];
+    const auto applyRequired = (*applyTool)["inputSchema"]["required"].getArray();
+    require(memoSchema["type"] == "string" &&
+            std::none_of(applyRequired->begin(), applyRequired->end(), [](const auto& field) {
+                return field == "memo";
+            }), "MCP generation memo is optional Markdown text");
     answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"skipPlayback","arguments":{"direction":"previous","measureCount":8}}})");
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
             playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
             "MCP and JSON share skip behavior");
-    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83}]}]}]}}})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83}]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
     require(!static_cast<bool>(rpc["result"]["isError"]) &&
             static_cast<int>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
-                ["inserted"][0]["notes"][0]["velocity"]) == 83,
-            "MCP writes and returns event velocity");
+                ["inserted"][0]["notes"][0]["velocity"]) == 83 &&
+            juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
+                ["inserted"][0]["memo"] == "MCP prompt and concise outcome",
+            "MCP writes and returns event velocity and generation memo");
+
+    ScoreStream memoStream(":memory:", capabilities);
+    FakePlayback memoPlayback;
+    ScoreCommands memoApi(memoStream, capabilities, memoPlayback);
+    auto memoCall = [&](const std::string& command) { return memoApi.executeJson(command); };
+    auto memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"Initial prompt and concise result","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] }]})");
+    require(memoResult["inserted"][0]["memo"] == "Initial prompt and concise result",
+            "append stores memo on its first affected measure");
+    const auto memoId = memoResult["inserted"][0]["id"].toString().toStdString();
+    const auto initialUpdatedAt = memoResult["inserted"][0]["updatedAt"].toString();
+    memoResult = memoCall(R"({"type":"getMeasure","measureId":")" + memoId + R"("})");
+    require(memoResult["measure"]["memo"] == "Initial prompt and concise result",
+            "getMeasure reads the saved memo");
+    memoResult = memoCall(R"({"type":"listMeasures","limit":10})");
+    require((*memoResult["measures"].getArray())[0]["memo"] == "Initial prompt and concise result",
+            "listMeasures reads the saved memo");
+
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"stale","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] }]})");
+    require(memoResult["error"]["code"] == "RevisionConflict" && memoStream.revision() == 1 &&
+            memoStream.getMeasure(memoId).memo == "Initial prompt and concise result",
+            "stale memo write leaves score and memo unchanged");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"memo":"Updated prompt and concise result","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        memoId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(static_cast<int>(memoResult["revision"]) == 2, "replacement updates memo in the shared revision");
+    memoResult = memoCall(R"({"type":"getMeasure","measureId":")" + memoId + R"("})");
+    const auto replacedUpdatedAt = memoResult["measure"]["updatedAt"].toString();
+    require(memoResult["measure"]["memo"] == "Updated prompt and concise result" &&
+            replacedUpdatedAt != initialUpdatedAt, "memo replacement updates measure timestamp");
+
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        memoId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[]}]}]})");
+    memoResult = memoCall(R"({"type":"getMeasure","measureId":")" + memoId + R"("})");
+    require(memoResult["measure"]["memo"] == "Updated prompt and concise result",
+            "omitting memo preserves its current value");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":3,"memo":"","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        memoId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[]}]}]})");
+    memoResult = memoCall(R"({"type":"getMeasure","measureId":")" + memoId + R"("})");
+    require(!memoResult["measure"].getDynamicObject()->hasProperty("memo") &&
+            memoResult["measure"]["updatedAt"] != replacedUpdatedAt,
+            "empty memo clears the value and updates its timestamp");
+
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":4,"memo":"orphan","operations":[{"op":"appendMeasures","measures":[]}]})");
+    require(memoResult["error"]["code"] == "MemoTargetUnavailable" && memoStream.revision() == 4,
+            "memo without an affected measure is rejected atomically");
+    memoResult = memoCall(
+        R"({"type":"applyScoreBatch","expectedRevision":4,"memo":null,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    require(memoResult["error"]["code"] == "InvalidArgument" && memoStream.revision() == 4,
+            "memo must be a string and invalid input does not write");
 
     require(ix::initNetSystem(), "network initialization");
     {

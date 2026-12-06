@@ -50,6 +50,10 @@
       "additionalProperties": false,
       "properties": {
         "expectedRevision": { "type": "integer", "minimum": 0 },
+        "memo": {
+          "type": "string",
+          "description": "Optional Markdown generation memo stored on the first affected measure. Include the prompt and concise outcome, not internal reasoning."
+        },
         "operations": {
           "type": "array",
           "minItems": 1,

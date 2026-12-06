@@ -23,6 +23,7 @@ void expect(const char* code, F action)
     try { action(); }
     catch (const ScoreError& e)
     {
+        if (e.code != code) std::cerr << "expected " << code << ", got " << e.code << ": " << e.what() << '\n';
         require(e.code == code, "unexpected error code");
         return;
     }
@@ -239,6 +240,7 @@ void measureTimestampsArePersistedAndLegacyReadsDoNotMigrate()
     require(sqlite3_exec(db,
         "ALTER TABLE measures DROP COLUMN updated_at;"
         "ALTER TABLE measures DROP COLUMN created_at;"
+        "ALTER TABLE measures DROP COLUMN memo;"
         "UPDATE measures SET id='00000000-0000-7000-8000-000000000000';",
         nullptr, nullptr, nullptr) == SQLITE_OK, "create legacy measure schema");
     sqlite3_close(db);
@@ -247,10 +249,11 @@ void measureTimestampsArePersistedAndLegacyReadsDoNotMigrate()
         ScoreStream legacy(path, {{{"C", {"strumDown"}}}, {}, {}});
         const auto inferred = legacy.getMeasure(id);
         require(inferred.createdAt == "1970-01-01T00:00:00.000Z" &&
-                inferred.updatedAt == inferred.createdAt,
+                inferred.updatedAt == inferred.createdAt && !inferred.memo,
                 "legacy UUIDv7 timestamps are inferred");
         const auto listed = legacy.listMeasures({}, 1).measures.front();
-        require(listed.createdAt == inferred.createdAt && listed.updatedAt == inferred.updatedAt,
+        require(listed.createdAt == inferred.createdAt && listed.updatedAt == inferred.updatedAt &&
+                !listed.memo,
                 "legacy list returns inferred timestamps");
     }
 
@@ -260,25 +263,77 @@ void measureTimestampsArePersistedAndLegacyReadsDoNotMigrate()
             "prepare legacy schema inspection");
     bool hasCreatedAt = false;
     bool hasUpdatedAt = false;
+    bool hasMemo = false;
     while (sqlite3_step(statement) == SQLITE_ROW)
     {
         const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(statement, 1));
         if (name && std::string(name) == "created_at") hasCreatedAt = true;
         if (name && std::string(name) == "updated_at") hasUpdatedAt = true;
+        if (name && std::string(name) == "memo") hasMemo = true;
     }
     sqlite3_finalize(statement);
     sqlite3_close(db);
-    require(!hasCreatedAt && !hasUpdatedAt, "legacy reads do not migrate timestamp columns");
+    require(!hasCreatedAt && !hasUpdatedAt && !hasMemo,
+            "legacy reads do not migrate timestamp or memo columns");
 
     {
         ScoreStream upgraded(path, {{{"C", {"strumDown"}}}, {}, {}});
-        upgraded.applyScoreBatch({ReplaceMeasureRange{id, 1, {original}}}, upgraded.revision());
+        upgraded.applyScoreBatch({ReplaceMeasureRange{id, 1, {original}}}, upgraded.revision(), {},
+                                  "memo added after legacy read");
         const auto changed = upgraded.getMeasure(id);
         require(changed.createdAt == "1970-01-01T00:00:00.000Z" &&
-                changed.updatedAt != changed.createdAt,
-                "legacy content updates preserve inferred creation time and persist update time");
+                changed.updatedAt != changed.createdAt &&
+                changed.memo == "memo added after legacy read",
+                "legacy writes preserve inferred creation time and persist update time and memo");
     }
 
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}
+
+void generationMemosFollowAffectedMeasureOrderAndPersist()
+{
+    const std::string path = "generation_memos_test.sqlite";
+    std::remove(path.c_str());
+    const MeasureData empty{"4/4", {}};
+    std::string firstId;
+    std::string lastId;
+    std::string memoTargetId;
+    const std::string memo = "# Prompt\nCreate a short progression.\n\n## Result\nAdded two measures.";
+    {
+        ScoreStream stream(path, {});
+        const auto initial = stream.applyScoreBatch({AppendMeasures{{empty, empty}}}, 0);
+        firstId = initial.inserted[0].id;
+        lastId = initial.inserted[1].id;
+        const auto batch = stream.applyScoreBatch({
+            AppendMeasures{{empty}},
+            InsertMeasuresBefore{firstId, {empty}},
+            ReplaceMeasureRange{lastId, 1, {empty}}
+        }, 1, {}, memo);
+        require(batch.revision == 2 && batch.inserted.size() == 2,
+                "memo batch keeps its single revision");
+        const auto appendedId = batch.inserted[0].id;
+        memoTargetId = batch.inserted[1].id;
+        require(!batch.inserted[0].memo && batch.inserted[1].memo == memo,
+                "memo targets playback-earliest affected measure, not first operation");
+        const auto ordered = stream.listMeasures({}, 10).measures;
+        require(ordered.size() == 4 && ordered[0].id == memoTargetId &&
+                ordered[0].memo == memo && !ordered[1].memo && !ordered[2].memo &&
+                ordered[3].id == appendedId && !ordered[3].memo,
+                "one memo is stored on the earliest affected measure only");
+        expect("MemoTargetUnavailable", [&] {
+            stream.applyScoreBatch({AppendMeasures{}}, stream.revision(), {}, "orphan");
+        });
+        require(stream.revision() == 2 && stream.getMeasure(memoTargetId).memo == memo,
+                "memo without an affected measure rolls back");
+    }
+    {
+        ScoreStream reopened(path, {});
+        const auto persisted = reopened.getMeasure(memoTargetId);
+        require(persisted.memo == memo && reopened.listMeasures({}, 1).measures[0].memo == memo,
+                "measure memo persists through get, list, and database reopen");
+    }
     std::remove(path.c_str());
     std::remove((path + "-wal").c_str());
     std::remove((path + "-shm").c_str());
@@ -290,6 +345,7 @@ int main() try
     legacySingleNotesStayUnsupported();
     newDatabaseUsesHummingbirdKeyLabels();
     measureTimestampsArePersistedAndLegacyReadsDoNotMigrate();
+    generationMemosFollowAffectedMeasureOrderAndPersist();
     const std::string path = "score_stream_test.sqlite";
     std::remove(path.c_str());
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
