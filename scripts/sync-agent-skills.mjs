@@ -52,12 +52,17 @@ async function findSkillDirectories(directory) {
   return nested.flat();
 }
 
-function getSkillName(skillFile) {
-  const contents = skillFile;
-  const frontmatter = contents.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  const name = frontmatter?.[1].match(/^name:\s*(.*?)\s*$/m)?.[1];
+function getSkillName(contents) {
+  const frontmatter = getFrontmatter(contents, "upstream SKILL.md");
+  const name = frontmatter[1].match(/^name:\s*(.*?)\s*$/m)?.[1];
   if (!name) throw new Error("Every imported SKILL.md must define a name in its frontmatter");
   return name.replace(/^["']|["']$/g, "");
+}
+
+function getFrontmatter(contents, source) {
+  const frontmatter = contents.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!frontmatter) throw new Error(`Missing frontmatter in ${source}`);
+  return frontmatter;
 }
 
 function escapeRegExp(value) {
@@ -135,8 +140,7 @@ async function rewriteSkillFiles(skill, skills, checkout, source, nameMap) {
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         let contents = await readFile(file, "utf8");
         if (entry.name === "SKILL.md" && path.dirname(file) === skill.stagedDirectory) {
-          const frontmatter = contents.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-          if (!frontmatter) throw new Error(`Missing frontmatter in ${file}`);
+          const frontmatter = getFrontmatter(contents, file);
           const updatedFrontmatter = frontmatter[1].replace(/^name:\s*.*$/m, `name: ${skill.name}`);
           contents = contents.replace(frontmatter[1], updatedFrontmatter);
         }
