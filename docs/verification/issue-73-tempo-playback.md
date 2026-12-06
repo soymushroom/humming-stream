@@ -41,6 +41,8 @@ appends the retrigger at its exact remaining beat offset. The existing
 `--waiting-append-short-voice` regression now asserts that a positive
 sub-sample remainder survives 120 -> 400 -> 90 BPM edits during preparation:
 the held release occurs one sample after the new score trigger, not at it.
+Preparation already rendered is not replaced with the full startup allowance
+on each edit (the final trigger/release offsets in this case are 71/72).
 Already-due nonpositive exact remainders remain due.
 
 The rebuilt host then reported a different error at revision 8 / 180 BPM:
@@ -72,6 +74,11 @@ All future starts and ends retain their relative score timing. This may
 briefly prolong a sounding note on a near-onset live edit; it does not
 silence the note, shorten the measured selection gap or disable validation.
 Start/seek and ordinary continuation still reject insufficient preparation.
+Repeated live edits during this preparation retain only the unrendered
+allowance and any newly missing MIDI lead time, rather than resetting the
+full startup allowance. Both variants run in the default runtime suite.
+The design source explicitly records this bounded preparation exception to
+next-block tempo application.
 
 ## Real-instrument timing comparison
 

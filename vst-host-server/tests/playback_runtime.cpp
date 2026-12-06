@@ -532,7 +532,7 @@ void stoppedTempoDensePlayback()
     }
 }
 
-void denseLiveTempoPlayback()
+void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
     const HummingbirdMidi converter(profile);
@@ -554,6 +554,16 @@ void denseLiveTempoPlayback()
         R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})");
     require(changed["error"].isVoid() && changed["position"]["beatOffset"] == "7/50",
             "apply dense live tempo at the next unrendered position");
+    if (repeatDuringPreparation)
+    {
+        eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed; },
+                   "render part of dense live preparation");
+        require(consumed == 128, "advance dense live preparation");
+        const auto repeated = runtime.commands().executeJson(
+            R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})");
+        require(repeated["error"].isVoid() && repeated["position"]["beatOffset"] == "7/50",
+                "repeated preparation edit preserves the accepted score position");
+    }
     int noteOns = 1, noteOffs = 0;
     std::uint64_t rendered = 0;
     eventually([&] {
@@ -879,9 +889,10 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
         require(runtime.lastError().empty() && triggered, "tempo edit preserves appended note");
         if (heldVoice)
         {
-            eventually([&] { return processedRender(runtime, 31968, output, written, consumed); },
+            const auto remaining = tempoEditAfter == 24 ? 31944 : 31920;
+            eventually([&] { return processedRender(runtime, remaining, output, written, consumed); },
                        "render retimed held note to score boundary");
-            require(written == 0 && consumed == 31968, "retimed held note remains active");
+            require(written == 0 && consumed == remaining, "retimed held note remains active");
             eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
                        "finish retimed held note");
             require(written == 2 && output[0].number == 40 && output[1].number == 41 &&
@@ -947,7 +958,7 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
     require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
     eventually([&] {
-        return !runtime.lastError().empty() || processedRender(runtime, 98, output, written, consumed);
+        return !runtime.lastError().empty() || processedRender(runtime, 73, output, written, consumed);
     }, "finish preparation after second tempo edit");
     if (!runtime.lastError().empty()) std::cerr << "short held note failed: " << runtime.lastError() << '\n';
     require(runtime.lastError().empty(), "zero score remainder must not fail the tempo replan");
@@ -956,9 +967,9 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     for (std::size_t i = 0; i < written; ++i)
     {
         released |= output[i].number == 40 && output[i].message == MidiMessage::noteOff &&
-                    output[i].sampleOffset == 97;
+                    output[i].sampleOffset == 72;
         triggered |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
-                     output[i].sampleOffset == 96;
+                     output[i].sampleOffset == 71;
     }
     require(released && triggered, "sub-sample held remainder survives repeated preparation tempo edits");
 }
@@ -1671,6 +1682,7 @@ int main(int argc, char** argv) try
     {
         stoppedTempoDensePlayback();
         denseLiveTempoPlayback();
+        denseLiveTempoPlayback(true);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--stopped-tempo")
@@ -1732,6 +1744,8 @@ int main(int argc, char** argv) try
     targetProfileScheduling();
     stoppedTempoPlayback();
     stoppedTempoDensePlayback();
+    denseLiveTempoPlayback();
+    denseLiveTempoPlayback(true);
     fractionalTempoWindows();
     fractionalTempoWindows(1);
     fractionalTempoWindows(2);

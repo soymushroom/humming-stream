@@ -563,7 +563,8 @@ bool PlaybackRuntime::service()
             const auto mode = initialWaiting ? PlanMode::initialAppend :
                               restart ? PlanMode::startOrSeek : PlanMode::tempoChangeFromLedger;
             const bool preparing = !restart && fence_.samples() < boundary_.preRoll_;
-            const auto requestedPreRoll = restart || preparing ? options_.preRollSamples : 0;
+            const auto requestedPreRoll = restart ? options_.preRollSamples :
+                preparing ? static_cast<std::int64_t>(boundary_.preRoll_ - fence_.samples()) : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, position, options_.maxMeasures, options_.sampleRate, requestedPreRoll,
