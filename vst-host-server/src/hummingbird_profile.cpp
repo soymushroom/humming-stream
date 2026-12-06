@@ -50,8 +50,8 @@ HummingbirdProfile parse(const YAML::Node& root)
     expect(root["instrumentId"], "hummingbird");
 
     const auto midi = root["midi"];
-    keys(midi, {"channel", "velocity", "stageGapMs", "singleNoteMappings", "chordShapeKeys",
-                "strumKeys", "controllers", "controllerValues"});
+    keys(midi, {"channel", "velocity", "stageGapMs", "chordStageGapMs", "singleNoteMappings",
+                "chordShapeKeys", "strumKeys", "controllers", "controllerValues"});
     HummingbirdProfile result;
     result.channel = midi["channel"].as<int>();
     result.velocity = midi["velocity"].as<int>();
@@ -59,6 +59,11 @@ HummingbirdProfile parse(const YAML::Node& root)
     if (gap <= 0 || gap > std::numeric_limits<long long>::max() / 2000)
         throw std::invalid_argument("invalid stage gap");
     result.stageGap = std::chrono::microseconds(gap * 1000);
+    const auto chordGap = midi["chordStageGapMs"]
+        ? midi["chordStageGapMs"].as<long long>() : gap;
+    if (chordGap <= 0 || chordGap > std::numeric_limits<long long>::max() / 2000)
+        throw std::invalid_argument("invalid chord stage gap");
+    result.chordStageGap = std::chrono::microseconds(chordGap * 1000);
     const auto pitches = midi["singleNoteMappings"];
     uniqueKeys(pitches);
     for (const auto& entry : pitches)

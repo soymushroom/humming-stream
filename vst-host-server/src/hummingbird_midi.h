@@ -35,6 +35,8 @@ struct HummingbirdProfile
     std::map<std::string, ChordAction> chordActions;
     std::map<std::string, int> strumKeys;
     std::map<std::string, int> singleNoteMappings;
+    // Zero uses stageGap for profiles constructed in code.
+    std::chrono::microseconds chordStageGap{};
 };
 
 enum class MidiMessage { noteOn, noteOff, controlChange };
