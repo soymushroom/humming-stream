@@ -532,6 +532,38 @@ void stoppedTempoDensePlayback()
     }
 }
 
+void fractionalTempoWindows()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    const HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "5/2", "singleNote", "A3", "normal"}}},
+        {"1/4", {}},
+        {"1/4", {{"1/2", "1/2", "singleNote", "A3", "normal"}}}}}}, 0);
+    stream.updateTempoMap(140, {}, {}, 1);
+    PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+        batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional windows");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    int noteOns = 0, noteOffs = 0;
+    eventually([&] {
+        if (processedRender(runtime, 512, output, written, consumed))
+            for (std::size_t i = 0; i < written; ++i)
+                if (output[i].role == MidiRole::trigger)
+                {
+                    if (output[i].message == MidiMessage::noteOn) ++noteOns;
+                    if (output[i].message == MidiMessage::noteOff) ++noteOffs;
+                }
+        return noteOffs == 2 || !runtime.lastError().empty();
+    }, "finish repeated key across fractional tempo windows");
+    if (!runtime.lastError().empty()) std::cerr << runtime.lastError() << '\n';
+    require(runtime.lastError().empty() && noteOns == 2 && noteOffs == 2,
+            "fractional sample windows preserve a held note ending at a same-key onset");
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -636,7 +668,8 @@ void spanningReadAhead(const HummingbirdProfile& profile)
     require(written == 0 && consumed == 16000, "spanning voice crosses the window");
     changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":4})");
     require(static_cast<int>(changed["revision"]) == 5 && changed["position"]["measureId"] == second &&
-            changed["position"]["beatOffset"] == "1/2", "spanning tempo uses next unrendered position");
+            changed["position"]["beatOffset"] == "47999/96000",
+            "spanning tempo uses next unrendered position including the preceding window's sample phase");
     eventually([&] { return processedRender(runtime, 60001, output, written, consumed); }, "spanning replan");
     require(written == 1 && output[0].message == MidiMessage::noteOff && output[0].number == 40 &&
             output[0].sampleOffset == 60000, "spanning note ends according to revised tempo");
@@ -1502,6 +1535,11 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--fractional-tempo-windows")
+    {
+        fractionalTempoWindows();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dense-tempo")
     {
         stoppedTempoDensePlayback();
@@ -1564,6 +1602,8 @@ int main(int argc, char** argv) try
     explicitMappingAndLegacyDatabase();
     targetProfileScheduling();
     stoppedTempoPlayback();
+    stoppedTempoDensePlayback();
+    fractionalTempoWindows();
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
     waitingAppendAtBeatZero(profile);

@@ -412,10 +412,11 @@ bool PlaybackRuntime::service()
         }
         else
         {
+            const auto samplePhase = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
             auto snapshot = stream_.readAhead(next.position->measureId, options_.maxMeasures);
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, *next.position, options_.maxMeasures, options_.sampleRate, 0,
-                options_.maxEvents, PlanMode::continuation));
+                options_.maxEvents, PlanMode::continuation, samplePhase));
             if (plan->revision != snapshot->revision || plan->revision != stream_.revision())
                 throw ScoreError("RevisionConflict", "continuation changed while preparing");
             std::size_t written = 0;
@@ -424,7 +425,7 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.control_.acknowledgeRenderBoundary(*next.position, last);
-            boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0);
+            boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0, samplePhase);
         }
     }
     else if (boundary_.clock_ && state == PlaybackState::Playing)

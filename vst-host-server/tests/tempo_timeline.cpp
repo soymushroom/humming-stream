@@ -119,4 +119,25 @@ int main()
             "absolute note end integrates a tempo change across bounded read-ahead windows");
     require(samplesToScoreNoteEnd(rounded, *window, 1, origin, onset, "5/2", 48000) == 84571,
             "absolute note end extrapolates only after traversing the score tail");
+
+    ScoreStream phased(":memory:", {});
+    const auto phasedBars = phased.applyScoreBatch({AppendMeasures{{
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0);
+    phased.updateTempoMap(140, {}, {}, 1);
+    const auto p = phasedBars.inserted[0].id, q = phasedBars.inserted[1].id,
+               r = phasedBars.inserted[2].id;
+    TempoTimeline firstWindow(*phased.readAhead(p, 1), 48000);
+    TempoTimeline secondWindow(*phased.readAhead(q, 1), 48000,
+                               firstWindow.samplePhaseAtWindowEnd({p, "0/1"}));
+    TempoTimeline thirdWindow(*phased.readAhead(r, 1), 48000,
+                              secondWindow.samplePhaseAtWindowEnd({q, "0/1"}));
+    require(firstWindow.samplesToWindowEnd({p, "0/1"}) == 20571 &&
+            secondWindow.samplesToWindowEnd({q, "0/1"}) == 20572 &&
+            thirdWindow.samplesToWindowEnd({r, "0/1"}) == 20571,
+            "bounded windows share the sample rounding phase instead of accumulating rounding error");
+    const auto beforeHalf = secondWindow.positionAtSample({q, "0/1"}, 10286);
+    const auto afterHalf = thirdWindow.positionAtSample({r, "0/1"}, 10286);
+    require(beforeHalf && beforeHalf->beatOffset == "71999/144000" &&
+            afterHalf && afterHalf->beatOffset == "24001/48000",
+            "inverse clock accounts for phases on both sides of the half-sample threshold");
 }

@@ -34,5 +34,6 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
                                    const ScorePosition& position, std::size_t maxMeasures,
                                    std::int64_t sampleRate, std::int64_t preRollSamples,
-                                   std::size_t maxEvents, PlanMode mode);
+                                   std::size_t maxEvents, PlanMode mode,
+                                   const std::string& samplePhase = "0/1");
 }

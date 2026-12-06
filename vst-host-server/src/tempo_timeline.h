@@ -12,7 +12,9 @@ namespace humming
 class TempoTimeline
 {
 public:
-    TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate);
+    // Fractional sample offset at the query origin, carried from the previous window.
+    TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
+                  const std::string& samplePhase = "0/1");
     ~TempoTimeline();
     TempoTimeline(const TempoTimeline&) = delete;
     TempoTimeline& operator=(const TempoTimeline&) = delete;
@@ -27,6 +29,7 @@ public:
     std::optional<ScorePosition> positionAtSample(const ScorePosition& from, std::int64_t samples) const;
     std::string lastRenderedMeasure(const ScorePosition& from, std::int64_t samples) const;
     std::int64_t samplesToWindowEnd(const ScorePosition& from) const;
+    std::string samplePhaseAtWindowEnd(const ScorePosition& from) const;
     // Extrapolate beyond the window only when the caller has confirmed that
     // the score currently ends there and no future tempo points exist.
     std::int64_t samplesForDuration(const ScorePosition& from, const std::string& duration,
@@ -34,7 +37,7 @@ public:
 private:
     friend std::int64_t samplesToScoreNoteEnd(ScoreStream&, const ReadAhead&, std::size_t,
                                               const ScorePosition&, const ScorePosition&,
-                                              const std::string&, std::int64_t);
+                                              const std::string&, std::int64_t, const std::string&);
     friend std::string durationForScoreSamples(ScoreStream&, const ReadAhead&, std::size_t,
                                                 const ScorePosition&, std::uint64_t, std::int64_t);
     class Impl;
@@ -49,7 +52,7 @@ std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first
 std::int64_t samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& start, const std::string& duration,
-                                   std::int64_t sampleRate);
+                                   std::int64_t sampleRate, const std::string& samplePhase = "0/1");
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate);

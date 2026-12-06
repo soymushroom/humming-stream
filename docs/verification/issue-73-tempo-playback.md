@@ -10,6 +10,18 @@ same plan origin as its onset and rounds only after exact tempo integration,
 including across bounded read-ahead windows. Genuine overlapping MIDI keys
 remain rejected.
 
+Review found a second rounding boundary: resetting the origin on each
+read-ahead continuation discarded fractional samples while held voices kept
+their original end. A public-runtime regression uses three one-beat windows
+at 140 BPM: an A3 lasting 5/2 beats, an empty window, then A3 at beat 1/2.
+Before the continuation fix,
+`humming_playback_runtime_test.exe --fractional-tempo-windows` failed with
+`finish repeated key across fractional tempo windows`. After carrying the
+exact fractional sample phase into both the next plan and its clock, the test
+delivers both NoteOn/NoteOff pairs. Window lengths are now 20571, 20572 and
+20571 samples, rather than independently rounding each to 20571. Inverse
+clock positions include that phase when applying a live tempo edit.
+
 The rebuilt host then reported a different error at revision 8 / 180 BPM:
 `overlapping MIDI selection sequences`. A sixteenth note lasts 83.333 ms at
 that tempo, less than the bundled 100 ms selection sequence. Two notes suffice
@@ -17,6 +29,14 @@ to reproduce this through the public tempo/start commands and real render
 loop. The same notes pass at 140 BPM. This is not a stale binary or rounding
 error. The original fix's short regression tests did not establish that the
 full score would play at every requested tempo.
+
+The minimal dense regression is
+`humming_playback_runtime_test.exe --dense-tempo`: two consecutive sixteenth
+notes after public stopped-tempo Apply/start commands. With the 100 ms profile,
+180 BPM reports `PlaybackScheduleConflict: overlapping MIDI selection sequences`;
+with 50 ms it delivers both trigger/release pairs at 180 and 240 BPM.
+Both dense-note and cross-window regressions are included in the default
+runtime test invocation, not only their command-line selectors.
 
 ## Real-instrument timing comparison
 
@@ -94,3 +114,5 @@ All samples received in those runs were finite, and the browser reported no
 runtime errors. The live edit added an automation point at the next unrendered
 position rather than rewriting the first tempo point. Audio was observed via
 the production PCM WebSocket, not by listening to physical speakers.
+The owned host exited with code 0, and the original saved-state SHA-256
+remained unchanged.
