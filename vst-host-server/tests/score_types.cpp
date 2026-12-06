@@ -66,6 +66,18 @@ int main()
     errors = validateMeasure(measure, capabilities);
     require(errors.size() == 1 && !errors[0].noteIndex, "invalid signature has measure location");
     measure.data.timeSignature = "4/4";
+    measure.data.notes[0].velocity = 1;
+    require(validateMeasure(measure, capabilities).empty(), "minimum event velocity is valid");
+    measure.data.notes[0].velocity = 127;
+    require(validateMeasure(measure, capabilities).empty(), "maximum event velocity is valid");
+    measure.data.notes[0].velocity = 0;
+    errors = validateMeasure(measure, capabilities);
+    require(errors.size() == 1 && errors[0].reason == "invalid velocity",
+            "zero event velocity is rejected");
+    measure.data.notes[0].velocity = 128;
+    require(validateMeasure(measure, capabilities).size() == 1,
+            "event velocity above MIDI range is rejected");
+    measure.data.notes[0].velocity.reset();
     measure.data.notes[0].beatOffset = std::string(129, '0') + "/1";
     require(!validateMeasure(measure, capabilities).empty(), "oversized rational must fail");
     measure.data.notes[0].beatOffset = std::string(128, '0') + "/1";

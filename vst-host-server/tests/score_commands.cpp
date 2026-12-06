@@ -6,6 +6,7 @@
 #include <ixwebsocket/IXSocket.h>
 #include <ixwebsocket/IXSocketFactory.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdlib>
 #include <iostream>
@@ -50,7 +51,7 @@ int main()
     FakePlayback playback;
     ScoreCommands api(stream, capabilities, playback);
     auto call = [&](const std::string& command) { return api.executeJson(command); };
-    auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
+    auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":71},{"beatOffset":"1/2","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]})");
     require(static_cast<int>(result["revision"]) == 1 && result["inserted"].isArray(), "append JSON");
     const auto id = (*result["inserted"].getArray())[0]["id"].toString().toStdString();
     const auto createdAt = (*result["inserted"].getArray())[0]["createdAt"].toString();
@@ -66,13 +67,24 @@ int main()
     require(result["error"]["code"] == "InvalidArgument", "requestId not allowed in payload");
     result = call(R"({"type":"getMeasure","measureId":")" + id + R"("})");
     require(result["measure"]["notes"][0]["duration"] == "5/1" &&
+            static_cast<int>(result["measure"]["notes"][0]["velocity"]) == 71 &&
+            !result["measure"]["notes"][1].getDynamicObject()->hasProperty("velocity") &&
             result["measure"]["createdAt"] == createdAt && result["measure"]["updatedAt"] == updatedAt,
-            "getMeasure response includes score and timestamp fields");
+            "getMeasure returns optional event velocity and timestamp fields");
     result = call(R"({"type":"listMeasures","limit":10})");
     require(result["measures"].isArray() &&
             (*result["measures"].getArray())[0]["createdAt"] == createdAt &&
             (*result["measures"].getArray())[0]["updatedAt"] == updatedAt,
             "listMeasures response includes measure timestamps");
+    for (const auto* velocity : {"0", "128", "1.5"})
+    {
+        const auto payload = std::string(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":)") +
+            velocity + R"(}]}]}]})";
+        const auto invalid = call(payload);
+        require(invalid["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
+                "event velocity outside integer range is rejected without writing");
+    }
     result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[{"position":{"measureId":")" + id + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":1})");
     require(static_cast<int>(result["revision"]) == 2, "tempo update JSON");
     result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[],"deletePoints":[],"expectedRevision":2,"requestId":"x"})");
@@ -117,13 +129,33 @@ int main()
     require(!mcp.handleLine(R"({"jsonrpc":"2.0","method":"notifications/initialized"})"), "MCP notification");
     answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})");
     require(answer && juce::JSON::parse(*answer)["result"]["tools"].isArray(), "MCP tools list");
+    const auto toolsResponse = juce::JSON::parse(*answer);
+    const auto listedTools = toolsResponse["result"]["tools"].getArray();
+    const auto applyTool = std::find_if(listedTools->begin(), listedTools->end(), [](const auto& tool) {
+        return tool["name"] == "applyScoreBatch";
+    });
+    require(applyTool != listedTools->end(), "MCP applyScoreBatch tool is listed");
+    const auto velocitySchema = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
+        ["notes"]["items"]["properties"]["velocity"];
+    require(velocitySchema["type"] == "integer" &&
+            static_cast<int>(velocitySchema["minimum"]) == 1 &&
+            static_cast<int>(velocitySchema["maximum"]) == 127,
+            "MCP schema constrains optional event velocity");
+    const auto requiredFields = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
+        ["notes"]["items"]["required"].getArray();
+    require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {
+        return field == "velocity";
+    }), "MCP event velocity remains optional");
     answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"skipPlayback","arguments":{"direction":"previous","measureCount":8}}})");
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
             playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
             "MCP and JSON share skip behavior");
-    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}}})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83}]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
-    require(!static_cast<bool>(rpc["result"]["isError"]), "MCP write");
+    require(!static_cast<bool>(rpc["result"]["isError"]) &&
+            static_cast<int>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
+                ["inserted"][0]["notes"][0]["velocity"]) == 83,
+            "MCP writes and returns event velocity");
 
     require(ix::initNetSystem(), "network initialization");
     {

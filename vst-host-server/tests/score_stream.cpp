@@ -29,6 +29,68 @@ void expect(const char* code, F action)
     require(false, "expected error");
 }
 
+void appendLegacyString(std::string& data, const std::string& value)
+{
+    const auto size = static_cast<std::uint64_t>(value.size());
+    for (int i = 0; i < 8; ++i) data.push_back(static_cast<char>(size >> (i * 8)));
+    data += value;
+}
+
+void legacyScoreBlobsRemainReadable()
+{
+    const std::string path = "legacy_velocity_score_test.sqlite";
+    std::remove(path.c_str());
+    const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {}, {}};
+    const MeasureData measure{"4/4", {{"0/1", "1/1", "chord", "C", "strumDown"}}};
+    std::string id;
+    {
+        ScoreStream stream(path, capabilities);
+        id = stream.applyScoreBatch({AppendMeasures{{measure}}}, 0).inserted.front().id;
+    }
+
+    std::string legacy;
+    appendLegacyString(legacy, measure.timeSignature);
+    for (const auto& note : measure.notes)
+    {
+        appendLegacyString(legacy, note.beatOffset);
+        appendLegacyString(legacy, note.duration);
+        appendLegacyString(legacy, note.kind);
+        appendLegacyString(legacy, note.notation);
+        appendLegacyString(legacy, note.articulation);
+    }
+    sqlite3* db = nullptr;
+    require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open legacy velocity fixture");
+    sqlite3_stmt* statement = nullptr;
+    require(sqlite3_prepare_v2(db, "UPDATE measures SET data=? WHERE id=?", -1,
+                               &statement, nullptr) == SQLITE_OK,
+            "prepare legacy velocity blob");
+    sqlite3_bind_blob(statement, 1, legacy.data(), static_cast<int>(legacy.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, id.c_str(), -1, SQLITE_TRANSIENT);
+    require(sqlite3_step(statement) == SQLITE_DONE, "write legacy velocity blob");
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+
+    {
+        ScoreStream stream(path, capabilities);
+        const auto loaded = stream.getMeasure(id);
+        require(loaded.data.notes.size() == 1 && !loaded.data.notes[0].velocity,
+                "legacy score note reads without a velocity");
+        stream.applyScoreBatch({ReplaceMeasureRange{id, 1, {loaded.data}}}, stream.revision());
+        auto updated = loaded.data;
+        updated.notes[0].velocity = 84;
+        stream.applyScoreBatch({ReplaceMeasureRange{id, 1, {updated}}}, stream.revision());
+    }
+    {
+        ScoreStream stream(path, capabilities);
+        require(stream.getMeasure(id).data.notes[0].velocity == 84,
+                "velocity persists after updating a legacy score");
+    }
+
+    std::remove(path.c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}
+
 void legacySingleNotesStayUnsupported()
 {
     const NotationCapabilities capabilities{{{"C", {"normal"}}}, {"E3"}, {"normal"}};
@@ -224,6 +286,7 @@ void measureTimestampsArePersistedAndLegacyReadsDoNotMigrate()
 
 int main() try
 {
+    legacyScoreBlobsRemainReadable();
     legacySingleNotesStayUnsupported();
     newDatabaseUsesHummingbirdKeyLabels();
     measureTimestampsArePersistedAndLegacyReadsDoNotMigrate();

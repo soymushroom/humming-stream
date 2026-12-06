@@ -179,6 +179,8 @@ std::vector<ValidationError> validateMeasure(
     {
         const auto& note = measure.data.notes[i];
         const auto fail = [&](const char* reason) { errors.push_back({measure.id, i, reason}); };
+        if (note.velocity && (*note.velocity < 1 || *note.velocity > 127))
+            fail("invalid velocity");
         Fraction offset;
         if (!fraction(note.beatOffset, offset) || offset.negative)
             fail("invalid beat offset");

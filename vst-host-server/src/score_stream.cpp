@@ -18,6 +18,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 namespace humming
 {
@@ -28,6 +29,7 @@ namespace
 {
 using Key = std::int64_t;
 constexpr Key maxKey = std::numeric_limits<Key>::max();
+constexpr std::string_view velocityFormatMarker = "HSM2";
 
 void check(int result, sqlite3* db)
 {
@@ -210,6 +212,9 @@ std::string getString(const std::string& data, std::size_t& offset)
 std::string encodeNotes(const std::vector<ScoreNote>& notes)
 {
     std::string data;
+    const bool hasVelocity = std::any_of(notes.begin(), notes.end(),
+        [](const ScoreNote& note) { return note.velocity.has_value(); });
+    if (hasVelocity) data += velocityFormatMarker;
     for (const auto& note : notes)
     {
         putString(data, note.beatOffset);
@@ -217,6 +222,8 @@ std::string encodeNotes(const std::vector<ScoreNote>& notes)
         putString(data, note.kind);
         putString(data, note.notation);
         putString(data, note.articulation);
+        if (hasVelocity)
+            data.push_back(static_cast<char>(note.velocity.value_or(0)));
     }
     return data;
 }
@@ -234,6 +241,8 @@ MeasureData decode(const std::string& data)
     std::size_t pos = 0;
     MeasureData result;
     result.timeSignature = getString(data, pos);
+    const bool hasVelocity = data.compare(pos, velocityFormatMarker.size(), velocityFormatMarker) == 0;
+    if (hasVelocity) pos += velocityFormatMarker.size();
     while (pos < data.size())
     {
         ScoreNote note;
@@ -242,6 +251,13 @@ MeasureData decode(const std::string& data)
         note.kind = getString(data, pos);
         note.notation = getString(data, pos);
         note.articulation = getString(data, pos);
+        if (hasVelocity)
+        {
+            if (pos == data.size()) throw ScoreError("StorageError", "corrupt measure");
+            const auto velocity = static_cast<unsigned char>(data[pos++]);
+            if (velocity > 127) throw ScoreError("StorageError", "corrupt measure");
+            if (velocity != 0) note.velocity = static_cast<int>(velocity);
+        }
         result.notes.push_back(std::move(note));
     }
     return result;

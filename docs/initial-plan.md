@@ -33,7 +33,7 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
 #### 楽譜ストリーム
   - `ScoreStream` を楽譜データの唯一の更新窓口とすること。正本は `vst-host-server/score_stream.db` のマニフェストとプロジェクトディレクトリ内のアーカイブセグメントで構成し、再生済みの小節も自動削除せず、IDで取得・編集できるようにすること。アーカイブは削除ではなく、同じ `MeasureId` で再取得できる低頻度ストレージとすること。演奏スレッドは再生位置の前後にある有界な先読み分だけをメモリに保持し、曲が長くなってもメモリ使用量が増え続けないようにすること。ディスク容量の上限に近づいた場合はデータを黙って削除せず、`StorageLimitReached` を返して追記を停止すること。
   - 小節は `Measure { id: MeasureId, orderKey, timeSignature, notes }` とすること。`MeasureId` は `UUIDv7` とし、新しいIDは `ScoreStream` が生成して編集後も変えないこと。再生順は隣接小節の間に割り当てられる安定した `orderKey` で管理し、IDの生成時刻を再生順として扱わないこと。挿入時は隣接キーの間に新しいキーを割り当て、隙間がなくなった範囲だけを同じトランザクション内で再配置すること。既存の小節IDと相対順序は変えないこと。
-  - `BeatOffset` と `BeatDuration` は分子と正の分母で表す四分音符単位の有理数とすること。各ノートは `ScoreNote { beatOffset: BeatOffset, duration: BeatDuration, kind, notation, articulation }` とし、ノート単位のIDは持たせないこと。`kind` は `chord` または `singleNote` とし、`notation` はコード記号または音名とオクターブを表す文字列とすること。MIDIノート番号は楽譜に直接記録しないこと。
+  - `BeatOffset` と `BeatDuration` は分子と正の分母で表す四分音符単位の有理数とすること。各ノートは `ScoreNote { beatOffset: BeatOffset, duration: BeatDuration, kind, notation, articulation, velocity? }` とし、ノート単位のIDは持たせないこと。`kind` は `chord` または `singleNote` とし、`notation` はコード記号または音名とオクターブを表す文字列とすること。任意の `velocity` は整数1–127とし、省略時は楽器プロファイルの値を使うこと。MIDIノート番号は楽譜に直接記録しないこと。
   - 共通の位置型を `ScorePosition { measureId, beatOffset: BeatOffset }` とすること。テンポ指定と再生位置の返却に使うこと。楽譜の取得・編集は小節IDを単位とし、ノートIDによる指定は行わないこと。
   - 各小節に正の整数の分子と分母からなる拍子を持たせ、拍子変更を小節ごとに表現すること。小節の長さを四分音符単位で `L = 分子 × 4 ÷ 分母` とすること。ノートは `0 <= beatOffset < L` と `duration > 0` を満たすこと。ノート終端 `beatOffset + duration` は `L` を超えてよい。BPMは正の値とすること。
   - 単音の記譜規約は新規DBのスキーマ作成時に限り、内部の `metadata.single_note_notation` へ `scientific-pitch-v1` として同一トランザクションで保存すること。識別なし、または未知の規約の既存DBへ識別を後付けせず、元のノートとリビジョンを保全して参照を維持すること。このDBでは現在のmapと同名でも単音の追加・挿入・置換を拒否し、保存済み単音の再生計画も `UnsupportedNotation` で拒否すること。コードとテンポは従来の検証を維持すること。旧単音の自動変換、移行API、小節別の規約併存は設けず、外部payloadも変更しないこと。
@@ -49,6 +49,7 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
   - アーカイブと先読みキューには個別の有限容量上限と監視値を持たせること。上限超過時は明示的なエラーを返し、古い楽譜を暗黙に削除しないこと。上限の具体的な数値は初期計画では定めず、実装時および負荷検証時に決定すること。
 #### 楽譜からMIDIへの変換
 - `vst-host-server/instruments/hummingbird.yaml` にHummingbird用プロファイルを定義すること。コード名は論理アクションIDへ対応させること。単音の楽譜音高はアダプターで実音測定済みの対応に従ってMIDI入力番号へ変換し、単音楽器のNormal Keyで発音すること。論理アクションはコードと単音楽器の選択を行い、`articulation` は発音トリガーを選ぶ。両者から、順序付きMIDIアクションを生成すること。キースイッチ、ノート、CCを区別して扱うこと。対応していない記譜やアクションは推測せず、明示的なエラーを返すこと。
+- MIDI発音のNoteOnにはイベント単位の `velocity` を使い、省略時はHummingbirdプロファイルの値（現在100）を使うこと。キースイッチなどイベントの発音トリガー以外のNoteOnはプロファイル値を維持すること。
 - Hummingbirdのコード楽器では、コード選択後に一つのNormal Key、Strum Key、またはArpeggio Keyで発音をトリガーする。Strum Key一回が一回のストロークとなる。単音楽器ではStrum Keyが同じ音の再トリガーになるため、コード楽器以外にはストラム記譜を公開しないこと。
 - 単音記譜は `{ kind: "singleNote", notation: "C4" }` のように楽譜音高を表し、単音楽器を選択してから実音測定済みの入力番号のNormal Keyで発音すること。楽譜音高と入力番号の対応および対応音域はプロファイルに記録し、キーラベルや標準MIDI音高の換算だけから推定しないこと。未確認のオクターブ補正は実装しないこと。コードと単音はリリース条件を満たした範囲で同じ楽譜に混在できること。Hummingbirdの既定Instrument Select割り当て `E1` は単音・レガートなしであり、プロファイルに既定値として記録すること。この `E1` はキーラベルであり、楽譜音高E1の発音指定ではない。Instrument Selectは次のノートにだけ適用されるため、各単音の直前に選択キーを送ること。選択キーとNormal Keyには小さな時間差を付けること。割り当てはKontakt上で変更できるため、実際の設定を優先すること。単音奏法はプロファイルで確認できたものだけを公開すること。
 - `ScoreNote` の `articulation` はコードと単音で共通の発音トリガー選択とすること。`normal` は両方でNormal Keyを選び、ストラム奏法はコードにだけ適用すること。単音にストラム奏法を指定するなど、記譜と奏法の組み合わせが不正なら拒否すること。ストラムパターンは拍位置と奏法を持つ複数の `ScoreNote` として表し、VSTに未確認のパターン再生機能を仮定しないこと。Hummingbirdの自動ストローク方向はホストの再生位置情報が必要なため、初期実装では方向を明示するStrum Keyを使うこと。自動方向を使う場合は、再生中のTransport状態と拍位置をVSTへ渡すこと。
@@ -237,7 +238,7 @@ WebSocket APIのコマンドは `type` で識別し、MCPには同じコマン�
 }
 ```
 
-小節データには `MeasureId` と `orderKey` を含めないこと。追加・挿入時は `ScoreStream` が割り当て、応答と `getMeasure` の結果に含めること。`replaceMeasureRange` では先頭小節ID、小節数、同じ件数の完成形配列を送ること。JSONの拍位置、長さ、拍子は `"1/2"`、`"1/8"`、`"4/4"` のような分数文字列で表すこと。ノートは `kind` と `notation` を持ち、`kind` が `chord` なら `notation` はコード記号、`singleNote` なら音名とオクターブとすること。`articulation` は選択したプロファイルのキーを指定すること。楽譜データにMIDIノート番号を含めないこと。要求追跡IDは楽譜操作のペイロードに含めず、必要な場合だけ任意のトランスポートメタデータとして扱うこと。このJSON例は、`C | Am | F | G` のストラムと単音を組み合わせたソロギターの要求例である。コード記号と奏法のMIDI対応は、HummingbirdプロファイルとKontakt上の設定を確認してから確定すること。
+小節データには `MeasureId` と `orderKey` を含めないこと。追加・挿入時は `ScoreStream` が割り当て、応答と `getMeasure` の結果に含めること。`replaceMeasureRange` では先頭小節ID、小節数、同じ件数の完成形配列を送ること。JSONの拍位置、長さ、拍子は `"1/2"`、`"1/8"`、`"4/4"` のような分数文字列で表すこと。ノートは `kind` と `notation` を持ち、`kind` が `chord` なら `notation` はコード記号、`singleNote` なら音名とオクターブとすること。`articulation` は選択したプロファイルのキーを指定すること。任意の `velocity` は整数1–127で指定し、省略時は楽器プロファイルの値を使うこと。楽譜データにMIDIノート番号を含めないこと。要求追跡IDは楽譜操作のペイロードに含めず、必要な場合だけ任意のトランスポートメタデータとして扱うこと。このJSON例は、`C | Am | F | G` のストラムと単音を組み合わせたソロギターの要求例である。コード記号と奏法のMIDI対応は、HummingbirdプロファイルとKontakt上の設定を確認してから確定すること。
 
 ##### テンポ
 `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` は楽譜データとは別のテンポマップを更新する。各追加・更新点は `{position: ScorePosition, bpm}` とし、削除点も位置で指定する。再生中の変更は次の未レンダー位置から反映すること。

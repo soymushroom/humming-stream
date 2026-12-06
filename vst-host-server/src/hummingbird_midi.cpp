@@ -111,8 +111,10 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
     const auto emit = [&](MidiMessage message, MidiRole role, int key, MidiAnchor anchor,
                           std::chrono::microseconds offset)
     {
+        const auto velocity = message != MidiMessage::noteOn ? 0 :
+            (role == MidiRole::trigger && note.velocity ? *note.velocity : profile_.velocity);
         out.push_back({message, role, profile_.channel, key,
-                       message == MidiMessage::noteOn ? profile_.velocity : 0, anchor, offset});
+                       velocity, anchor, offset});
     };
     const auto gap = profile_.stageGap;
     int trigger;
