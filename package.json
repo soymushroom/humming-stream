@@ -6,10 +6,12 @@
     "lint:fix": "node scripts/checks.mjs lint:fix",
     "format:check": "node scripts/checks.mjs format:check",
     "format": "node scripts/checks.mjs format",
+    "sync:agent-skills": "node scripts/sync-agent-skills.mjs",
     "serve": "node scripts/serve.mjs",
     "test:serve": "node --test scripts/serve.test.mjs",
     "test:http-mcp": "node --test scripts/http-mcp.test.mjs",
     "test:toolchain": "node --test scripts/toolchain.test.mjs",
+    "test:agent-skills": "node --test scripts/agent-skills.test.mjs",
     "build": "pnpm --filter humming-stream-score-ui run build && cmake -S vst-host-server -B build-vp -G \"Visual Studio 17 2022\" -A x64 && cmake --build build-vp --config Release --target humming_vst_host --parallel 1"
   },
   "dependencies": {

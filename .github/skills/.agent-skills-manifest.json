@@ -1,0 +1,706 @@
+{
+  "generatedDirectories": [
+    "pstack-architect",
+    "pstack-arena",
+    "pstack-automate-me",
+    "pstack-benchmark-checklist",
+    "pstack-blast-radius",
+    "pstack-bro",
+    "pstack-correct",
+    "pstack-create-formal-verification-skill",
+    "pstack-create-verification-skill",
+    "pstack-figure-it-out",
+    "pstack-how",
+    "pstack-in-your-own-words",
+    "pstack-interrogate",
+    "pstack-ketchup",
+    "pstack-ketchup-video",
+    "pstack-maintain-formal-verification-skill",
+    "pstack-maintain-verification-skill",
+    "pstack-make-bot-ui",
+    "pstack-no-comments",
+    "pstack-no-prose",
+    "pstack-poteto-help",
+    "pstack-poteto-mode",
+    "pstack-principle-attack-the-premise",
+    "pstack-principle-boundary-discipline",
+    "pstack-principle-build-the-lever",
+    "pstack-principle-encode-lessons-in-structure",
+    "pstack-principle-exhaust-the-design-space",
+    "pstack-principle-experience-first",
+    "pstack-principle-explain-the-number",
+    "pstack-principle-fix-root-causes",
+    "pstack-principle-foundational-thinking",
+    "pstack-principle-guard-the-context-window",
+    "pstack-principle-laziness-protocol",
+    "pstack-principle-make-operations-idempotent",
+    "pstack-principle-migrate-callers-then-delete-legacy-apis",
+    "pstack-principle-minimize-reader-load",
+    "pstack-principle-model-the-domain",
+    "pstack-principle-never-block-on-the-human",
+    "pstack-principle-outcome-oriented-execution",
+    "pstack-principle-prove-it-works",
+    "pstack-principle-redesign-from-first-principles",
+    "pstack-principle-separate-before-serializing-shared-state",
+    "pstack-principle-sequence-verifiable-units",
+    "pstack-principle-subtract-before-you-add",
+    "pstack-principle-test-behavior-not-implementation",
+    "pstack-principle-type-system-discipline",
+    "pstack-recall",
+    "pstack-reflect",
+    "pstack-reframe",
+    "pstack-setup-pstack",
+    "pstack-sharpen",
+    "pstack-show-me-your-work",
+    "pstack-statechart",
+    "pstack-swarm",
+    "pstack-tdd",
+    "pstack-teach",
+    "pstack-technical-writing",
+    "pstack-typescript-best-practices",
+    "pstack-unslop",
+    "pstack-why",
+    "mattpocock-engineering-ask-matt",
+    "mattpocock-engineering-code-review",
+    "mattpocock-engineering-codebase-design",
+    "mattpocock-engineering-diagnosing-bugs",
+    "mattpocock-engineering-domain-modeling",
+    "mattpocock-engineering-grill-with-docs",
+    "mattpocock-engineering-implement",
+    "mattpocock-engineering-implement-spec",
+    "mattpocock-engineering-improve-codebase-architecture",
+    "mattpocock-engineering-pr",
+    "mattpocock-engineering-prototype",
+    "mattpocock-engineering-research",
+    "mattpocock-engineering-retro",
+    "mattpocock-engineering-setup-matt-pocock-skills",
+    "mattpocock-engineering-tdd",
+    "mattpocock-engineering-to-spec",
+    "mattpocock-engineering-to-tickets",
+    "mattpocock-engineering-triage",
+    "mattpocock-engineering-wayfinder",
+    "mattpocock-engineering-wizard",
+    "mattpocock-in-progress-chief-of-staff",
+    "mattpocock-in-progress-claude-handoff",
+    "mattpocock-in-progress-loop-me",
+    "mattpocock-in-progress-perfect-docs",
+    "mattpocock-in-progress-setup-ts-deep-modules",
+    "mattpocock-in-progress-software-factory",
+    "mattpocock-in-progress-writing-beats",
+    "mattpocock-in-progress-writing-fragments",
+    "mattpocock-in-progress-writing-shape",
+    "mattpocock-misc-git-guardrails-claude-code",
+    "mattpocock-misc-migrate-to-shoehorn",
+    "mattpocock-misc-scaffold-exercises",
+    "mattpocock-misc-setup-pre-commit",
+    "mattpocock-productivity-grill-me",
+    "mattpocock-productivity-grilling",
+    "mattpocock-productivity-handoff",
+    "mattpocock-productivity-teach",
+    "mattpocock-productivity-to-questionnaire",
+    "mattpocock-productivity-wait-what",
+    "mattpocock-productivity-writing-for-agents"
+  ],
+  "entries": [
+    {
+      "source": "pstack",
+      "name": "pstack-architect",
+      "upstreamName": "architect",
+      "upstreamPath": "pstack/skills/architect"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-arena",
+      "upstreamName": "arena",
+      "upstreamPath": "pstack/skills/arena"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-automate-me",
+      "upstreamName": "automate-me",
+      "upstreamPath": "pstack/skills/automate-me"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-benchmark-checklist",
+      "upstreamName": "benchmark-checklist",
+      "upstreamPath": "pstack/skills/benchmark-checklist"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-blast-radius",
+      "upstreamName": "blast-radius",
+      "upstreamPath": "pstack/skills/blast-radius"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-bro",
+      "upstreamName": "bro",
+      "upstreamPath": "pstack/skills/bro"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-correct",
+      "upstreamName": "correct",
+      "upstreamPath": "pstack/skills/correct"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-create-formal-verification-skill",
+      "upstreamName": "create-formal-verification-skill",
+      "upstreamPath": "pstack/skills/create-formal-verification-skill"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-create-verification-skill",
+      "upstreamName": "create-verification-skill",
+      "upstreamPath": "pstack/skills/create-verification-skill"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-figure-it-out",
+      "upstreamName": "figure-it-out",
+      "upstreamPath": "pstack/skills/figure-it-out"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-how",
+      "upstreamName": "how",
+      "upstreamPath": "pstack/skills/how"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-in-your-own-words",
+      "upstreamName": "in-your-own-words",
+      "upstreamPath": "pstack/skills/in-your-own-words"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-interrogate",
+      "upstreamName": "interrogate",
+      "upstreamPath": "pstack/skills/interrogate"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-ketchup",
+      "upstreamName": "ketchup",
+      "upstreamPath": "pstack/skills/ketchup"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-ketchup-video",
+      "upstreamName": "ketchup-video",
+      "upstreamPath": "pstack/skills/ketchup-video"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-maintain-formal-verification-skill",
+      "upstreamName": "maintain-formal-verification-skill",
+      "upstreamPath": "pstack/skills/maintain-formal-verification-skill"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-maintain-verification-skill",
+      "upstreamName": "maintain-verification-skill",
+      "upstreamPath": "pstack/skills/maintain-verification-skill"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-make-bot-ui",
+      "upstreamName": "make-bot-ui",
+      "upstreamPath": "pstack/skills/make-bot-ui"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-no-comments",
+      "upstreamName": "no-comments",
+      "upstreamPath": "pstack/skills/no-comments"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-no-prose",
+      "upstreamName": "no-prose",
+      "upstreamPath": "pstack/skills/no-prose"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-poteto-help",
+      "upstreamName": "poteto-help",
+      "upstreamPath": "pstack/skills/poteto-help"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-poteto-mode",
+      "upstreamName": "poteto-mode",
+      "upstreamPath": "pstack/skills/poteto-mode"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-attack-the-premise",
+      "upstreamName": "principle-attack-the-premise",
+      "upstreamPath": "pstack/skills/principle-attack-the-premise"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-boundary-discipline",
+      "upstreamName": "principle-boundary-discipline",
+      "upstreamPath": "pstack/skills/principle-boundary-discipline"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-build-the-lever",
+      "upstreamName": "principle-build-the-lever",
+      "upstreamPath": "pstack/skills/principle-build-the-lever"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-encode-lessons-in-structure",
+      "upstreamName": "principle-encode-lessons-in-structure",
+      "upstreamPath": "pstack/skills/principle-encode-lessons-in-structure"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-exhaust-the-design-space",
+      "upstreamName": "principle-exhaust-the-design-space",
+      "upstreamPath": "pstack/skills/principle-exhaust-the-design-space"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-experience-first",
+      "upstreamName": "principle-experience-first",
+      "upstreamPath": "pstack/skills/principle-experience-first"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-explain-the-number",
+      "upstreamName": "principle-explain-the-number",
+      "upstreamPath": "pstack/skills/principle-explain-the-number"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-fix-root-causes",
+      "upstreamName": "principle-fix-root-causes",
+      "upstreamPath": "pstack/skills/principle-fix-root-causes"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-foundational-thinking",
+      "upstreamName": "principle-foundational-thinking",
+      "upstreamPath": "pstack/skills/principle-foundational-thinking"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-guard-the-context-window",
+      "upstreamName": "principle-guard-the-context-window",
+      "upstreamPath": "pstack/skills/principle-guard-the-context-window"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-laziness-protocol",
+      "upstreamName": "principle-laziness-protocol",
+      "upstreamPath": "pstack/skills/principle-laziness-protocol"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-make-operations-idempotent",
+      "upstreamName": "principle-make-operations-idempotent",
+      "upstreamPath": "pstack/skills/principle-make-operations-idempotent"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-migrate-callers-then-delete-legacy-apis",
+      "upstreamName": "principle-migrate-callers-then-delete-legacy-apis",
+      "upstreamPath": "pstack/skills/principle-migrate-callers-then-delete-legacy-apis"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-minimize-reader-load",
+      "upstreamName": "principle-minimize-reader-load",
+      "upstreamPath": "pstack/skills/principle-minimize-reader-load"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-model-the-domain",
+      "upstreamName": "principle-model-the-domain",
+      "upstreamPath": "pstack/skills/principle-model-the-domain"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-never-block-on-the-human",
+      "upstreamName": "principle-never-block-on-the-human",
+      "upstreamPath": "pstack/skills/principle-never-block-on-the-human"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-outcome-oriented-execution",
+      "upstreamName": "principle-outcome-oriented-execution",
+      "upstreamPath": "pstack/skills/principle-outcome-oriented-execution"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-prove-it-works",
+      "upstreamName": "principle-prove-it-works",
+      "upstreamPath": "pstack/skills/principle-prove-it-works"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-redesign-from-first-principles",
+      "upstreamName": "principle-redesign-from-first-principles",
+      "upstreamPath": "pstack/skills/principle-redesign-from-first-principles"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-separate-before-serializing-shared-state",
+      "upstreamName": "principle-separate-before-serializing-shared-state",
+      "upstreamPath": "pstack/skills/principle-separate-before-serializing-shared-state"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-sequence-verifiable-units",
+      "upstreamName": "principle-sequence-verifiable-units",
+      "upstreamPath": "pstack/skills/principle-sequence-verifiable-units"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-subtract-before-you-add",
+      "upstreamName": "principle-subtract-before-you-add",
+      "upstreamPath": "pstack/skills/principle-subtract-before-you-add"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-test-behavior-not-implementation",
+      "upstreamName": "principle-test-behavior-not-implementation",
+      "upstreamPath": "pstack/skills/principle-test-behavior-not-implementation"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-principle-type-system-discipline",
+      "upstreamName": "principle-type-system-discipline",
+      "upstreamPath": "pstack/skills/principle-type-system-discipline"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-recall",
+      "upstreamName": "recall",
+      "upstreamPath": "pstack/skills/recall"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-reflect",
+      "upstreamName": "reflect",
+      "upstreamPath": "pstack/skills/reflect"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-reframe",
+      "upstreamName": "reframe",
+      "upstreamPath": "pstack/skills/reframe"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-setup-pstack",
+      "upstreamName": "setup-pstack",
+      "upstreamPath": "pstack/skills/setup-pstack"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-sharpen",
+      "upstreamName": "sharpen",
+      "upstreamPath": "pstack/skills/sharpen"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-show-me-your-work",
+      "upstreamName": "show-me-your-work",
+      "upstreamPath": "pstack/skills/show-me-your-work"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-statechart",
+      "upstreamName": "statechart",
+      "upstreamPath": "pstack/skills/statechart"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-swarm",
+      "upstreamName": "swarm",
+      "upstreamPath": "pstack/skills/swarm"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-tdd",
+      "upstreamName": "tdd",
+      "upstreamPath": "pstack/skills/tdd"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-teach",
+      "upstreamName": "teach",
+      "upstreamPath": "pstack/skills/teach"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-technical-writing",
+      "upstreamName": "technical-writing",
+      "upstreamPath": "pstack/skills/technical-writing"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-typescript-best-practices",
+      "upstreamName": "typescript-best-practices",
+      "upstreamPath": "pstack/skills/typescript-best-practices"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-unslop",
+      "upstreamName": "unslop",
+      "upstreamPath": "pstack/skills/unslop"
+    },
+    {
+      "source": "pstack",
+      "name": "pstack-why",
+      "upstreamName": "why",
+      "upstreamPath": "pstack/skills/why"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-ask-matt",
+      "upstreamName": "ask-matt",
+      "upstreamPath": "skills/engineering/ask-matt"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-code-review",
+      "upstreamName": "code-review",
+      "upstreamPath": "skills/engineering/code-review"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-codebase-design",
+      "upstreamName": "codebase-design",
+      "upstreamPath": "skills/engineering/codebase-design"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-diagnosing-bugs",
+      "upstreamName": "diagnosing-bugs",
+      "upstreamPath": "skills/engineering/diagnosing-bugs"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-domain-modeling",
+      "upstreamName": "domain-modeling",
+      "upstreamPath": "skills/engineering/domain-modeling"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-grill-with-docs",
+      "upstreamName": "grill-with-docs",
+      "upstreamPath": "skills/engineering/grill-with-docs"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-implement",
+      "upstreamName": "implement",
+      "upstreamPath": "skills/engineering/implement"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-implement-spec",
+      "upstreamName": "implement-spec",
+      "upstreamPath": "skills/engineering/implement-spec"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-improve-codebase-architecture",
+      "upstreamName": "improve-codebase-architecture",
+      "upstreamPath": "skills/engineering/improve-codebase-architecture"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-pr",
+      "upstreamName": "pr",
+      "upstreamPath": "skills/engineering/pr"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-prototype",
+      "upstreamName": "prototype",
+      "upstreamPath": "skills/engineering/prototype"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-research",
+      "upstreamName": "research",
+      "upstreamPath": "skills/engineering/research"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-retro",
+      "upstreamName": "retro",
+      "upstreamPath": "skills/engineering/retro"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-setup-matt-pocock-skills",
+      "upstreamName": "setup-matt-pocock-skills",
+      "upstreamPath": "skills/engineering/setup-matt-pocock-skills"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-tdd",
+      "upstreamName": "tdd",
+      "upstreamPath": "skills/engineering/tdd"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-to-spec",
+      "upstreamName": "to-spec",
+      "upstreamPath": "skills/engineering/to-spec"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-to-tickets",
+      "upstreamName": "to-tickets",
+      "upstreamPath": "skills/engineering/to-tickets"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-triage",
+      "upstreamName": "triage",
+      "upstreamPath": "skills/engineering/triage"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-wayfinder",
+      "upstreamName": "wayfinder",
+      "upstreamPath": "skills/engineering/wayfinder"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-engineering-wizard",
+      "upstreamName": "wizard",
+      "upstreamPath": "skills/engineering/wizard"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-chief-of-staff",
+      "upstreamName": "chief-of-staff",
+      "upstreamPath": "skills/in-progress/chief-of-staff"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-claude-handoff",
+      "upstreamName": "claude-handoff",
+      "upstreamPath": "skills/in-progress/claude-handoff"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-loop-me",
+      "upstreamName": "loop-me",
+      "upstreamPath": "skills/in-progress/loop-me"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-perfect-docs",
+      "upstreamName": "perfect-docs",
+      "upstreamPath": "skills/in-progress/perfect-docs"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-setup-ts-deep-modules",
+      "upstreamName": "setup-ts-deep-modules",
+      "upstreamPath": "skills/in-progress/setup-ts-deep-modules"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-software-factory",
+      "upstreamName": "software-factory",
+      "upstreamPath": "skills/in-progress/software-factory"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-writing-beats",
+      "upstreamName": "writing-beats",
+      "upstreamPath": "skills/in-progress/writing-beats"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-writing-fragments",
+      "upstreamName": "writing-fragments",
+      "upstreamPath": "skills/in-progress/writing-fragments"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-in-progress-writing-shape",
+      "upstreamName": "writing-shape",
+      "upstreamPath": "skills/in-progress/writing-shape"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-misc-git-guardrails-claude-code",
+      "upstreamName": "git-guardrails-claude-code",
+      "upstreamPath": "skills/misc/git-guardrails-claude-code"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-misc-migrate-to-shoehorn",
+      "upstreamName": "migrate-to-shoehorn",
+      "upstreamPath": "skills/misc/migrate-to-shoehorn"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-misc-scaffold-exercises",
+      "upstreamName": "scaffold-exercises",
+      "upstreamPath": "skills/misc/scaffold-exercises"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-misc-setup-pre-commit",
+      "upstreamName": "setup-pre-commit",
+      "upstreamPath": "skills/misc/setup-pre-commit"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-grill-me",
+      "upstreamName": "grill-me",
+      "upstreamPath": "skills/productivity/grill-me"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-grilling",
+      "upstreamName": "grilling",
+      "upstreamPath": "skills/productivity/grilling"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-handoff",
+      "upstreamName": "handoff",
+      "upstreamPath": "skills/productivity/handoff"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-teach",
+      "upstreamName": "teach",
+      "upstreamPath": "skills/productivity/teach"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-to-questionnaire",
+      "upstreamName": "to-questionnaire",
+      "upstreamPath": "skills/productivity/to-questionnaire"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-wait-what",
+      "upstreamName": "wait-what",
+      "upstreamPath": "skills/productivity/wait-what"
+    },
+    {
+      "source": "mattpocock",
+      "name": "mattpocock-productivity-writing-for-agents",
+      "upstreamName": "writing-for-agents",
+      "upstreamPath": "skills/productivity/writing-for-agents"
+    }
+  ]
+}
