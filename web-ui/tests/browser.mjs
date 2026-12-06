@@ -707,6 +707,10 @@ try {
     await memoPanel.locator("time").nth(0).innerText(),
     await expectedLocalDate(measures[1].createdAt),
   );
+  assert.equal(
+    await memoPanel.locator("time").nth(1).innerText(),
+    await expectedLocalDate(measures[1].updatedAt),
+  );
   const measureReadsBeforePolling = state.commands.filter(
     (command) => command.type === "getMeasure",
   ).length;
@@ -740,9 +744,11 @@ try {
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-06");
   await setPlaybackPosition("m-01", "0/1");
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  await setPlaybackPosition("m-07", "0/1");
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-06");
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await page.getByText("停止中", { exact: true }).waitFor();
-  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
+  assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-06");
   await page.reload({ waitUntil: "networkidle" });
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
   assert.equal(await page.locator(".generation-memo").count(), 0);
@@ -758,11 +764,21 @@ try {
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
   assert.equal(await page.locator(".memo-source-id").innerText(), "m-02");
+  state.playback = {
+    ...state.playback,
+    position: { measureId: "m-07", beatOffset: "0/1" },
+  };
+  assert.ok(state.apiSocket);
+  state.apiSocket.terminate();
+  await page.getByText("API 未接続").waitFor();
+  await page.getByText("API 接続中").waitFor();
+  await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+  assert.equal(await page.locator(".memo-source-id").innerText(), "m-06");
 
   const originalMeasures = measures;
   measures = measures.map((measure, index) => ({
     ...measure,
-    id: `project-b-${String(index + 1).padStart(2, "0")}`,
+    id: index === 0 ? measure.id : `project-b-${String(index + 1).padStart(2, "0")}`,
     orderKey: `project-b-order-${String(index + 1).padStart(2, "0")}`,
     memo: undefined,
   }));

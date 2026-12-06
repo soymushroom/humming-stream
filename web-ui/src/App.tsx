@@ -91,8 +91,9 @@ function App() {
     createdAt: string;
     updatedAt: string;
   } | null>(null);
-  const projectMeasureIdRef = useRef<string | null>(null);
+  const projectMeasureIdsRef = useRef<Set<string> | null>(null);
   const lastPlaybackMeasureIdRef = useRef<string | null>(null);
+  const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -110,21 +111,29 @@ function App() {
     }).format(new Date(value));
 
   useEffect(() => {
-    if (!connected) {
-      lastPlaybackMeasureIdRef.current = null;
-      return;
-    }
-    if (!ready) return;
+    if (!connected || !ready) return;
 
-    const projectMeasureId = measures[0]?.id ?? null;
-    if (projectMeasureIdRef.current !== null && projectMeasureIdRef.current !== projectMeasureId) {
+    const projectMeasureIds = new Set(measures.map((measure) => measure.id));
+    const previousProjectMeasureIds = projectMeasureIdsRef.current;
+    const sharedMeasureCount =
+      previousProjectMeasureIds === null
+        ? 0
+        : [...projectMeasureIds].filter((measureId) => previousProjectMeasureIds.has(measureId))
+            .length;
+    if (
+      previousProjectMeasureIds !== null &&
+      sharedMeasureCount * 2 <= Math.min(previousProjectMeasureIds.size, projectMeasureIds.size)
+    ) {
       setDisplayedMemo(null);
       lastPlaybackMeasureIdRef.current = null;
+      lastPlaybackStateRef.current = null;
     }
-    projectMeasureIdRef.current = projectMeasureId;
+    projectMeasureIdsRef.current = projectMeasureIds;
 
-    if (!currentMeasure) {
-      lastPlaybackMeasureIdRef.current = null;
+    if (!currentMeasure) return;
+    if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
+      lastPlaybackMeasureIdRef.current = currentMeasure.id;
+      lastPlaybackStateRef.current = status.state;
       return;
     }
     const previousMeasureId = lastPlaybackMeasureIdRef.current;
@@ -143,6 +152,7 @@ function App() {
       }
     }
     lastPlaybackMeasureIdRef.current = currentMeasure.id;
+    lastPlaybackStateRef.current = status?.state ?? null;
     if (memoMeasure?.memo) {
       const next = {
         sourceMeasureId: memoMeasure.id,
@@ -159,7 +169,7 @@ function App() {
           : next,
       );
     }
-  }, [connected, currentMeasure, currentMeasureIndex, measures, ready]);
+  }, [connected, currentMeasure, currentMeasureIndex, measures, ready, status?.state]);
 
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
