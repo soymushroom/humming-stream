@@ -25,6 +25,7 @@ struct PreparedScorePlan
     std::vector<VoiceRetime> retimes;
     std::vector<PlannedVoiceEnd> voiceEnds;
     std::int64_t preRollSamples = 0;
+    bool retainPreparation = false;
 };
 
 // Render thread only at a host-established block fence. On failure no state is

@@ -150,7 +150,7 @@ public:
         {
             auto profile = humming::loadHummingbirdProfile(std::filesystem::path(profilePath.toWideCharPointer()));
             playbackOptions_ = humming::PlaybackRuntimeOptions{
-                std::move(profile), 48000, 4800, 64, 4096};
+                std::move(profile), 48000, 0, 64, 4096};
             captureGate_ = std::make_unique<humming::CaptureGate>();
         }
         catch (const std::exception& e) { fail(juce::String("invalid profile: ") + e.what()); return; }

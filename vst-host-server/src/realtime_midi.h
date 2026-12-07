@@ -40,6 +40,9 @@ public:
     // At a fenced block boundary, discard future starts and release any
     // in-flight selection keys without ending active trigger voices.
     bool cancelPending(std::span<RenderMidiEvent> output, std::size_t& written) noexcept;
+    std::int64_t planSample() const noexcept { return sample_; }
+    bool canContinuePreparation(const MidiRenderPlan& plan) const noexcept;
+    bool continuePreparation(const MidiRenderPlan& plan) noexcept;
     bool drained() const noexcept;
     bool retime(std::span<const VoiceRetime> changes) noexcept { return voices_.retime(changes); }
     bool snapshotVoices(std::span<VoiceRetime> output, std::size_t& written) const noexcept

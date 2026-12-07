@@ -612,14 +612,14 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                 {
                     if (output[i].message == MidiMessage::noteOn)
                     {
-                        require(rendered + output[i].sampleOffset == 2400,
+                        require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
                                 "next trigger keeps the full 50 ms selection lead");
                         ++noteOns;
                     }
                     if (output[i].message == MidiMessage::noteOff)
                     {
                         if (!noteOffs)
-                            require(rendered + output[i].sampleOffset == 2400,
+                            require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
                                     "held note gains only the missing 640 preparation samples");
                         ++noteOffs;
                     }
@@ -985,19 +985,28 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
             R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
         require(static_cast<int>(changed["revision"]) == 3, "tempo change during appended preparation");
         bool triggered = false;
+        std::uint32_t renderedAfterEdit = 0;
+        std::uint32_t triggerAfterEdit = 0;
         eventually([&] {
             if (!runtime.lastError().empty()) return true;
             if (!processedRender(runtime, 128, output, written, consumed)) return false;
             for (std::size_t i = 0; i < written; ++i)
                 if (output[i].role == MidiRole::trigger && output[i].number == 41 &&
-                    output[i].message == MidiMessage::noteOn) triggered = true;
+                    output[i].message == MidiMessage::noteOn)
+                {
+                    triggered = true;
+                    triggerAfterEdit = renderedAfterEdit + output[i].sampleOffset;
+                }
+            renderedAfterEdit += consumed;
             return triggered;
         }, "tempo edit renders appended note");
         if (!runtime.lastError().empty()) std::cerr << "tempo edit failed: " << runtime.lastError() << '\n';
         require(runtime.lastError().empty() && triggered, "tempo edit preserves appended note");
+        require(triggerAfterEdit == 48 - tempoEditAfter,
+                "tempo edit does not repeat preparation already rendered");
         if (heldVoice)
         {
-            const auto remaining = 31920;
+            const auto remaining = 32000 + 48 - tempoEditAfter - renderedAfterEdit;
             eventually([&] { return processedRender(runtime, remaining, output, written, consumed); },
                        "render retimed held note to score boundary");
             require(written == 0 && consumed == remaining, "retimed held note remains active");
@@ -1066,7 +1075,7 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
     require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
     eventually([&] {
-        return !runtime.lastError().empty() || processedRender(runtime, 50, output, written, consumed);
+        return !runtime.lastError().empty() || processedRender(runtime, 25, output, written, consumed);
     }, "finish preparation after second tempo edit");
     if (!runtime.lastError().empty()) std::cerr << "short held note failed: " << runtime.lastError() << '\n';
     require(runtime.lastError().empty(), "zero score remainder must not fail the tempo replan");
@@ -1075,9 +1084,9 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     for (std::size_t i = 0; i < written; ++i)
     {
         released |= output[i].number == 40 && output[i].message == MidiMessage::noteOff &&
-                    output[i].sampleOffset == 49;
+                    output[i].sampleOffset == 24;
         triggered |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
-                     output[i].sampleOffset == 48;
+                     output[i].sampleOffset == 23;
     }
     require(released && triggered, "sub-sample held remainder survives repeated preparation tempo edits");
 }
