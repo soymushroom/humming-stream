@@ -79,7 +79,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                                  static_cast<std::uint64_t>(add(preRollSamples, end.samples)), end.phase});
         };
 
-        if (mode == PlanMode::startOrSeek || mode == PlanMode::tempoChange)
+        if (mode == PlanMode::tempoChange)
         {
             const auto held = findHeldNotes(stream, position, maxEvents);
             if (held.revision != snapshot->revision)
@@ -93,22 +93,17 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                 const auto duration = end.samples;
                 rememberEnd(note.note, end);
                 if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
-                if (mode == PlanMode::startOrSeek)
-                    notes.push_back({note.note, preRollSamples, add(preRollSamples, duration)});
-                else
-                {
-                    const auto actions = converter.convert(note.note);
-                    const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
-                        return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
-                    });
-                    if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
-                    if (std::any_of(retimes.begin(), retimes.end(), [&](const VoiceRetime& r) {
-                        return r.channel == trigger->channel && r.note == trigger->number;
-                    })) throw ScoreError("PlaybackScheduleConflict", "held notes use the same MIDI key");
-                    if (retimes.size() == RealtimeVoices::capacity)
-                        throw ScoreError("PlaybackLimitReached", "active note limit reached");
-                    retimes.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(duration)});
-                }
+                const auto actions = converter.convert(note.note);
+                const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
+                    return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
+                });
+                if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
+                if (std::any_of(retimes.begin(), retimes.end(), [&](const VoiceRetime& r) {
+                    return r.channel == trigger->channel && r.note == trigger->number;
+                })) throw ScoreError("PlaybackScheduleConflict", "held notes use the same MIDI key");
+                if (retimes.size() == RealtimeVoices::capacity)
+                    throw ScoreError("PlaybackLimitReached", "active note limit reached");
+                retimes.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(duration)});
             }
         }
 

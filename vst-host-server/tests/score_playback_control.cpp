@@ -37,10 +37,10 @@ int main()
     expect("InvalidPosition", [&] { control.start({bars[2].id, "4/1"}); });
     expect("MeasureNotFound", [&] { control.start({"missing", "0/1"}); });
     auto effects = control.start({bars[2].id, "1/2"});
-    require(effects.endNotes && effects.restoreNotes && control.editGuard().currentMeasureId == bars[2].id,
+    require(effects.endNotes && !effects.restoreNotes && control.editGuard().currentMeasureId == bars[2].id,
             "seek validates position and requests restoration");
     effects = control.skip(SkipDirection::next, 4);
-    require(control.position()->measureId == bars[6].id && effects.endNotes && effects.restoreNotes, "next four");
+    require(control.position()->measureId == bars[6].id && effects.endNotes && !effects.restoreNotes, "next four");
     control.skip(SkipDirection::previous, 8);
     require(control.position()->measureId == bars[0].id, "previous clamps at first");
     control.skip(SkipDirection::next, 8);
@@ -71,7 +71,7 @@ int main()
     auto future = control.applyScoreBatch({InsertMeasuresBefore{bars[8].id, {bar}}}, 1);
     require(future.revision == 2, "future insertion allowed");
     control.resume(effects);
-    require(effects.restoreNotes, "paused skip restores on resume");
+    require(!effects.restoreNotes, "paused skip resumes without restoring earlier notes");
     control.acknowledgeNextUnrendered({bars[7].id, "1/2"});
     expect("RevisionConflict", [&] { control.setPlaybackTempo(90, 1); });
     require(control.setPlaybackTempo(90, 2) == 3, "tempo uses acknowledged unrendered position");

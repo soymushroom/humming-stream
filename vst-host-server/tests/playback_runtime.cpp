@@ -312,8 +312,8 @@ void explicitMappingAndLegacyDatabase()
 
         {
             ScoreStream stream(legacyPath, converter.capabilities());
-            for (const auto* offset : {"0/1", "1/1"})
             {
+                const auto* offset = "0/1";
                 bool rejected = false;
                 try
                 {
@@ -328,8 +328,11 @@ void explicitMappingAndLegacyDatabase()
                                error.details[0].measureId == legacyId &&
                                error.details[0].noteIndex == 0;
                 }
-                require(rejected, "legacy note is rejected on start or held-note seek");
+                require(rejected, "legacy note is rejected when it would be played");
             }
+            const auto skippedLegacy = prepareScorePlan(stream, converter, {legacyId, "1/1"}, 2, 48000, 4800, 16,
+                                                        PlanMode::startOrSeek);
+            require(skippedLegacy.plan->eventCount() == 0, "legacy note before start is not restored");
             PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
             auto& api = runtime.commands();
             require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + legacyId +
@@ -1091,13 +1094,42 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     require(released && triggered, "sub-sample held remainder survives repeated preparation tempo edits");
 }
 
+void startWithoutPastNotes(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "4/1", "singleNote", "E1", "normal"},
+        {"1/1", "1/2", "singleNote", "F1", "normal"},
+        {"2/1", "1/1", "singleNote", "G1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                 R"(","beatOffset":"1/1"}})")["error"].isVoid(), "start inside a sustained note");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24100, output, written, consumed) && consumed; },
+               "render notes after start");
+    bool past = false, atStart = false, later = false;
+    for (std::size_t i = 0; i < written; ++i)
+        if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn)
+        {
+            past |= output[i].number == 40;
+            atStart |= output[i].number == 41 && output[i].sampleOffset == 96;
+            later |= output[i].number == 43 && output[i].sampleOffset == 24096;
+        }
+    require(runtime.lastError().empty() && !past && atStart && later,
+            "start skips past notes but plays notes at and after the requested position");
+}
+
 void spanningSeek(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "10/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {}}, {"4/4", {}}}}}, 0);
+        {"4/4", {}}, {"4/4", {{"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
     const auto second = batch.inserted[1].id, third = batch.inserted[2].id;
     stream.updateTempoMap(120, {{{third, "1/1"}, 60}}, {}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
@@ -1106,13 +1138,12 @@ void spanningSeek(const HummingbirdProfile& profile)
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    eventually([&] { return processedRender(runtime, 72096, output, written, consumed); }, "restore spanning note");
+    eventually([&] { return processedRender(runtime, 72096, output, written, consumed); }, "render seek window");
+    require(written == 0, "seek does not restore the earlier spanning note");
+    eventually([&] { return processedRender(runtime, 24001, output, written, consumed); }, "render later note");
     require(written == 3 && output[2].message == MidiMessage::noteOn &&
-            output[2].number == 40 && output[2].sampleOffset == 96, "held note restored at seek");
-    eventually([&] { return processedRender(runtime, 72001, output, written, consumed); }, "render restored ending");
-    require(written == 1 && output[0].message == MidiMessage::noteOff &&
-            output[0].number == 40 && output[0].sampleOffset == 72000,
-            "restored note uses tempo beyond the seek window");
+            output[2].number == 41 && output[2].sampleOffset == 24000,
+            "seek keeps later notes at their score positions");
 }
 
 void failedEditCapture(const HummingbirdProfile& profile)
@@ -1474,6 +1505,104 @@ void waitingRewindResumesFromSelectedPosition(const HummingbirdProfile& profile)
     require(rewoundNote, "append resumes playback from the selected rewind position");
 }
 
+void waitingSkipReleasesVoice(const HummingbirdProfile& profile, bool appendImmediately = false)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "4/1", "singleNote", "E1", "normal"}}},
+        {"1/4", {}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+        measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before waiting skip");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24096, output, written, consumed) && consumed == 24096; },
+               "render first waiting-skip measure");
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render second waiting-skip measure");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with active voice");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"previous","measureCount":1})")["error"].isVoid(),
+            "skip while waiting");
+    if (appendImmediately)
+        require(static_cast<int>(commands.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})")["revision"]) == 2,
+            "append immediately after waiting skip");
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && (consumed || written); },
+               "render after waiting skip");
+    bool released = false;
+    for (std::size_t i = 0; i < written; ++i)
+        released |= output[i].role == MidiRole::trigger && output[i].number == 40 &&
+                    output[i].message == MidiMessage::noteOff;
+    require(released && runtime.lastError().empty() &&
+            (appendImmediately || commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"),
+            "waiting skip stops the voice without leaving waiting");
+    if (appendImmediately)
+    {
+        bool restarted = false;
+        eventually([&] {
+            if (processedRender(runtime, 128, output, written, consumed))
+                for (std::size_t i = 0; i < written; ++i)
+                    restarted |= output[i].role == MidiRole::trigger && output[i].number == 40 &&
+                                 output[i].message == MidiMessage::noteOn;
+            return restarted || !runtime.lastError().empty();
+        }, "append resumes selected position after skip cleanup");
+        require(restarted && runtime.lastError().empty(), "append starts only after releasing the prior voice");
+    }
+}
+
+void skipWithoutPastNotes(const HummingbirdProfile& profile, bool paused)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "8/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+        measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before skip");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && written == 3; },
+               "render active note before skip");
+    if (paused)
+        require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before skip");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "skip to next measure");
+    bool released = false;
+    eventually([&] {
+        if (processedRender(runtime, 128, output, written, consumed))
+            for (std::size_t i = 0; i < written; ++i)
+                released |= output[i].role == MidiRole::trigger && output[i].number == 40 &&
+                            output[i].message == MidiMessage::noteOff;
+        return released || !runtime.lastError().empty();
+    }, "skip releases the sounding note");
+    require(released && runtime.lastError().empty(), "skip ends active note");
+    if (paused)
+    {
+        require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Paused",
+                "paused skip stays paused");
+        require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume after skip");
+    }
+    bool past = false, target = false;
+    eventually([&] {
+        if (processedRender(runtime, 128, output, written, consumed))
+            for (std::size_t i = 0; i < written; ++i)
+                if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn)
+                {
+                    past |= output[i].number == 40;
+                    target |= output[i].number == 41;
+                }
+        return target || !runtime.lastError().empty();
+    }, "render skipped target");
+    require(runtime.lastError().empty() && !past && target, "skip plays target without restoring past note");
+}
+
 void waitingPauseKeepsPosition(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -1677,20 +1806,29 @@ void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
         std::uint32_t consumed = 0;
-        if (mode != 2)
+        if (mode == 2)
+        {
+            eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed; },
+                       "render past the malformed earlier note");
+            require(written == 0 && runtime.lastError().empty(),
+                    "a note before the start is not restored or validated for playback");
+        }
+        else
+        {
             eventually([&] { return processedRender(runtime, 96096, output, written, consumed); },
                        "render valid first measure");
-        eventually([&] {
-            const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-            if (status["state"] != "Stopped") return false;
-            if (!mode)
-                return status["lastError"]["code"] == "StorageError" &&
-                       status["lastError"]["message"] == "playback storage read failed";
-            return status["lastError"]["code"] == "InvalidScore" &&
-                   static_cast<int>(status["lastError"]["revision"]) == 1 &&
-                   status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
-                   static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0;
-        }, "malformed stored continuation is classified at the public boundary");
+            eventually([&] {
+                const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+                if (status["state"] != "Stopped") return false;
+                if (!mode)
+                    return status["lastError"]["code"] == "StorageError" &&
+                           status["lastError"]["message"] == "playback storage read failed";
+                return status["lastError"]["code"] == "InvalidScore" &&
+                       static_cast<int>(status["lastError"]["revision"]) == 1 &&
+                       status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
+                       static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0;
+            }, "malformed stored continuation is classified at the public boundary");
+        }
     }
     require(file.deleteFile(), "remove isolated test database");
     require(!archive.exists() || archive.deleteFile(), "remove empty test archive directory");
@@ -1832,6 +1970,15 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")
+    {
+        startWithoutPastNotes(profile);
+        waitingSkipReleasesVoice(profile);
+        waitingSkipReleasesVoice(profile, true);
+        skipWithoutPastNotes(profile, false);
+        skipWithoutPastNotes(profile, true);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--fractional-tempo-windows")
     {
         fractionalTempoWindows();
@@ -1929,6 +2076,11 @@ int main(int argc, char** argv) try
     waitingAppendAtBeatZero(profile, 12, true);
     waitingAppendAtBeatZero(profile, 32, true);
     tempoEditWithSubSampleHeldNote(profile);
+    startWithoutPastNotes(profile);
+    waitingSkipReleasesVoice(profile);
+    waitingSkipReleasesVoice(profile, true);
+    skipWithoutPastNotes(profile, false);
+    skipWithoutPastNotes(profile, true);
     spanningSeek(profile);
     failedEditCapture(profile);
     HummingbirdMidi converter(profile);
