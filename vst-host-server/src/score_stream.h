@@ -3,6 +3,7 @@
 #include "score_types.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -60,6 +61,16 @@ struct TempoUpdate
     std::vector<TempoPoint> upsertPoints;
     std::vector<ScorePosition> deletePoints;
 };
+
+struct CandidateMeasure
+{
+    Measure measure;
+    std::vector<TempoPoint> tempoPoints;
+    std::optional<std::size_t> operationIndex;
+    std::optional<std::size_t> measureIndex;
+};
+using CandidateNext = std::function<std::optional<CandidateMeasure>(const std::optional<std::string>&)>;
+using CandidateValidator = std::function<void(double, const CandidateNext&)>;
 
 struct StorageOptions
 {
@@ -124,9 +135,11 @@ public:
     NavigationResult skipPosition(const ScorePosition& current, SkipDirection direction,
                                   std::size_t measureCount);
     TempoMap getTempoMap();
+    double defaultTempo();
     std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
                                 const std::vector<ScorePosition>& deletePoints,
-                                std::int64_t expectedRevision);
+                                std::int64_t expectedRevision,
+                                const CandidateValidator& validator = {});
     void archiveBefore(const std::string& beforeMeasureId);
     StorageMetrics storageMetrics();
     std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
@@ -134,7 +147,8 @@ public:
                                 std::int64_t expectedRevision,
                                 const EditGuard& guard = {},
                                 std::optional<std::string> memo = std::nullopt,
-                                std::optional<TempoUpdate> tempo = std::nullopt);
+                                std::optional<TempoUpdate> tempo = std::nullopt,
+                                const CandidateValidator& validator = {});
 
 private:
     class Impl;

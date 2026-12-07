@@ -11,7 +11,7 @@ ServerComposition::ServerComposition(const std::string& databasePath,
       stream_(databasePath, capabilities_, std::move(storage))
 {
     if (playback) runtime_ = std::make_unique<PlaybackRuntime>(stream_, std::move(*playback), pluginState, captureGate);
-    else fallback_ = std::make_unique<ScoreCommands>(stream_, capabilities_, unavailable_, pluginState);
+    else fallback_ = std::make_unique<ScoreCommands>(stream_, capabilities_, unavailable_, pluginState, false);
 }
 ScoreCommands& ServerComposition::commands() noexcept
 {

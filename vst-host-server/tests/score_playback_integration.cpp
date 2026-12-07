@@ -28,7 +28,7 @@ int main() try
     const auto initial = stream.applyScoreBatch({AppendMeasures{{{"4/4", {held, future}}}}}, 0);
     const auto id = initial.inserted.front().id;
     ScorePlaybackBoundary boundary(stream);
-    ScoreCommands api(stream, converter.capabilities(), boundary);
+    ScoreCommands api(stream, converter.capabilities(), boundary, nullptr, true);
     const auto start = R"({"type":"startPlayback","position":{"measureId":")" + id +
                        R"(","beatOffset":"0/1"}})";
     require(api.executeJson(start)["error"].isVoid(), "start command");

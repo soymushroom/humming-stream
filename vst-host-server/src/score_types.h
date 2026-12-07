@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -49,11 +50,19 @@ struct NotationCapabilities
     std::set<std::string> singleNoteArticulations;
 };
 
+enum class ValidationFailure { invalid, unsupportedNotation };
 struct ValidationError
 {
     std::string measureId;
     std::optional<std::size_t> noteIndex;
     std::string reason;
+    std::optional<std::string> beatOffset;
+    std::optional<std::size_t> operationIndex;
+    std::optional<std::size_t> measureIndex;
+    std::optional<std::int64_t> requiredIntervalSamples;
+    std::optional<std::int64_t> actualIntervalSamples;
+    std::optional<std::int64_t> sampleRate;
+    ValidationFailure failure = ValidationFailure::invalid;
 };
 
 std::vector<ValidationError> validateMeasure(

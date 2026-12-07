@@ -178,7 +178,11 @@ std::vector<ValidationError> validateMeasure(
     for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
     {
         const auto& note = measure.data.notes[i];
-        const auto fail = [&](const char* reason) { errors.push_back({measure.id, i, reason}); };
+        const auto fail = [&](const char* reason, ValidationFailure failure = ValidationFailure::invalid) {
+            ValidationError error{measure.id, i, reason};
+            error.failure = failure;
+            errors.push_back(std::move(error));
+        };
         if (note.velocity && (*note.velocity < 1 || *note.velocity > 127))
             fail("invalid velocity");
         Fraction offset;
@@ -194,14 +198,14 @@ std::vector<ValidationError> validateMeasure(
         {
             const auto chord = capabilities.chords.find(note.notation);
             if (!knownArticulation(note.articulation) || chord == capabilities.chords.end() || !chord->second.contains(note.articulation))
-                fail("unsupported chord or articulation");
+                fail("unsupported chord or articulation", ValidationFailure::unsupportedNotation);
         }
         else if (note.kind == "singleNote")
         {
             if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
                 note.articulation != "normal")
-                fail("unsupported single note or articulation");
+                fail("unsupported single note or articulation", ValidationFailure::unsupportedNotation);
         }
         else
             fail("unsupported note kind");

@@ -25,7 +25,7 @@ int main()
     const auto score = stream.applyScoreBatch({AppendMeasures{{{"4/4", {note, upcoming}}}}}, 0);
     const auto id = score.inserted.front().id;
     ScorePlaybackBoundary boundary(stream);
-    ScoreCommands api(stream, converter.capabilities(), boundary);
+    ScoreCommands api(stream, converter.capabilities(), boundary, nullptr, true);
     auto call = [&](const std::string& command) { return api.executeJson(command); };
     auto result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"0/1"}})");
     require(result["error"].isVoid(), "command starts");
@@ -96,7 +96,7 @@ int main()
     require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 2, "status visible");
 
     ScorePlaybackBoundary bounded(stream);
-    ScoreCommands other(stream, converter.capabilities(), bounded);
+    ScoreCommands other(stream, converter.capabilities(), bounded, nullptr, true);
     for (int i = 0; i < 32; ++i)
         require(other.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "bounded notice enqueue");
     result = other.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"0/1"}})");
@@ -104,7 +104,7 @@ int main()
     require(other.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped", "rejection leaves state unchanged");
 
     ScorePlaybackBoundary failed(stream);
-    ScoreCommands failedApi(stream, converter.capabilities(), failed);
+    ScoreCommands failedApi(stream, converter.capabilities(), failed, nullptr, true);
     failed.notifyHostFailure();
     const auto failure = failedApi.executeJson(R"({"type":"getPlaybackStatus"})");
     require(failure["state"] == "Stopped" && failure["lastError"]["code"] == "InternalError",
@@ -125,7 +125,7 @@ int main()
     ScoreStream appendStream(":memory:", converter.capabilities());
     const auto initial = appendStream.applyScoreBatch({AppendMeasures{{{"4/4", {note}}}}}, 0);
     ScorePlaybackBoundary appendBoundary(appendStream);
-    ScoreCommands appendApi(appendStream, converter.capabilities(), appendBoundary);
+    ScoreCommands appendApi(appendStream, converter.capabilities(), appendBoundary, nullptr, true);
     appendApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                           initial.inserted[0].id + R"(","beatOffset":"0/1"}})");
     require(appendBoundary.takeNotice(notice), "initial start notice");
@@ -142,7 +142,7 @@ int main()
     ScoreStream detectionStream(":memory:", converter.capabilities());
     const auto tail = detectionStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
     ScorePlaybackBoundary detection(detectionStream);
-    ScoreCommands detectionApi(detectionStream, converter.capabilities(), detection);
+    ScoreCommands detectionApi(detectionStream, converter.capabilities(), detection, nullptr, true);
     detectionApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
                              R"(","beatOffset":"0/1"}})");
     require(detection.takeNotice(notice), "detect start notice");

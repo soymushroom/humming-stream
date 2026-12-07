@@ -3,6 +3,7 @@
 #include "score_stream.h"
 #include "plugin_state_service.h"
 #include <juce_core/juce_core.h>
+#include <utility>
 
 namespace humming
 {
@@ -55,15 +56,18 @@ class ScoreCommands
 {
 public:
     ScoreCommands(ScoreStream& stream, NotationCapabilities capabilities, PlaybackBoundary& playback,
-                  PluginStateService* pluginState = nullptr);
+                  PluginStateService* pluginState = nullptr, bool scoreWritesAvailable = false);
     juce::var execute(const juce::var& command);
     juce::var executeJson(const std::string& json);
     // Install before publishing this dispatcher to any adapter threads.
     void setPluginStateService(PluginStateService* service) noexcept { pluginState = service; }
+    void setCandidateValidator(CandidateValidator validator) { candidateValidator = std::move(validator); }
 private:
     ScoreStream& stream;
     NotationCapabilities capabilities;
     PlaybackBoundary& playback;
     PluginStateService* pluginState;
+    bool scoreWritesAvailable;
+    CandidateValidator candidateValidator;
 };
 }

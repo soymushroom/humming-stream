@@ -629,6 +629,53 @@ public:
         return result;
     }
 
+    void validateCandidate(const CandidateValidator& validator,
+                           const std::map<std::string, std::pair<std::size_t, std::size_t>>& inserted = {})
+    {
+        if (!validator) return;
+        Statement q(db, "SELECT bpm FROM tempo_default WHERE id=1");
+        if (!q.step()) throw ScoreError("StorageError", "missing tempo default");
+        const auto bpm = q.real(0);
+        CandidateNext next = [&](const std::optional<std::string>& after) -> std::optional<CandidateMeasure> {
+            Statement ids(db, "SELECT id,order_key FROM measures WHERE order_key>? ORDER BY order_key LIMIT 1");
+            ids.integer(1, after ? parseKey(*after) : 0);
+            if (!ids.step()) return std::nullopt;
+            const auto id = ids.text(0);
+            const auto limit = options.maxReadAheadBytes;
+            if (limit < sizeof(CandidateMeasure) + sizeof(Measure))
+                throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
+            auto measure = get(id, limit - sizeof(CandidateMeasure));
+            std::uint64_t used = sizeof(CandidateMeasure) + measure.id.capacity() +
+                measure.orderKey.capacity() + measure.data.timeSignature.capacity() +
+                measure.data.notes.capacity() * sizeof(ScoreNote);
+            if (measure.memo) used += measure.memo->capacity();
+            for (const auto& note : measure.data.notes)
+                used += note.beatOffset.capacity() + note.duration.capacity() +
+                        note.kind.capacity() + note.notation.capacity() + note.articulation.capacity();
+            if (used > limit) throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
+            CandidateMeasure result{std::move(measure), {}};
+            if (const auto location = inserted.find(id); location != inserted.end())
+            {
+                result.operationIndex = location->second.first;
+                result.measureIndex = location->second.second;
+            }
+            Statement points(db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
+            points.text(1, id);
+            while (points.step())
+            {
+                TempoPoint point{{id, points.text(0)}, points.real(1)};
+                const auto bytes = sizeof(TempoPoint) + point.position.measureId.capacity() +
+                    point.position.beatOffset.capacity();
+                if (bytes > limit - used)
+                    throw ScoreError("ReadAheadLimitReached", "candidate tempo limit reached");
+                used += bytes;
+                result.tempoPoints.push_back(std::move(point));
+            }
+            return result;
+        };
+        validator(bpm, next);
+    }
+
     sqlite3* db = nullptr;
     std::mutex mutex;
     NotationCapabilities capabilities;
@@ -739,8 +786,17 @@ TempoMap ScoreStream::getTempoMap()
     catch (...) { sqlite3_exec(impl->db, "ROLLBACK", nullptr, nullptr, nullptr); throw; }
 }
 
+double ScoreStream::defaultTempo()
+{
+    std::lock_guard lock(impl->mutex);
+    Statement q(impl->db, "SELECT bpm FROM tempo_default WHERE id=1");
+    if (!q.step()) throw ScoreError("StorageError", "missing tempo default");
+    return q.real(0);
+}
+
 std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
-                                         const std::vector<ScorePosition>& deletePoints, std::int64_t expectedRevision)
+                                         const std::vector<ScorePosition>& deletePoints, std::int64_t expectedRevision,
+                                         const CandidateValidator& validator)
 {
     if (!std::isfinite(defaultBpm) || defaultBpm <= 0) throw ScoreError("InvalidTempo", "default BPM must be positive and finite");
     std::lock_guard lock(impl->mutex);
@@ -762,7 +818,8 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
         auto [it, inserted] = candidates.try_emplace(position.measureId);
         if (inserted)
         {
-            it->second.timeSignature = impl->get(position.measureId).data.timeSignature;
+            it->second.timeSignature = impl->get(position.measureId,
+                validator ? impl->options.maxReadAheadBytes : UINT64_MAX).data.timeSignature;
             Statement q(impl->db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
             q.text(1, position.measureId);
             while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
@@ -791,6 +848,7 @@ std::int64_t ScoreStream::updateTempoMap(double defaultBpm, const std::vector<Te
     }
     Statement update(impl->db, "UPDATE tempo_default SET bpm=? WHERE id=1");
     update.real(1, defaultBpm); update.step();
+    impl->validateCandidate(validator);
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
     transaction.commit();
     return expectedRevision + 1;
@@ -927,7 +985,8 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
 
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard,
-                                         std::optional<std::string> memo, std::optional<TempoUpdate> tempo)
+                                         std::optional<std::string> memo, std::optional<TempoUpdate> tempo,
+                                         const CandidateValidator& validator)
 {
     if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
     std::lock_guard lock(impl->mutex);
@@ -969,6 +1028,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     metadataColumnGuard.added = impl->ensureMeasureMetadataColumns();
     std::set<std::string> changed;
     std::vector<std::string> inserted;
+    std::map<std::string, std::pair<std::size_t, std::size_t>> insertedLocations;
+    std::size_t operationIndex = 0;
     const auto current = [&]() -> std::optional<Key> {
         if (!guard.playbackActive) return std::nullopt;
         if (!guard.currentMeasureId) throw ScoreError("InvalidArgument", "active playback requires a position");
@@ -987,6 +1048,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
             q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i]));
             q.text(4, timestamp); q.text(5, timestamp); q.step();
             changed.insert(id); inserted.push_back(id);
+            insertedLocations.emplace(id, std::make_pair(operationIndex, i));
         }
     };
     for (const auto& op : operations)
@@ -1019,7 +1081,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                     if (position && targets[i].second <= *position)
                         throw ScoreError("PlaybackConflict", "cannot replace started measure",
                                          {{targets[i].first, std::nullopt, "measure already started"}});
-                    const auto old = impl->get(targets[i].first);
+                    const auto old = impl->get(targets[i].first,
+                        validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
                     const auto replacement = encode(value.replacementMeasures[i]);
                     if (replacement != encode(old.data))
                     {
@@ -1042,6 +1105,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                 }
             }
         }, op);
+        ++operationIndex;
     }
     if (memo)
     {
@@ -1050,7 +1114,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         auto target = changed.begin();
         for (auto it = std::next(target); it != changed.end(); ++it)
             if (impl->key(*it) < impl->key(*target)) target = it;
-        const auto previous = impl->get(*target);
+        const auto previous = impl->get(*target, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
         const auto replacement = memo->empty() ? std::optional<std::string>{} : memo;
         if (previous.memo != replacement)
         {
@@ -1083,7 +1147,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
             auto [it, added] = candidates.try_emplace(position.measureId);
             if (added)
             {
-                it->second.timeSignature = impl->get(position.measureId).data.timeSignature;
+                it->second.timeSignature = impl->get(position.measureId,
+                    validator ? impl->options.maxReadAheadBytes : UINT64_MAX).data.timeSignature;
                 Statement q(impl->db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
                 q.text(1, position.measureId);
                 while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
@@ -1123,7 +1188,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::vector<ValidationError> errors;
     for (const auto& id : changed)
     {
-        const auto measure = impl->get(id);
+        const auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
         auto result = validateMeasure(measure, impl->capabilities);
         errors.insert(errors.end(), result.begin(), result.end());
         Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
@@ -1132,7 +1197,22 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
             if (!validTempoPositionOffset(points.text(0), measure.data.timeSignature))
                 errors.push_back({id, std::nullopt, "tempo point outside measure"});
     }
-    if (!errors.empty()) throw ScoreError("InvalidScore", "batch validation failed", std::move(errors));
+    if (!errors.empty())
+    {
+        const auto unsupported = validator && std::any_of(errors.begin(), errors.end(), [](const ValidationError& error) {
+            return error.failure == ValidationFailure::unsupportedNotation;
+        });
+        for (auto& error : errors)
+            if (const auto location = insertedLocations.find(error.measureId); location != insertedLocations.end())
+            {
+                error.operationIndex = location->second.first;
+                error.measureIndex = location->second.second;
+                error.measureId.clear();
+            }
+        throw ScoreError(unsupported ? "UnsupportedNotation" : "InvalidScore",
+                         "batch validation failed", std::move(errors));
+    }
+    impl->validateCandidate(validator, insertedLocations);
     for (const auto& id : changed)
     {
         Statement q(impl->db, "SELECT data FROM measures WHERE id=? AND archive IS NOT NULL AND data IS NOT NULL");
@@ -1148,7 +1228,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         throw ScoreError("StorageLimitReached", "hot storage capacity reached");
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
     BatchResult result{expectedRevision + 1, {}};
-    for (const auto& id : inserted) result.inserted.push_back(impl->get(id));
+    for (const auto& id : inserted)
+        result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
     transaction.commit();
     pending.committed = true;
     metadataColumnGuard.added = false;

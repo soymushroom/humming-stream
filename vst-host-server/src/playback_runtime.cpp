@@ -1,4 +1,5 @@
 #include "playback_runtime.h"
+#include "score_schedule_validation.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,11 +51,15 @@ std::string voiceEndPhase(const PreparedScorePlan* plan, const VoiceRetime& voic
 PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState,
                                  CaptureGate* captureGate)
     : stream_(stream), converter_(options.profile), options_(std::move(options)),
-      boundary_(stream_, fence_), commands_(stream_, converter_.capabilities(), boundary_, pluginState)
+      boundary_(stream_, fence_), commands_(stream_, converter_.capabilities(), boundary_, pluginState, true)
 {
     if (options_.sampleRate <= 0 || options_.preRollSamples < 0 ||
         !options_.maxMeasures || !options_.maxEvents)
         throw std::invalid_argument("invalid playback runtime options");
+    commands_.setCandidateValidator([this](double bpm, const CandidateNext& next) {
+        validateScoreSchedule(bpm, next, converter_, stream_.compatibleCapabilities(converter_.capabilities()),
+                              options_.sampleRate);
+    });
     boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
     boundary_.confirmedPositionEnabled_ = true;
     captureGate_ = captureGate;
