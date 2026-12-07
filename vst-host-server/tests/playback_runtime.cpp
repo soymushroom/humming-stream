@@ -402,6 +402,70 @@ void futureRangeReadFailure(const HummingbirdProfile& profile)
     fs::remove(directory);
 }
 
+void invalidSavedTempoPosition(const HummingbirdProfile& profile)
+{
+    namespace fs = std::filesystem;
+    HummingbirdMidi converter(profile);
+    for (const auto& [resolveEnd, offset] : {
+             std::pair{false, "5/1"}, std::pair{true, "5/1"}, std::pair{true, "bad"}})
+    {
+        const auto path = fs::path("tempo_position_" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".sqlite");
+        {
+            ScoreStream stream(path.string(), converter.capabilities());
+            const auto firstNotes = resolveEnd
+                ? std::vector<ScoreNote>{{"0/1", "8/1", "singleNote", "E1", "normal"},
+                                         {"1/1", "1/1", "singleNote", "E1", "normal"}}
+                : std::vector<ScoreNote>{{"0/1", "1/1", "singleNote", "E1", "normal"}};
+            const auto measures = stream.applyScoreBatch({AppendMeasures{{
+                {"4/4", firstNotes}, {"4/4", {}}}}}, 0).inserted;
+            sqlite3* db = nullptr;
+            require(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK, "open tempo fixture");
+            sqlite3_stmt* insert = nullptr;
+            require(sqlite3_prepare_v2(db, "INSERT INTO tempo_points VALUES(?,?,?)", -1, &insert, nullptr) == SQLITE_OK &&
+                    sqlite3_bind_text(insert, 1, measures[1].id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_text(insert, 2, offset, -1, SQLITE_STATIC) == SQLITE_OK &&
+                    sqlite3_bind_double(insert, 3, 120) == SQLITE_OK && sqlite3_step(insert) == SQLITE_DONE,
+                    "insert invalid saved tempo position");
+            if (std::string(offset) == "bad")
+            {
+                require(sqlite3_reset(insert) == SQLITE_OK &&
+                        sqlite3_bind_text(insert, 2, "0/1", -1, SQLITE_STATIC) == SQLITE_OK &&
+                        sqlite3_step(insert) == SQLITE_DONE, "insert valid tempo before malformed point");
+            }
+            sqlite3_finalize(insert);
+            sqlite3_close(db);
+            PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+            McpAdapter mcp(runtime.commands());
+            const auto call = [&](const std::string& name, const std::string& args) {
+                const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                                     name + R"(","arguments":)" + args + "}}");
+                return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            };
+            require(call("startPlayback", R"({"position":{"measureId":")" + measures[0].id +
+                         R"(","beatOffset":"0/1"}})")["error"].isVoid(), "invalid tempo start accepted");
+            juce::var status;
+            eventually([&] {
+                status = call("getPlaybackStatus", "{}");
+                return !status["lastError"].isVoid();
+            }, "invalid saved tempo fails asynchronously");
+            if (status["lastError"]["position"].isVoid())
+                std::cerr << "invalid tempo status: " << juce::JSON::toString(status) << '\n';
+            require(status["state"] == "Stopped" && status["lastError"]["code"] == "InvalidScore" &&
+                    static_cast<int>(status["lastError"]["revision"]) == 1 &&
+                    status["lastError"]["position"]["measureId"] == juce::String(measures[1].id) &&
+                    status["lastError"]["position"]["beatOffset"] == juce::String(offset),
+                    "invalid saved tempo exposes its exact position");
+            std::array<RenderMidiEvent, 16> output{};
+            std::size_t written = 0;
+            std::uint32_t consumed = 0;
+            processedRender(runtime, 128, output, written, consumed);
+            require(written == 0, "invalid saved tempo emits no MIDI");
+        }
+        fs::remove(path);
+    }
+}
+
 void racesAndShutdown(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -2763,6 +2827,11 @@ int main(int argc, char** argv) try
         pastRangeIsIgnored(profile);
         fixedStartPhase(profile);
         futureRangeReadFailure(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--invalid-tempo-position")
+    {
+        invalidSavedTempoPosition(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")

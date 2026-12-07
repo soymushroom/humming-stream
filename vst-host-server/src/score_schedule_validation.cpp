@@ -14,6 +14,14 @@ using detail::Integer;
 
 BeatFraction zero() { return {Integer(0), Integer(1)}; }
 
+void validateTempoPointPosition(const TempoPoint& point, const std::string& timeSignature)
+{
+    if (validTempoPositionOffset(point.position.beatOffset, timeSignature)) return;
+    ScoreError error("InvalidScore", "invalid saved tempo position");
+    error.position = point.position;
+    throw error;
+}
+
 std::int64_t sampleCount(const Integer& value)
 {
     if (value < Integer(0) ||
@@ -243,8 +251,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 events.push_back({measure.data.notes[i].beatOffset, i, false});
         for (std::size_t i = 0; i < candidate->tempoPoints.size(); ++i)
         {
-            if (!validTempoPositionOffset(candidate->tempoPoints[i].position.beatOffset, measure.data.timeSignature))
-                throw ScoreError("InvalidScore", "invalid saved tempo position");
+            validateTempoPointPosition(candidate->tempoPoints[i], measure.data.timeSignature);
             events.push_back({candidate->tempoPoints[i].position.beatOffset, i, true});
         }
         if (start && measure.id == start->measureId)
@@ -312,13 +319,13 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 for (;;)
                 {
                     std::vector<TempoPoint> points = window->tempoPoints;
+                    for (const auto& point : points)
+                        validateTempoPointPosition(point, window->measure.data.timeSignature);
                     std::sort(points.begin(), points.end(), [](const TempoPoint& a, const TempoPoint& b) {
                         return compareOffsets(a.position.beatOffset, b.position.beatOffset) < 0;
                     });
                     for (const auto& point : points)
                     {
-                        if (!validTempoPositionOffset(point.position.beatOffset, window->measure.data.timeSignature))
-                            throw ScoreError("InvalidScore", "invalid saved tempo position");
                         const auto position = barStart + BeatFraction::parse(point.position.beatOffset);
                         if (position <= at) continue;
                         if (voice.endBeat <= position)
@@ -350,8 +357,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                     window = &*owned;
                     for (const auto& point : window->tempoPoints)
                     {
-                        if (!validTempoPositionOffset(point.position.beatOffset, window->measure.data.timeSignature))
-                            throw ScoreError("InvalidScore", "invalid saved tempo position");
+                        validateTempoPointPosition(point, window->measure.data.timeSignature);
                         if (compareOffsets(point.position.beatOffset, "0/1") == 0)
                             rate = samplesPerBeat(sampleRate, point.bpm);
                     }
