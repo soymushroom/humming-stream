@@ -927,7 +927,7 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
 
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard,
-                                         std::optional<std::string> memo)
+                                         std::optional<std::string> memo, std::optional<TempoUpdate> tempo)
 {
     if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
     std::lock_guard lock(impl->mutex);
@@ -1062,6 +1062,63 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
             update.text(4, *target);
             update.step();
         }
+    }
+    if (tempo)
+    {
+        if (!std::isfinite(tempo->defaultBpm) || tempo->defaultBpm <= 0)
+            throw ScoreError("InvalidTempo", "default BPM must be positive and finite");
+        struct OffsetLess
+        {
+            bool operator()(const std::string& a, const std::string& b) const { return compareOffsets(a, b) < 0; }
+        };
+        struct Candidate
+        {
+            std::string timeSignature;
+            std::map<std::string, double, OffsetLess> points;
+        };
+        std::map<std::string, Candidate> candidates;
+        const auto candidate = [&](const ScorePosition& position) -> Candidate& {
+            try { compareOffsets(position.beatOffset, "0/1"); }
+            catch (const std::invalid_argument&) { throw ScoreError("InvalidPosition", "invalid tempo point position"); }
+            auto [it, added] = candidates.try_emplace(position.measureId);
+            if (added)
+            {
+                it->second.timeSignature = impl->get(position.measureId).data.timeSignature;
+                Statement q(impl->db, "SELECT offset,bpm FROM tempo_points WHERE measure_id=?");
+                q.text(1, position.measureId);
+                while (q.step()) it->second.points.emplace(q.text(0), q.real(1));
+            }
+            return it->second;
+        };
+        for (const auto& position : tempo->deletePoints)
+        {
+            auto& state = candidate(position);
+            if (!state.points.erase(position.beatOffset) &&
+                !validTempoPositionOffset(position.beatOffset, state.timeSignature))
+                throw ScoreError("InvalidPosition", "invalid tempo point position");
+        }
+        for (const auto& point : tempo->upsertPoints)
+        {
+            if (!std::isfinite(point.bpm) || point.bpm <= 0)
+                throw ScoreError("InvalidTempo", "BPM must be positive and finite");
+            auto& state = candidate(point.position);
+            if (!validTempoPositionOffset(point.position.beatOffset, state.timeSignature))
+                throw ScoreError("InvalidPosition", "invalid tempo point position");
+            state.points.erase(point.position.beatOffset);
+            state.points.emplace(point.position.beatOffset, point.bpm);
+        }
+        for (const auto& [measureId, state] : candidates)
+        {
+            Statement remove(impl->db, "DELETE FROM tempo_points WHERE measure_id=?");
+            remove.text(1, measureId); remove.step();
+            for (const auto& [offset, bpm] : state.points)
+            {
+                Statement q(impl->db, "INSERT INTO tempo_points VALUES(?,?,?)");
+                q.text(1, measureId); q.text(2, offset); q.real(3, bpm); q.step();
+            }
+        }
+        Statement update(impl->db, "UPDATE tempo_default SET bpm=? WHERE id=1");
+        update.real(1, tempo->defaultBpm); update.step();
     }
     std::vector<ValidationError> errors;
     for (const auto& id : changed)

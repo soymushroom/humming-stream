@@ -54,6 +54,12 @@ struct TempoMap
     std::vector<TempoPoint> points;
     std::int64_t revision;
 };
+struct TempoUpdate
+{
+    double defaultBpm;
+    std::vector<TempoPoint> upsertPoints;
+    std::vector<ScorePosition> deletePoints;
+};
 
 struct StorageOptions
 {
@@ -127,7 +133,8 @@ public:
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                 std::int64_t expectedRevision,
                                 const EditGuard& guard = {},
-                                std::optional<std::string> memo = std::nullopt);
+                                std::optional<std::string> memo = std::nullopt,
+                                std::optional<TempoUpdate> tempo = std::nullopt);
 
 private:
     class Impl;

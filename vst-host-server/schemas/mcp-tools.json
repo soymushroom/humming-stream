@@ -145,6 +145,186 @@
     }
   },
   {
+    "name": "applyScoreTempoBatch",
+    "description": "Atomically apply measure operations and a tempo map update",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memo": {
+          "type": "string",
+          "description": "Optional Markdown generation memo stored on the first affected measure. Include the prompt and concise outcome, not internal reasoning."
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "appendMeasures"
+                  },
+                  "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "$ref": "#/$defs/measure"
+                    }
+                  }
+                },
+                "required": ["op", "measures"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "insertMeasuresBefore"
+                  },
+                  "beforeMeasureId": {
+                    "type": "string"
+                  },
+                  "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "$ref": "#/$defs/measure"
+                    }
+                  }
+                },
+                "required": ["op", "beforeMeasureId", "measures"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "replaceMeasureRange"
+                  },
+                  "firstMeasureId": {
+                    "type": "string"
+                  },
+                  "measureCount": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "replacementMeasures": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/measure"
+                    }
+                  }
+                },
+                "required": ["op", "firstMeasureId", "measureCount", "replacementMeasures"]
+              }
+            ]
+          }
+        },
+        "tempo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "defaultBpm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "upsertPoints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "position": {
+                    "$ref": "#/$defs/position"
+                  },
+                  "bpm": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "required": ["position", "bpm"]
+              }
+            },
+            "deletePoints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/position"
+              }
+            }
+          },
+          "required": ["defaultBpm", "upsertPoints", "deletePoints"]
+        }
+      },
+      "required": ["expectedRevision", "operations", "tempo"],
+      "$defs": {
+        "measure": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "timeSignature": {
+              "type": "string",
+              "description": "Positive numerator/denominator"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "duration": {
+                    "type": "string",
+                    "description": "Positive quarter-note duration as numerator/denominator"
+                  },
+                  "kind": {
+                    "enum": ["chord", "singleNote"]
+                  },
+                  "notation": {
+                    "type": "string"
+                  },
+                  "articulation": {
+                    "type": "string"
+                  },
+                  "velocity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 127,
+                    "description": "Optional event velocity; omitted values use the instrument profile"
+                  }
+                },
+                "required": ["beatOffset", "duration", "kind", "notation", "articulation"]
+              }
+            }
+          },
+          "required": ["timeSignature", "notes"]
+        },
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "measureId": {
+              "type": "string"
+            },
+            "beatOffset": {
+              "type": "string"
+            }
+          },
+          "required": ["measureId", "beatOffset"]
+        }
+      }
+    }
+  },
+  {
     "name": "updateTempoMap",
     "description": "Update default tempo and tempo points",
     "inputSchema": {
