@@ -104,8 +104,13 @@ void racesAndShutdown(const HummingbirdProfile& profile)
         audio.join();
     }
     {
-        PlaybackRuntime failing(stream, {profile, 48000, 0, 2, 16});
-        require(failing.commands().executeJson(start)["error"].isVoid(), "start with insufficient preroll");
+        ScoreStream failingStream(":memory:", converter.capabilities());
+        const auto failingId = failingStream.applyScoreBatch({AppendMeasures{{{"4/4", {
+            {"0/1", "1/1", "singleNote", "E1", "normal"},
+            {"1/1000", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted[0].id;
+        PlaybackRuntime failing(failingStream, {profile, 48000, 0, 2, 16});
+        require(failing.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+            failingId + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start with conflicting notes");
         eventually([&] { return !failing.lastError().empty(); }, "worker reports invalid scheduling");
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
@@ -424,6 +429,39 @@ void targetProfileScheduling()
     require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
             fallback["singleNoteRange"].isVoid(), "fallback does not advertise profile-only pitches");
 
+}
+
+void chordStartPreparation()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    for (const auto* chord : {"C", "G"})
+    {
+        ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 0, 2, 64});
+        const auto added = server.commands().executeJson(
+            std::string(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":")") +
+            chord + R"(","articulation":"strumDown"}]}]}]})");
+        const auto id = added["inserted"][0]["id"].toString().toStdString();
+        require(static_cast<int>(added["revision"]) == 1, "append chord for startup");
+        McpAdapter mcp(server.commands());
+        const auto start = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"startPlayback","arguments":{"position":{"measureId":")" +
+                                          id + R"(","beatOffset":"0/1"}}}})");
+        require(start && !static_cast<bool>(juce::JSON::parse(*start)["result"]["isError"]), "MCP accepts chord start");
+        std::array<RenderMidiEvent, 64> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] { return processedRender(*server.playback(), 9601, output, written, consumed) && consumed; },
+                   "render chord start");
+        bool selection = false, shape = false, trigger = false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            const auto& event = output[i];
+            selection |= event.role == MidiRole::selection && event.message == MidiMessage::noteOn && event.sampleOffset == 0;
+            shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 4800;
+            trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 9600;
+        }
+        require(server.playback()->lastError().empty() && selection && shape && trigger,
+                "chord starts with its full profile selection and shape lead");
+    }
 }
 
 void stoppedTempoPlayback()
@@ -838,6 +876,76 @@ void spanningAppendedWindows(const HummingbirdProfile& profile)
             output[0].sampleOffset == 72000, "future appended tempo controls held note end");
 }
 
+void waitingAppendUsesNotePreparation(HummingbirdProfile profile)
+{
+    profile.stageGap = 50ms;
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 9600, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before waiting");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 33600, output, written, consumed) && consumed == 33600; },
+               "render empty measure");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait at score end");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append single note");
+    eventually([&] { return processedRender(runtime, 2401, output, written, consumed) && consumed; },
+               "render appended note preparation");
+    require(runtime.lastError().empty() && consumed == 2401 && written == 3 &&
+            output[0].role == MidiRole::selection && output[0].sampleOffset == 0 &&
+            output[2].role == MidiRole::trigger && output[2].sampleOffset == 2400,
+            "waiting append uses the single-note action lead, not the larger startup margin");
+}
+
+void waitingAppendChordWithHeldVoice()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "2/1", "singleNote", "E3", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start held note");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 28800, output, written, consumed) && consumed == 28800; },
+               "render held note to waiting");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with held note");
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append chord after waiting");
+    eventually([&] { return processedRender(runtime, 33600, output, written, consumed) && consumed; },
+               "render chord continuation");
+    bool selection = false, shape = false, trigger = false;
+    for (std::size_t i = 0; i < written; ++i)
+    {
+        const auto& event = output[i];
+        selection |= event.role == MidiRole::selection && event.message == MidiMessage::noteOn && event.sampleOffset == 0;
+        shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 4800;
+        trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 9600;
+    }
+    require(runtime.lastError().empty() && consumed == 33600 && selection && shape && trigger,
+            "waiting chord uses its full action lead");
+    eventually([&] { return processedRender(runtime, 1, output, written, consumed) && written; },
+               "render held note ending");
+    bool heldEnd = false;
+    for (std::size_t i = 0; i < written; ++i)
+        heldEnd |= output[i].role == MidiRole::trigger && output[i].number == 64 &&
+                   output[i].message == MidiMessage::noteOff && output[i].sampleOffset == 0;
+    require(runtime.lastError().empty() && heldEnd, "waiting chord preparation extends the held voice equally");
+}
+
 void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t tempoEditAfter = 0,
                              bool heldVoice = false)
 {
@@ -889,7 +997,7 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
         require(runtime.lastError().empty() && triggered, "tempo edit preserves appended note");
         if (heldVoice)
         {
-            const auto remaining = tempoEditAfter == 24 ? 31944 : 31920;
+            const auto remaining = 31920;
             eventually([&] { return processedRender(runtime, remaining, output, written, consumed); },
                        "render retimed held note to score boundary");
             require(written == 0 && consumed == remaining, "retimed held note remains active");
@@ -905,16 +1013,16 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
     eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
                "render appended note");
     require(written == 3 && output[0].role == MidiRole::selection &&
-            output[0].message == MidiMessage::noteOn && output[0].sampleOffset == 48 &&
+            output[0].message == MidiMessage::noteOn && output[0].sampleOffset == 0 &&
             output[1].role == MidiRole::selection && output[1].message == MidiMessage::noteOff &&
-            output[1].sampleOffset == 96 && output[2].number == 41 &&
-            output[2].message == MidiMessage::noteOn && output[2].sampleOffset == 96,
+            output[1].sampleOffset == 48 && output[2].number == 41 &&
+            output[2].message == MidiMessage::noteOn && output[2].sampleOffset == 48,
             "appended note emits selection and trigger");
     if (heldVoice)
     {
-        eventually([&] { return processedRender(runtime, 23968, output, written, consumed); },
+        eventually([&] { return processedRender(runtime, 23920, output, written, consumed); },
                    "render up to held note end after append");
-        require(written == 0 && consumed == 23968, "held note continues through the score boundary");
+        require(written == 0 && consumed == 23920, "held note continues through the score boundary");
         eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
                    "render held note end after append");
         require(written == 2 && output[0].number == 40 && output[1].number == 41 &&
@@ -958,7 +1066,7 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
     require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
     eventually([&] {
-        return !runtime.lastError().empty() || processedRender(runtime, 73, output, written, consumed);
+        return !runtime.lastError().empty() || processedRender(runtime, 50, output, written, consumed);
     }, "finish preparation after second tempo edit");
     if (!runtime.lastError().empty()) std::cerr << "short held note failed: " << runtime.lastError() << '\n';
     require(runtime.lastError().empty(), "zero score remainder must not fail the tempo replan");
@@ -967,9 +1075,9 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     for (std::size_t i = 0; i < written; ++i)
     {
         released |= output[i].number == 40 && output[i].message == MidiMessage::noteOff &&
-                    output[i].sampleOffset == 72;
+                    output[i].sampleOffset == 49;
         triggered |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
-                     output[i].sampleOffset == 71;
+                     output[i].sampleOffset == 48;
     }
     require(released && triggered, "sub-sample held remainder survives repeated preparation tempo edits");
 }
@@ -1765,16 +1873,18 @@ int main(int argc, char** argv) try
     }
     if (argc == 2 && std::string(argv[1]) == "--waiting-append-onset")
     {
+        waitingAppendUsesNotePreparation(profile);
+        waitingAppendChordWithHeldVoice();
         waitingAppendAtBeatZero(profile);
         waitingAppendAtBeatZero(profile, 0, true);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--waiting-append-tempo")
     {
-        waitingAppendAtBeatZero(profile, 24);
-        waitingAppendAtBeatZero(profile, 64);
-        waitingAppendAtBeatZero(profile, 24, true);
-        waitingAppendAtBeatZero(profile, 64, true);
+        waitingAppendAtBeatZero(profile, 12);
+        waitingAppendAtBeatZero(profile, 32);
+        waitingAppendAtBeatZero(profile, 12, true);
+        waitingAppendAtBeatZero(profile, 32, true);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--waiting-append-short-voice")
@@ -1789,6 +1899,7 @@ int main(int argc, char** argv) try
     initialPausedAppend(profile);
     explicitMappingAndLegacyDatabase();
     targetProfileScheduling();
+    chordStartPreparation();
     stoppedTempoPlayback();
     stoppedTempoDensePlayback();
     denseLiveTempoPlayback();
@@ -1800,12 +1911,14 @@ int main(int argc, char** argv) try
     fractionalWaitingContinuation(profile, true);
     spanningReadAhead(profile);
     spanningAppendedWindows(profile);
+    waitingAppendUsesNotePreparation(profile);
+    waitingAppendChordWithHeldVoice();
     waitingAppendAtBeatZero(profile);
     waitingAppendAtBeatZero(profile, 0, true);
-    waitingAppendAtBeatZero(profile, 24);
-    waitingAppendAtBeatZero(profile, 64);
-    waitingAppendAtBeatZero(profile, 24, true);
-    waitingAppendAtBeatZero(profile, 64, true);
+    waitingAppendAtBeatZero(profile, 12);
+    waitingAppendAtBeatZero(profile, 32);
+    waitingAppendAtBeatZero(profile, 12, true);
+    waitingAppendAtBeatZero(profile, 32, true);
     tempoEditWithSubSampleHeldNote(profile);
     spanningSeek(profile);
     failedEditCapture(profile);

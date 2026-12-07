@@ -38,7 +38,8 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
 // The producer must publish only while the result revision remains current.
 // Pre-roll is supported for start/seek, initial append, waiting continuation,
 // and ledger replans that replace a partially rendered preparation.
-// Ledger replans add only missing MIDI lead time and freeze score time during it.
+// Start, waiting continuation and ledger replans add missing MIDI lead time
+// and freeze score time during it.
 // Initial append does not restore unplayed notes from stored earlier measures.
 // Ordinary continuation and tempoChange plans start at the fence. The tempoChange mode cannot derive retimes after waiting:
 // continuation must instead use a fenced snapshot of the actual voice ledger.

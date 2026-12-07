@@ -486,16 +486,10 @@ bool PlaybackRuntime::service()
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
             if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
-            TempoTimeline continuationTimeline(*snapshot, options_.sampleRate, waitingSamplePhase_);
-            auto firstOnset = options_.preRollSamples;
-            for (const auto& measure : snapshot->measures)
-                for (const auto& note : measure.data.notes)
-                {
-                    const auto onset = continuationTimeline.samplesBetween(
-                        firstPosition, {measure.id, note.beatOffset});
-                    firstOnset = std::min(firstOnset, onset);
-                }
-            const auto preRoll = options_.preRollSamples - firstOnset;
+            auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
+                stream_, converter_, firstPosition, options_.maxMeasures, options_.sampleRate, 0,
+                options_.maxEvents, PlanMode::waitingContinuation, waitingSamplePhase_));
+            const auto preRoll = plan->preRollSamples;
             retimes.assign(voices.begin(), voices.begin() + count);
             std::vector<PlannedVoiceEnd> heldEnds;
             for (auto& voice : retimes)
@@ -513,9 +507,6 @@ bool PlaybackRuntime::service()
                     heldEnds.push_back({voice.channel, voice.note, voice.remainingSamples, end.phase});
                 }
             }
-            auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-                stream_, converter_, firstPosition, options_.maxMeasures, options_.sampleRate, preRoll,
-                options_.maxEvents, PlanMode::waitingContinuation, waitingSamplePhase_));
             if (plan->revision != snapshot->revision || stream_.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
             plan->retimes = std::move(retimes);
