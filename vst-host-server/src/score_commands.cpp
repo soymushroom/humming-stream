@@ -193,19 +193,52 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "measures", V(list));
             put(result, "nextCursor", page.nextCursor ? text(*page.nextCursor) : V());
         }
-        else if (type == "applyScoreBatch")
+        else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
         {
-            fields(command, {"type", "operations", "expectedRevision", "memo"});
+            if (type == "applyScoreBatch") fields(command, {"type", "operations", "expectedRevision", "memo"});
+            else fields(command, {"type", "operations", "expectedRevision", "memo", "tempo"});
             auto ops = operations(property(command, "operations"));
             std::optional<std::string> memo;
             auto* obj = command.getDynamicObject();
             if (obj->hasProperty("memo")) memo = string(obj->getProperty("memo"));
             const auto revision = numberInteger(property(command, "expectedRevision"));
+            std::optional<TempoUpdate> tempo;
+            if (type == "applyScoreTempoBatch")
+            {
+                const auto t = property(command, "tempo");
+                fields(t, {"defaultBpm", "upsertPoints", "deletePoints"});
+                tempo = TempoUpdate{number(property(t, "defaultBpm")), {}, {}};
+                for (const auto& p : array(property(t, "upsertPoints")))
+                {
+                    fields(p, {"position", "bpm"});
+                    tempo->upsertPoints.push_back({position(property(p, "position")), number(property(p, "bpm"))});
+                }
+                for (const auto& p : array(property(t, "deletePoints")))
+                    tempo->deletePoints.push_back(position(p));
+            }
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            if (tempo && lease->guard.playbackActive)
+            {
+                if (tempo->defaultBpm != stream.getTempoMap().defaultBpm)
+                    throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
+                const auto next = playback.nextUnrenderedPosition();
+                const auto current = stream.getMeasure(next.measureId);
+                const auto check = [&](const ScorePosition& target) {
+                    const auto measure = stream.getMeasure(target.measureId);
+                    int offsetOrder;
+                    try { offsetOrder = compareOffsets(target.beatOffset, next.beatOffset); }
+                    catch (const std::invalid_argument&) { throw ScoreError("InvalidPosition", "invalid tempo position"); }
+                    if (measure.orderKey < current.orderKey ||
+                        (measure.orderKey == current.orderKey && offsetOrder < 0))
+                        throw ScoreError("PlaybackConflict", "cannot edit a rendered tempo position");
+                };
+                for (const auto& point : tempo->upsertPoints) check(point.position);
+                for (const auto& point : tempo->deletePoints) check(point);
+            }
             playback.beforeScoreChange();
-            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo));
+            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo));
             playback.scoreChanged();
             std::size_t insertedIndex = 0;
             for (const auto& operation : ops)

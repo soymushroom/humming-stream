@@ -49,6 +49,90 @@ public:
 int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        ScoreStream repairStream(":memory:", capabilities);
+        FakePlayback repairPlayback;
+        ScoreCommands repairApi(repairStream, capabilities, repairPlayback);
+        auto callRepair = [&](const std::string& command) { return repairApi.executeJson(command); };
+        auto initial = callRepair(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"old","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto repairId = initial["inserted"][0]["id"].toString().toStdString();
+        callRepair(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"3/1"},"bpm":100}],"deletePoints":[]})");
+        auto repaired = callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"memo":"repair","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"1/1"},"bpm":110}],"deletePoints":[{"measureId":")" + repairId + R"(","beatOffset":"3/1"}]}})");
+        require(static_cast<int>(repaired["revision"]) == 3, "combined edit repairs score and tempo in one revision");
+        const auto measure = callRepair(R"({"type":"getMeasure","measureId":")" + repairId + R"("})");
+        const auto tempo = callRepair(R"({"type":"getTempoMap"})");
+        require(measure["measure"]["timeSignature"] == "2/4" && measure["measure"]["memo"] == "repair" &&
+                static_cast<int>(tempo["revision"]) == 3 && static_cast<int>(tempo["defaultBpm"]) == 90 &&
+                tempo["points"].getArray()->size() == 1 && tempo["points"][0]["position"]["beatOffset"] == "1/1",
+                "combined repair exposes final score, memo and tempo");
+        const auto command = [&](const char* revision, const char* signature, const char* bpm, const char* offset) {
+            return std::string(R"({"type":"applyScoreTempoBatch","expectedRevision":)") + revision +
+                R"(,"memo":"must rollback","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+                repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":")" + signature +
+                R"(","notes":[]}]}],"tempo":{"defaultBpm":)" + bpm +
+                R"(,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":")" +
+                offset + R"("},"bpm":100}],"deletePoints":[]}})";
+        };
+        require(callRepair(command("2", "3/4", "80", "1/1"))["error"]["code"] == "RevisionConflict",
+                "combined edit rejects stale revision");
+        require(callRepair(command("3", "3/4", "0", "1/1"))["error"]["code"] == "InvalidTempo",
+                "combined edit rejects invalid tempo");
+        require(callRepair(command("3", "3/4", "80", "4/1"))["error"]["code"] == "InvalidPosition",
+                "combined edit rejects invalid tempo position");
+        require(callRepair(command("3", "0/4", "80", "1/1"))["error"].getDynamicObject() != nullptr,
+                "combined edit rejects invalid score");
+        const auto invalidNote = callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":3,"memo":"invalid","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}],"tempo":{"defaultBpm":80,"upsertPoints":[],"deletePoints":[]}})");
+        require(invalidNote["error"]["code"] == "InvalidScore", "combined edit rejects invalid notes");
+        require(callRepair(R"({"type":"applyScoreTempoBatch","requestId":"x","expectedRevision":3,"operations":[],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})")["error"]["code"] == "InvalidArgument",
+                "combined payload rejects requestId");
+        repairPlayback.guard = {repairId, true};
+        repairPlayback.next = {repairId, "1/1"};
+        require(callRepair(command("3", "3/4", "90", "1/1"))["error"]["code"] == "PlaybackConflict",
+                "combined edit rejects started measures");
+        require(callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"0/1"},"bpm":100}],"deletePoints":[]}})")["error"]["code"] == "PlaybackConflict",
+                "combined edit rejects rendered tempo positions");
+        repairPlayback.guard = {};
+        const auto unchanged = callRepair(R"({"type":"getMeasure","measureId":")" + repairId + R"("})");
+        const auto unchangedTempo = callRepair(R"({"type":"getTempoMap"})");
+        require(unchanged["measure"]["timeSignature"] == "2/4" && unchanged["measure"]["memo"] == "repair" &&
+                static_cast<int>(unchangedTempo["revision"]) == 3 &&
+                static_cast<int>(unchangedTempo["defaultBpm"]) == 90 &&
+                unchangedTempo["points"].getArray()->size() == 1,
+                "rejected combined edits roll back score, tempo, memo and revision");
+        McpAdapter repairMcp(repairApi);
+        auto rpcAnswer = repairMcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":95,"upsertPoints":[],"deletePoints":[]}}}})");
+        const auto rpcResult = juce::JSON::parse(*rpcAnswer);
+        const auto rpcPayload = juce::JSON::parse(rpcResult["result"]["content"][0]["text"].toString());
+        require(!static_cast<bool>(rpcResult["result"]["isError"]) &&
+                static_cast<int>(rpcPayload["revision"]) == 4 && rpcPayload["inserted"].getArray()->size() == 1 &&
+                static_cast<int>(callRepair(R"({"type":"getTempoMap"})")["defaultBpm"]) == 95,
+                "MCP applies both components and returns one revision");
+    }
+    {
+        StorageOptions options;
+        options.maxHotBytes = 1;
+        ScoreStream limited(":memory:", capabilities, options);
+        FakePlayback limitedPlayback;
+        ScoreCommands limitedApi(limited, capabilities, limitedPlayback);
+        const auto failure = limitedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":0,"memo":"not saved","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":95,"upsertPoints":[],"deletePoints":[]}})");
+        const auto score = limitedApi.executeJson(R"({"type":"listMeasures","limit":10})");
+        const auto tempo = limitedApi.executeJson(R"({"type":"getTempoMap"})");
+        require(failure["error"]["code"] == "StorageLimitReached" &&
+                score["measures"].getArray()->isEmpty() && static_cast<int>(tempo["revision"]) == 0 &&
+                static_cast<int>(tempo["defaultBpm"]) != 95,
+                "storage failure rolls back both components and memo");
+    }
+    {
+        ScoreStream staged(":memory:", capabilities);
+        FakePlayback stagedPlayback;
+        ScoreCommands stagedApi(staged, capabilities, stagedPlayback);
+        const auto initial = stagedApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto id = initial["inserted"][0]["id"].toString().toStdString();
+        const auto result = stagedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})");
+        require(static_cast<int>(result["revision"]) == 2 &&
+                stagedApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"]["notes"][0]["duration"] == "1/1",
+                "combined edit validates final notes instead of intermediate replacements");
+    }
     ScoreStream stream(":memory:", capabilities);
     FakePlayback playback;
     ScoreCommands api(stream, capabilities, playback);
@@ -142,6 +226,13 @@ int main()
     require(answer && juce::JSON::parse(*answer)["result"]["tools"].isArray(), "MCP tools list");
     const auto toolsResponse = juce::JSON::parse(*answer);
     const auto listedTools = toolsResponse["result"]["tools"].getArray();
+    const auto combinedTool = std::find_if(listedTools->begin(), listedTools->end(), [](const auto& tool) {
+        return tool["name"] == "applyScoreTempoBatch";
+    });
+    require(combinedTool != listedTools->end() &&
+            !static_cast<bool>((*combinedTool)["inputSchema"]["additionalProperties"]) &&
+            (*combinedTool)["inputSchema"]["properties"]["tempo"]["type"] == "object",
+            "MCP lists strict combined edit schema");
     const auto applyTool = std::find_if(listedTools->begin(), listedTools->end(), [](const auto& tool) {
         return tool["name"] == "applyScoreBatch";
     });
@@ -237,6 +328,42 @@ int main()
             "memo must be a string and invalid input does not write");
 
     require(ix::initNetSystem(), "network initialization");
+    {
+        ScoreStream wsStream(":memory:", capabilities);
+        FakePlayback wsPlayback;
+        ScoreCommands wsApi(wsStream, capabilities, wsPlayback);
+        const auto port = ix::getFreePort();
+        LocalApi server(wsApi, port);
+        require(port > 0 && server.start(), "bind combined-edit websocket");
+        ix::WebSocket client;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool opened = false, received = false;
+        std::string reply;
+        client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+        client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+            std::lock_guard lock(mutex);
+            if (message->type == ix::WebSocketMessageType::Open) opened = true;
+            if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+            cv.notify_all();
+        });
+        client.start();
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return opened; }), "combined websocket connection");
+        }
+        client.sendText(R"({"type":"applyScoreTempoBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"3/4","notes":[]}]}],"tempo":{"defaultBpm":88,"upsertPoints":[],"deletePoints":[]}})");
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }), "combined websocket response");
+        }
+        const auto response = juce::JSON::parse(reply);
+        require(static_cast<int>(response["revision"]) == 1 && response["inserted"].getArray()->size() == 2 &&
+                static_cast<int>(wsApi.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 88,
+                "websocket commits multiple measures and tempo atomically");
+        client.stop();
+    }
     {
         const auto port = ix::getFreePort();
         require(port > 0, "obtain test port");

@@ -18,6 +18,7 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedTools = [
   "applyScoreBatch",
+  "applyScoreTempoBatch",
   "updateTempoMap",
   "listMeasures",
   "getMeasure",
@@ -139,6 +140,11 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
     assert.deepEqual(listed.tools, sourceSchema);
     const argumentsByTool = {
       applyScoreBatch: { expectedRevision: 0, operations: [] },
+      applyScoreTempoBatch: {
+        expectedRevision: 0,
+        operations: [{ op: "appendMeasures", measures: [{ timeSignature: "4/4", notes: [] }] }],
+        tempo: { defaultBpm: 120, upsertPoints: [], deletePoints: [] },
+      },
       updateTempoMap: {
         defaultBpm: 120,
         expectedRevision: 0,
@@ -179,7 +185,9 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
       [...expectedTools, "applyScoreBatch"],
     );
     for (const command of host.commands.filter(({ type }) =>
-      ["applyScoreBatch", "updateTempoMap", "setPlaybackTempo"].includes(type),
+      ["applyScoreBatch", "applyScoreTempoBatch", "updateTempoMap", "setPlaybackTempo"].includes(
+        type,
+      ),
     )) {
       assert.equal(Object.hasOwn(command, "requestId"), false);
     }
