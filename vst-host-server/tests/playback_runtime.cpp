@@ -57,6 +57,415 @@ bool processedRender(PlaybackRuntime& runtime, std::uint32_t frames, std::span<R
     return true;
 }
 
+void futureRangeConflict(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto inserted = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"3999/1000", "1/1", "singleNote", "F1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "G1", "normal"}}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    require(call("startPlayback", R"({"position":{"measureId":")" + inserted[0].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "range start accepted");
+    juce::var status;
+    eventually([&] {
+        status = call("getPlaybackStatus", "{}");
+        return !status["lastError"].isVoid();
+    }, "future range conflict reported before playback");
+    const auto details = status["lastError"]["details"];
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+            status["lastError"]["position"]["measureId"] == juce::String(inserted[2].id) &&
+            status["lastError"]["position"]["beatOffset"] == "0/1" &&
+            details.getArray() && details.getArray()->size() == 2 &&
+            details[0]["measureId"] == juce::String(inserted[1].id) &&
+            details[1]["measureId"] == juce::String(inserted[2].id) &&
+            details[0]["beatOffset"] == "3999/1000" && details[1]["beatOffset"] == "0/1" &&
+            details[0]["reason"] == "overlapping MIDI selection sequences" &&
+            details[1]["reason"] == details[0]["reason"] &&
+            static_cast<int>(details[0]["requiredIntervalSamples"]) == 48 &&
+            static_cast<int>(details[1]["actualIntervalSamples"]) == 24,
+            "future conflict identifies both notes");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    processedRender(runtime, 128, output, written, consumed);
+    require(written == 0, "future conflict emits no planned MIDI");
+    require(call("startPlayback", R"({"position":{"measureId":")" + inserted[2].id +
+                 R"(","beatOffset":"0/1"}})")["error"]["code"] == "InvalidPlaybackState",
+            "failure remains latched");
+    require(call("stopPlayback", "{}")["error"].isVoid(), "explicit stop accepted");
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return call("getPlaybackStatus", "{}")["lastError"].isVoid();
+    }, "explicit stop completes before clearing failure");
+    require(call("startPlayback", R"({"position":{"measureId":")" + inserted[2].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start beyond past conflict");
+    bool noteOn = false;
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            noteOn |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn &&
+                      output[i].number == 43;
+        return noteOn;
+    }, "past conflict does not prevent rendering the selected range");
+    require(call("skipPlayback", R"({"direction":"previous","measureCount":1})")["error"].isVoid(),
+            "MCP seek accepted");
+    eventually([&] {
+        status = call("getPlaybackStatus", "{}");
+        return !status["lastError"].isVoid();
+    }, "MCP seek detects future conflict");
+    require(status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+            status["lastError"]["details"][0]["measureId"] == juce::String(inserted[1].id) &&
+            status["lastError"]["details"][1]["measureId"] == juce::String(inserted[2].id),
+            "MCP seek identifies conflicting notes");
+}
+
+void websocketSeekRange(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "5/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    require(ix::initNetSystem(), "initialize seek websocket");
+    const auto port = ix::getFreePort();
+    LocalApi server(runtime.commands(), port);
+    require(port > 0 && server.start(), "start seek websocket");
+    ix::WebSocket client;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool opened = false, received = false;
+    std::string reply;
+    client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+    client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+    client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+        std::lock_guard lock(mutex);
+        if (message->type == ix::WebSocketMessageType::Open) opened = true;
+        if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+        cv.notify_all();
+    });
+    client.start();
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 15s, [&] { return opened; }), "seek websocket connected");
+    }
+    const auto call = [&](const std::string& command) {
+        {
+            std::lock_guard lock(mutex);
+            received = false;
+        }
+        client.sendText(command);
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 15s, [&] { return received; }), "seek websocket reply");
+        return juce::JSON::parse(reply);
+    };
+    require(call(R"({"type":"startPlayback","position":{"measureId":")" + measures[0].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "websocket conflicting start accepted");
+    juce::var status;
+    eventually([&] {
+        status = call(R"({"type":"getPlaybackStatus"})");
+        return !status["lastError"].isVoid();
+    }, "websocket start reports conflict");
+    require(status["lastError"]["code"] == "PlaybackScheduleConflict", "websocket start conflict code");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    processedRender(runtime, 128, output, written, consumed);
+    require(written == 0, "websocket failed start emits no MIDI");
+    require(call(R"({"type":"stopPlayback"})")["error"].isVoid(), "acknowledge websocket start failure");
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return call(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+    }, "websocket start failure acknowledged");
+    require(call(R"({"type":"startPlayback","position":{"measureId":")" + measures[1].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "websocket start beyond conflict");
+    eventually([&] {
+        return processedRender(runtime, 128, output, written, consumed) &&
+               written && output[written - 1].message == MidiMessage::noteOn;
+    }, "render note before websocket seek");
+    require(call(R"({"type":"skipPlayback","direction":"previous","measureCount":1})")["error"].isVoid(),
+            "websocket seek accepted");
+    eventually([&] {
+        status = call(R"({"type":"getPlaybackStatus"})");
+        return !status["lastError"].isVoid();
+    }, "websocket seek reports future same-key conflict");
+    const auto details = status["lastError"]["details"];
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+            status["lastError"]["position"]["measureId"] == juce::String(measures[1].id) &&
+            status["lastError"]["position"]["beatOffset"] == "0/1" &&
+            details.getArray() && details.getArray()->size() == 2 &&
+            details[0]["measureId"] == juce::String(measures[0].id) &&
+            details[1]["measureId"] == juce::String(measures[1].id) &&
+            static_cast<int>(details[0]["requiredIntervalSamples"]) == 120000 &&
+            static_cast<int>(details[1]["actualIntervalSamples"]) == 96000,
+            "websocket exposes both notes and intervals");
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            require(output[i].message != MidiMessage::noteOn, "failed seek emits no planned note-on");
+        return true;
+    }, "failed seek cleanup");
+    require(call(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop after failed websocket seek");
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        return call(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+    }, "websocket stop settles");
+    const auto repair = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        measures[1].id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(repair["revision"]) == 2, "repair after failure");
+    require(call(R"({"type":"startPlayback","position":{"measureId":")" + measures[0].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "restart repaired score");
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn) return true;
+        return false;
+    }, "repaired score reaches renderer");
+    client.stop();
+    server.stop();
+    ix::uninitNetSystem();
+}
+
+void futureRangeCapacity(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    StorageOptions options;
+    options.maxReadAheadBytes = 4096;
+    ScoreStream stream(":memory:", converter.capabilities(), options);
+    MeasureData dense{"4/4", {}};
+    for (int i = 0; i < 100; ++i)
+        dense.notes.push_back({"0/1", "1/1", "singleNote", "E1", "normal"});
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}, dense}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    require(call("startPlayback", R"({"position":{"measureId":")" + measures[0].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "capacity test start accepted");
+    juce::var status;
+    eventually([&] {
+        status = call("getPlaybackStatus", "{}");
+        return !status["lastError"].isVoid();
+    }, "future range capacity failure reported");
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "ReadAheadLimitReached" &&
+            static_cast<int>(status["lastError"]["revision"]) == 1,
+            "future capacity failure retains snapshot revision");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    processedRender(runtime, 128, output, written, consumed);
+    require(written == 0, "future capacity failure emits no planned MIDI");
+}
+
+void futureRangeProfile(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {{"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted;
+    profile.singleMaxPitch = 40;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    require(call("startPlayback", R"({"position":{"measureId":")" + measures[0].id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "changed profile start accepted");
+    juce::var status;
+    eventually([&] {
+        status = call("getPlaybackStatus", "{}");
+        return !status["lastError"].isVoid();
+    }, "changed profile rejects future unsupported note");
+    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
+            static_cast<int>(status["lastError"]["revision"]) == 1 &&
+            status["lastError"]["position"]["measureId"] == juce::String(measures[1].id) &&
+            status["lastError"]["position"]["beatOffset"] == "1/1" &&
+            static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
+            "changed profile reports original note and position");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    processedRender(runtime, 128, output, written, consumed);
+    require(written == 0, "changed profile emits no failed-plan MIDI");
+}
+
+void pastRangeIsIgnored(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "4/1", "singleNote", "E1", "normal"},
+        {"1/1", "3/1", "singleNote", "E1", "normal"},
+        {"2/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"startPlayback","arguments":{"position":{"measureId":")" +
+                                         id + R"(","beatOffset":"2/1"}}}})");
+    require(juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString())["error"].isVoid(),
+            "start after same-measure conflict accepted");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed) || !consumed) return false;
+        int triggers = 0;
+        for (std::size_t i = 0; i < written; ++i)
+            if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn) ++triggers;
+        require(triggers == 1, "only the selected note sounds, not spanning past notes");
+        return true;
+    }, "render after same-measure past conflict");
+}
+
+void fixedStartPhase(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"49/2400000", "1/1000", "singleNote", "E1", "normal"},
+        {"4889/2400000", "1/1000", "singleNote", "F1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"startPlayback","arguments":{"position":{"measureId":")" +
+                                         id + R"(","beatOffset":"0/1"}}}})");
+    require(juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString())["error"].isVoid(),
+            "fractional start accepted");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] {
+        if (!processedRender(runtime, 256, output, written, consumed) || !consumed) return false;
+        int triggers = 0;
+        for (std::size_t i = 0; i < written; ++i)
+            if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn) ++triggers;
+        if (triggers != 2)
+            std::cerr << "phase status: " << juce::JSON::toString(runtime.commands().executeJson(
+                R"({"type":"getPlaybackStatus"})")) << '\n';
+        require(triggers == 2, "safe selected start phase renders both notes");
+        return true;
+    }, "safe selected start phase is not rejected for a different seek phase");
+}
+
+void futureRangeReadFailure(const HummingbirdProfile& profile)
+{
+    namespace fs = std::filesystem;
+    const auto directory = fs::path("range_archive_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    StorageOptions options;
+    options.archiveDirectory = directory.string();
+    HummingbirdMidi converter(profile);
+    {
+        ScoreStream stream(":memory:", converter.capabilities(), options);
+        const auto old = stream.applyScoreBatch({AppendMeasures{{
+            {"4/4", {}}, {"4/4", {}}}}}, 0).inserted;
+        stream.archiveBefore(old[1].id);
+        const auto first = stream.applyScoreBatch({InsertMeasuresBefore{old[0].id, {
+            {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 1).inserted[0].id;
+        require(fs::remove(fs::directory_iterator(directory)->path()), "remove future archive segment");
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+        McpAdapter mcp(runtime.commands());
+        const auto call = [&](const std::string& name, const std::string& args) {
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                                 name + R"(","arguments":)" + args + "}}");
+            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        };
+        require(call("startPlayback", R"({"position":{"measureId":")" + first +
+                     R"(","beatOffset":"0/1"}})")["error"].isVoid(), "read failure start accepted");
+        juce::var status;
+        eventually([&] {
+            status = call("getPlaybackStatus", "{}");
+            return !status["lastError"].isVoid();
+        }, "future archive read failure reported");
+        require(status["state"] == "Stopped" && status["lastError"]["code"] == "StorageError" &&
+                static_cast<int>(status["lastError"]["revision"]) == 2,
+                "future read failure retains snapshot revision");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        processedRender(runtime, 128, output, written, consumed);
+        require(written == 0, "future read failure emits no planned MIDI");
+    }
+    fs::remove(directory);
+}
+
+void invalidSavedTempoPosition(const HummingbirdProfile& profile)
+{
+    namespace fs = std::filesystem;
+    HummingbirdMidi converter(profile);
+    for (const auto& [resolveEnd, offset] : {
+             std::pair{false, "5/1"}, std::pair{true, "5/1"}, std::pair{true, "bad"}})
+    {
+        const auto path = fs::path("tempo_position_" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".sqlite");
+        {
+            ScoreStream stream(path.string(), converter.capabilities());
+            const auto firstNotes = resolveEnd
+                ? std::vector<ScoreNote>{{"0/1", "8/1", "singleNote", "E1", "normal"},
+                                         {"1/1", "1/1", "singleNote", "E1", "normal"}}
+                : std::vector<ScoreNote>{{"0/1", "1/1", "singleNote", "E1", "normal"}};
+            const auto measures = stream.applyScoreBatch({AppendMeasures{{
+                {"4/4", firstNotes}, {"4/4", {}}}}}, 0).inserted;
+            sqlite3* db = nullptr;
+            require(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK, "open tempo fixture");
+            sqlite3_stmt* insert = nullptr;
+            require(sqlite3_prepare_v2(db, "INSERT INTO tempo_points VALUES(?,?,?)", -1, &insert, nullptr) == SQLITE_OK &&
+                    sqlite3_bind_text(insert, 1, measures[1].id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_text(insert, 2, offset, -1, SQLITE_STATIC) == SQLITE_OK &&
+                    sqlite3_bind_double(insert, 3, 120) == SQLITE_OK && sqlite3_step(insert) == SQLITE_DONE,
+                    "insert invalid saved tempo position");
+            if (std::string(offset) == "bad")
+            {
+                require(sqlite3_reset(insert) == SQLITE_OK &&
+                        sqlite3_bind_text(insert, 2, "0/1", -1, SQLITE_STATIC) == SQLITE_OK &&
+                        sqlite3_step(insert) == SQLITE_DONE, "insert valid tempo before malformed point");
+            }
+            sqlite3_finalize(insert);
+            sqlite3_close(db);
+            PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+            McpAdapter mcp(runtime.commands());
+            const auto call = [&](const std::string& name, const std::string& args) {
+                const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                                     name + R"(","arguments":)" + args + "}}");
+                return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            };
+            require(call("startPlayback", R"({"position":{"measureId":")" + measures[0].id +
+                         R"(","beatOffset":"0/1"}})")["error"].isVoid(), "invalid tempo start accepted");
+            juce::var status;
+            eventually([&] {
+                status = call("getPlaybackStatus", "{}");
+                return !status["lastError"].isVoid();
+            }, "invalid saved tempo fails asynchronously");
+            if (status["lastError"]["position"].isVoid())
+                std::cerr << "invalid tempo status: " << juce::JSON::toString(status) << '\n';
+            require(status["state"] == "Stopped" && status["lastError"]["code"] == "InvalidScore" &&
+                    static_cast<int>(status["lastError"]["revision"]) == 1 &&
+                    status["lastError"]["position"]["measureId"] == juce::String(measures[1].id) &&
+                    status["lastError"]["position"]["beatOffset"] == juce::String(offset),
+                    "invalid saved tempo exposes its exact position");
+            std::array<RenderMidiEvent, 16> output{};
+            std::size_t written = 0;
+            std::uint32_t consumed = 0;
+            processedRender(runtime, 128, output, written, consumed);
+            require(written == 0, "invalid saved tempo emits no MIDI");
+        }
+        fs::remove(path);
+    }
+}
+
 void racesAndShutdown(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -1656,7 +2065,7 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     ScoreStream stream(":memory:", fullConverter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"4/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     auto& commands = runtime.commands();
@@ -1671,6 +2080,8 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
                "render active voice");
     require(written == 3 && output[2].number == 40 && output[2].message == MidiMessage::noteOn,
             "voice remains active at window end");
+    stream.applyScoreBatch({ReplaceMeasureRange{batch.inserted[1].id, 1, {
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     runtime.acknowledgeProcessed(initialReceipt);
     eventually([&] { return !runtime.lastError().empty(); }, "unsupported continuation fails");
     McpAdapter mcp(commands);
@@ -1825,7 +2236,7 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
     ScoreStream stream(":memory:", converter.capabilities());
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"4/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     auto& commands = runtime.commands();
@@ -1837,6 +2248,8 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
     std::uint32_t consumed = 0;
     std::uint64_t receipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate first note");
+    stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     if (!skipWhileInFlight)
     {
         runtime.acknowledgeProcessed(receipt);
@@ -1860,7 +2273,7 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
     ScoreStream stream(":memory:", converter.capabilities());
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"4/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     auto& commands = runtime.commands();
@@ -1875,24 +2288,21 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
     eventually([&] {
         return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
     }, "position before paused skip is confirmed");
+    stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before skip");
     require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
             "paused skip is accepted");
-    const auto paused = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(paused["state"] == "Paused" && paused["lastError"].isVoid() &&
-            paused["position"]["measureId"] == juce::String(measures.inserted[1].id) &&
-            paused["position"]["beatOffset"] == "0/1", "paused skip reports selected target without resuming");
-    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume skipped target");
     eventually([&] {
         processedRender(runtime, 128, output, written, consumed);
         for (std::size_t i = 0; i < written; ++i)
-            require(output[i].message != MidiMessage::noteOn, "failed resume emits no new notes");
+            require(output[i].message != MidiMessage::noteOn, "failed paused seek emits no new notes");
         return !runtime.lastError().empty();
-    }, "unsupported paused target fails on resume");
+    }, "unsupported paused target fails after seek");
     const auto failed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
     require(failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
             failed["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
-            failed["position"]["beatOffset"] == "1/750", "failed resume retains last processed position");
+            failed["position"]["beatOffset"] == "1/750", "failed seek retains last processed position");
 }
 
 void waitingRewindResumesFromSelectedPosition(const HummingbirdProfile& profile)
@@ -2107,7 +2517,7 @@ void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)
     ScoreStream stream(":memory:", converter.capabilities());
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"4/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     auto& commands = runtime.commands();
@@ -2119,6 +2529,8 @@ void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)
     std::uint32_t consumed = 0;
     std::uint64_t receipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate in-flight note");
+    stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
             "skip while block is in flight");
     require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop after skip");
@@ -2406,6 +2818,22 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--future-range")
+    {
+        futureRangeConflict(profile);
+        websocketSeekRange(profile);
+        futureRangeCapacity(profile);
+        futureRangeProfile(profile);
+        pastRangeIsIgnored(profile);
+        fixedStartPhase(profile);
+        futureRangeReadFailure(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--invalid-tempo-position")
+    {
+        invalidSavedTempoPosition(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")
     {
         startWithoutPastNotes(profile);
