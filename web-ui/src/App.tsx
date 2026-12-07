@@ -85,6 +85,15 @@ function App() {
     };
   }, []);
 
+  const [displayedMemo, setDisplayedMemo] = useState<{
+    sourceMeasureId: string;
+    text: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null>(null);
+  const projectMeasureIdentityRef = useRef<string | null>(null);
+  const lastPlaybackMeasureIdRef = useRef<string | null>(null);
+  const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -92,8 +101,74 @@ function App() {
     }
     return -1;
   }, [measures, status?.position]);
+  const currentMeasure = currentMeasureIndex >= 0 ? measures[currentMeasureIndex] : null;
   const currentPosition = status?.position ?? null;
   const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
+  const formatLocalDateTime = (value: string) =>
+    new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(value));
+
+  useEffect(() => {
+    if (!connected || !ready) return;
+
+    // The score API has no project ID, so use the complete measure-ID set.
+    const projectMeasureIdentity = measures
+      .map((measure) => measure.id)
+      .sort()
+      .join("\0");
+    if (
+      projectMeasureIdentityRef.current !== null &&
+      projectMeasureIdentityRef.current !== projectMeasureIdentity
+    ) {
+      setDisplayedMemo(null);
+      lastPlaybackMeasureIdRef.current = null;
+      lastPlaybackStateRef.current = null;
+    }
+    projectMeasureIdentityRef.current = projectMeasureIdentity;
+
+    if (!currentMeasure) return;
+    if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
+      lastPlaybackMeasureIdRef.current = currentMeasure.id;
+      lastPlaybackStateRef.current = status.state;
+      return;
+    }
+    const previousMeasureId = lastPlaybackMeasureIdRef.current;
+    const previousIndex = previousMeasureId
+      ? measures.findIndex((measure) => measure.id === previousMeasureId)
+      : -1;
+    const currentIndex = currentMeasureIndex;
+    let memoMeasure: Measure | null = null;
+    if (previousIndex < 0 || previousIndex === currentIndex) {
+      memoMeasure = currentMeasure.memo ? currentMeasure : null;
+    } else {
+      const step = currentIndex > previousIndex ? 1 : -1;
+      for (let index = previousIndex + step; index !== currentIndex + step; index += step) {
+        const measure = measures[index];
+        if (measure?.memo) memoMeasure = measure;
+      }
+    }
+    lastPlaybackMeasureIdRef.current = currentMeasure.id;
+    lastPlaybackStateRef.current = status?.state ?? null;
+    if (memoMeasure?.memo) {
+      const next = {
+        sourceMeasureId: memoMeasure.id,
+        text: memoMeasure.memo,
+        createdAt: memoMeasure.createdAt,
+        updatedAt: memoMeasure.updatedAt,
+      };
+      setDisplayedMemo((previous) =>
+        previous?.sourceMeasureId === next.sourceMeasureId &&
+        previous.text === next.text &&
+        previous.createdAt === next.createdAt &&
+        previous.updatedAt === next.updatedAt
+          ? previous
+          : next,
+      );
+    }
+  }, [connected, currentMeasure, currentMeasureIndex, measures, ready, status?.state]);
+
   const effectiveBpm = useMemo(() => {
     if (bpm === null || !currentPosition) return bpm;
     const positionIndex = measures.findIndex((measure) => measure.id === currentPosition.measureId);
@@ -533,6 +608,72 @@ function App() {
           <span className="summary-label">MEASURES</span>
           <strong>{measures.length}</strong>
         </div>
+      </section>
+
+      <section className="score-context" aria-label="小節の詳細">
+        <section className="context-panel measure-metadata" aria-label="現在小節の日時">
+          <h2>現在小節</h2>
+          {currentMeasure ? (
+            <dl>
+              <div>
+                <dt>小節ID</dt>
+                <dd className="current-measure-id">{currentMeasure.id}</dd>
+              </div>
+              <div>
+                <dt>小節作成日時</dt>
+                <dd>
+                  <time dateTime={currentMeasure.createdAt}>
+                    {formatLocalDateTime(currentMeasure.createdAt)}
+                  </time>
+                </dd>
+              </div>
+              <div>
+                <dt>小節更新日時</dt>
+                <dd>
+                  <time dateTime={currentMeasure.updatedAt}>
+                    {formatLocalDateTime(currentMeasure.updatedAt)}
+                  </time>
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p>再生位置がありません</p>
+          )}
+        </section>
+        {displayedMemo && (
+          <section
+            className="context-panel generation-memo"
+            aria-label="最後に表示した生成メモ"
+            aria-live="polite"
+          >
+            <header className="memo-header">
+              <h2>生成メモ</h2>
+              <dl className="memo-source">
+                <div>
+                  <dt>メモ小節ID</dt>
+                  <dd className="memo-source-id">{displayedMemo.sourceMeasureId}</dd>
+                </div>
+                <div>
+                  <dt>小節作成日時</dt>
+                  <dd>
+                    <time dateTime={displayedMemo.createdAt}>
+                      {formatLocalDateTime(displayedMemo.createdAt)}
+                    </time>
+                  </dd>
+                </div>
+                <div>
+                  <dt>小節更新日時</dt>
+                  <dd>
+                    <time dateTime={displayedMemo.updatedAt}>
+                      {formatLocalDateTime(displayedMemo.updatedAt)}
+                    </time>
+                  </dd>
+                </div>
+              </dl>
+            </header>
+            <p className="generation-memo-text">{displayedMemo.text}</p>
+          </section>
+        )}
       </section>
 
       <section className="score-panel" aria-label="スコア">

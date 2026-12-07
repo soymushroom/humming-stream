@@ -27,6 +27,7 @@ export type Measure = {
   orderKey: string;
   createdAt: string;
   updatedAt: string;
+  memo?: string;
   timeSignature: string;
   notes: MeasureNote[];
 };
@@ -122,6 +123,10 @@ export function normalizeMeasure(raw: unknown): Measure {
   ) {
     throw new Error("Invalid measure fields");
   }
+  const memo = value.memo;
+  if (memo !== undefined && typeof memo !== "string") {
+    throw new Error("Invalid measure memo");
+  }
   const time = beatsPerMeasure(value.timeSignature);
   const notes = value.notes.map((item): MeasureNote => {
     if (!item || typeof item !== "object") throw new Error("Invalid note");
@@ -159,6 +164,7 @@ export function normalizeMeasure(raw: unknown): Measure {
     orderKey: value.orderKey,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
+    ...(memo === undefined ? {} : { memo }),
     timeSignature: value.timeSignature,
     notes,
   };
