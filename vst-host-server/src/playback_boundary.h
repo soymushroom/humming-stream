@@ -90,6 +90,7 @@ private:
     std::optional<std::string> waitingTail_;
     std::optional<ScorePosition> waitingResumePosition_;
     bool waitingSkipCleanup_ = false;
+    std::optional<ScorePosition> pendingSeekValidation_;
     std::optional<ScorePosition> initialAppend_;
     std::function<void()> beforeChange_;
     std::function<void()> enqueueStop_;

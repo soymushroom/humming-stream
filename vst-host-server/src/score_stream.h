@@ -143,6 +143,8 @@ public:
     void archiveBefore(const std::string& beforeMeasureId);
     StorageMetrics storageMetrics();
     std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
+    void validatePlaybackRange(const ScorePosition& position, std::int64_t expectedRevision,
+                               const CandidateValidator& validator);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                 std::int64_t expectedRevision,
                                 const EditGuard& guard = {},

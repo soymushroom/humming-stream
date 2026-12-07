@@ -390,6 +390,18 @@ bool PlaybackRuntime::service()
     while (boundary_.takeNotice(notice)) {}
     const bool changed = boundary_.takeScoreChange();
     auto state = boundary_.control_.state();
+    if (boundary_.pendingSeekValidation_)
+    {
+        const auto position = *boundary_.pendingSeekValidation_;
+        const auto revision = stream_.revision();
+        const auto capabilities = stream_.compatibleCapabilities(converter_.capabilities());
+        const auto phase = boundary_.waitingTail_ ? waitingSamplePhase_ : "0/1";
+        stream_.validatePlaybackRange(position, revision,
+            [&](double bpm, const CandidateNext& next) {
+                validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate, position, phase);
+            });
+        boundary_.pendingSeekValidation_.reset();
+    }
     if (state == PlaybackState::Stopped)
     {
         boundary_.initialAppend_.reset();
@@ -502,6 +514,15 @@ bool PlaybackRuntime::service()
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
             if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
+            if (boundary_.waitingResumePosition_)
+            {
+                const auto capabilities = stream_.compatibleCapabilities(converter_.capabilities());
+                stream_.validatePlaybackRange(firstPosition, snapshot->revision,
+                    [&](double bpm, const CandidateNext& next) {
+                        validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate,
+                                              firstPosition, waitingSamplePhase_);
+                    });
+            }
             auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
                 stream_, converter_, firstPosition, options_.maxMeasures, options_.sampleRate, 0,
                 options_.maxEvents, PlanMode::waitingContinuation, waitingSamplePhase_));
@@ -574,6 +595,14 @@ bool PlaybackRuntime::service()
             const auto requestedPreRoll = restart ? options_.preRollSamples :
                 preparing ? static_cast<std::int64_t>(boundary_.preRoll_ - fence_.samples()) : 0;
             auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
+            if (restart)
+            {
+                const auto capabilities = stream_.compatibleCapabilities(converter_.capabilities());
+                stream_.validatePlaybackRange(position, snapshot->revision,
+                    [&](double bpm, const CandidateNext& next) {
+                        validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate, position);
+                    });
+            }
             const auto priorSamples = preparing ? renderer_.planSample() : 0;
             if (priorSamples > std::numeric_limits<std::int64_t>::max() - requestedPreRoll)
                 throw ScoreError("PlaybackLimitReached", "preparation exceeds sample range");

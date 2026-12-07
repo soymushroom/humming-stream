@@ -630,15 +630,34 @@ public:
     }
 
     void validateCandidate(const CandidateValidator& validator,
-                           const std::map<std::string, std::pair<std::size_t, std::size_t>>& inserted = {})
+                           const std::map<std::string, std::pair<std::size_t, std::size_t>>& inserted = {},
+                           std::optional<Key> start = std::nullopt)
     {
         if (!validator) return;
         Statement q(db, "SELECT bpm FROM tempo_default WHERE id=1");
         if (!q.step()) throw ScoreError("StorageError", "missing tempo default");
-        const auto bpm = q.real(0);
+        auto bpm = q.real(0);
+        if (start)
+        {
+            Statement prior(db,
+                "SELECT p.offset,p.bpm FROM tempo_points p JOIN measures m ON m.id=p.measure_id "
+                "WHERE m.order_key=(SELECT MAX(m2.order_key) FROM measures m2 "
+                "WHERE m2.order_key<? AND EXISTS(SELECT 1 FROM tempo_points p2 WHERE p2.measure_id=m2.id))");
+            prior.integer(1, *start);
+            std::string latest;
+            while (prior.step())
+            {
+                const auto offset = prior.text(0);
+                if (latest.empty() || compareOffsets(latest, offset) < 0)
+                {
+                    latest = offset;
+                    bpm = prior.real(1);
+                }
+            }
+        }
         CandidateNext next = [&](const std::optional<std::string>& after) -> std::optional<CandidateMeasure> {
             Statement ids(db, "SELECT id,order_key FROM measures WHERE order_key>? ORDER BY order_key LIMIT 1");
-            ids.integer(1, after ? parseKey(*after) : 0);
+            ids.integer(1, after ? parseKey(*after) : start ? *start - 1 : 0);
             if (!ids.step()) return std::nullopt;
             const auto id = ids.text(0);
             const auto limit = options.maxReadAheadBytes;
@@ -981,6 +1000,27 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         return result;
     }
     catch (...) { sqlite3_exec(impl->db, "ROLLBACK", nullptr, nullptr, nullptr); throw; }
+}
+
+void ScoreStream::validatePlaybackRange(const ScorePosition& position, std::int64_t expectedRevision,
+                                        const CandidateValidator& validator)
+{
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
+    const auto revision = impl->revision();
+    try
+    {
+        if (revision != expectedRevision) throw ScoreError("RevisionConflict", "score changed while preparing playback");
+        const auto start = impl->key(position.measureId);
+        impl->validateCandidate(validator, {}, start);
+        transaction.commit();
+    }
+    catch (const ScoreError& error)
+    {
+        auto annotated = error;
+        if (!annotated.revision) annotated.revision = revision;
+        throw annotated;
+    }
 }
 
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
