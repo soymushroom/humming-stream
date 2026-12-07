@@ -56,6 +56,30 @@ bool RealtimeMidi::detach() noexcept
     sample_ = 0;
     return true;
 }
+bool RealtimeMidi::canContinuePreparation(const MidiRenderPlan& plan) const noexcept
+{
+    if (!plan_) return false;
+    std::size_t count = 0;
+    while (count < plan.events_.size() && plan.events_[count].midi.sample < sample_) ++count;
+    if (count != next_) return false;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto& a = plan_->events_[i].midi;
+        const auto& b = plan.events_[i].midi;
+        if (a.role == MidiRole::trigger || a.sample != b.sample || a.message != b.message ||
+            a.role != b.role || a.channel != b.channel || a.number != b.number || a.value != b.value)
+            return false;
+    }
+    return true;
+}
+
+bool RealtimeMidi::continuePreparation(const MidiRenderPlan& plan) noexcept
+{
+    if (!canContinuePreparation(plan)) return false;
+    plan_ = &plan;
+    return true;
+}
+
 bool RealtimeMidi::cancelPending(std::span<RenderMidiEvent> output, std::size_t& written) noexcept
 {
     written = 0;

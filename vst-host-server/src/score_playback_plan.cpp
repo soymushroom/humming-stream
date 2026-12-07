@@ -138,7 +138,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
             }
         try
         {
-            if (ledgerChange)
+            if (ledgerChange || waitingContinuation || starting)
             {
                 const auto preparation = requiredMidiPreRoll(converter, notes, sampleRate);
                 preRollSamples = add(preRollSamples, preparation);

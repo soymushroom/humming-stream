@@ -153,11 +153,9 @@ int main() try
             ordinary.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData",
             "ordinary server does not pretend playback is available");
 
+    const auto prepared = prepareScorePlan(stream, converter, {id, "0/1"}, 2, 48000, 0, 16, PlanMode::startOrSeek);
+    require(prepared.preRollSamples == 48, "start derives missing preparation from MIDI actions");
     bool rejected = false;
-    try { prepareScorePlan(stream, converter, {id, "0/1"}, 2, 48000, 0, 16, PlanMode::startOrSeek); }
-    catch (const ScoreError& e) { rejected = e.code == "PlaybackScheduleConflict"; }
-    require(rejected, "insufficient preroll rejected");
-    rejected = false;
     try { prepareScorePlan(stream, converter, {id, "4/1"}, 2, 48000, 0, 8, PlanMode::continuation); }
     catch (const ScoreError& e) { rejected = e.code == "InvalidPosition"; }
     require(rejected, "out-of-measure position rejected even for continuation");
