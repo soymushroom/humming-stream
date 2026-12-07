@@ -42,7 +42,9 @@ public:
                 noteOn = true;
                 while (holdNoteOn) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (throwNoteOn) throw std::runtime_error("synthetic note-on failure");
+                noteOnReturned = true;
             }
+            if (message.isNoteOn() && message.getNoteNumber() == 41) laterNoteOn = true;
             if (message.isNoteOff() && message.getNoteNumber() == 40) release = true;
         }
         if (release)
@@ -98,7 +100,8 @@ public:
     std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> hold{false}, active{false}, onRenderThread{false}, validSetup{false}, raced{false};
     std::atomic<bool> throwNext{false};
-    std::atomic<bool> noteOn{false}, noteOffEntered{false}, noteOffReturned{false};
+    std::atomic<bool> noteOn{false}, noteOnReturned{false}, laterNoteOn{false};
+    std::atomic<bool> noteOffEntered{false}, noteOffReturned{false};
     std::atomic<bool> holdNoteOn{false}, holdNoteOff{false}, throwNoteOn{false}, throwNoteOff{false};
     std::atomic<bool> silentOutput{false};
     std::atomic<bool> holdState{false}, stateRunning{false}, stateEntered{false}, stateOverlap{false};
@@ -388,22 +391,48 @@ bool testPlaybackReceipt(bool failProcess)
     ScoreStream stream(":memory:", converter.capabilities());
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
         {"1/4", {{"0/1", "3/1", "singleNote", "E1", "normal"}}},
-        {"1/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"1/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
-    plugin.holdNoteOff = !failProcess;
+    plugin.holdNoteOn = true;
+    plugin.holdNoteOff = true;
     plugin.throwNoteOff = failProcess;
     PluginRender render(plugin, &runtime);
     render.start();
     const auto start = runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                           measures.inserted[0].id + R"(","beatOffset":"0/1"}})");
     bool ok = start["error"].isVoid();
-    ok &= waitFor([&] { return plugin.noteOn && !runtime.lastError().empty(); }, 6000);
+    const bool noteOnEntered = waitFor([&] { return plugin.noteOn.load(); }, 6000);
+    ok &= noteOnEntered && runtime.lastError().empty();
+    try
+    {
+        // Simulate a later storage change after preflight while the first NoteOn is in flight.
+        if (noteOnEntered)
+            stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
+                {"1/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
+    }
+    catch (...)
+    {
+        plugin.holdNoteOn = false;
+        plugin.holdNoteOff = false;
+        render.stop();
+        plugin.releaseResources();
+        throw;
+    }
+    plugin.holdNoteOn = false;
+    ok &= waitFor([&] { return plugin.noteOnReturned && !runtime.lastError().empty(); }, 6000);
     ok &= waitFor([&] { return plugin.noteOffEntered.load(); }, 6000);
+    const auto failed = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+    ok &= failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
+          static_cast<int>(failed["lastError"]["revision"]) == 2 &&
+          failed["lastError"]["details"][0]["measureId"] == juce::String(measures.inserted[1].id) &&
+          !plugin.noteOffReturned && !plugin.laterNoteOn;
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
-    ok &= !runtime.lastError().empty() && !runtime.shutdownReady();
+    ok &= runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"]["code"] == "UnsupportedNotation" &&
+          !plugin.noteOffReturned && !runtime.shutdownReady();
+    plugin.holdNoteOff = false;
     if (failProcess)
     {
         ok &= waitFor([&] {
@@ -416,8 +445,7 @@ bool testPlaybackReceipt(bool failProcess)
     }
     else
     {
-        plugin.holdNoteOff = false;
-        ok &= waitFor([&] { return plugin.noteOffReturned && runtime.lastError().empty(); }, 6000);
+        ok &= waitFor([&] { return plugin.noteOffReturned && runtime.lastError().empty() && runtime.shutdownReady(); }, 6000);
         const auto blocks = render.blocks();
         ok &= waitFor([&] { return render.blocks() > blocks; }) && !render.failed();
     }
