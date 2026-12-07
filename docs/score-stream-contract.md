@@ -48,9 +48,9 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - `getStorageMetrics()` はホット譜面・アーカイブの使用量と上限、先読み上限、DB/アーカイブ領域の空き容量と必要な最低空き容量を返します。
 - `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。
 - `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から適用し、テンポマップ上のその位置を追加または更新します。revision検証は他の書込みと共通です。
-- `startPlayback(position)` は指定ScorePositionから再生します。位置をまたぐノートは残りの長さで再開します。起動時に保存済み譜面を自動再生しません。
+- `startPlayback(position)` は指定ScorePositionから再生します。指定位置より前に始まったノートは再発音せず、指定位置ちょうどとそれ以降のノートを再生します。起動時に保存済み譜面を自動再生しません。
 - `pausePlayback()` は位置と発音中ノートを保持し、`resumePlayback()` はPaused時のみ受け付けます。再開時は新しいノートを再発音せず、位置をまたぐノートの残り時間を維持します。
-- `stopPlayback()` は発音中ノートを終了しStoppedへ遷移します。`skipPlayback(direction, measureCount)` は前後の1/4/8小節へ移動し、範囲外は端へクランプします。スキップ時は発音中ノートを終了し、移動先まで継続するノートを残り時間で再開します。Playingは再生を継続し、Paused/Stopped/WaitingForDataは各状態を維持します。
+- `stopPlayback()` は発音中ノートを終了しStoppedへ遷移します。`skipPlayback(direction, measureCount)` は前後の1/4/8小節へ移動し、範囲外は端へクランプします。スキップ時は発音中ノートを終了し、移動先より前に始まったノートは再発音しません。Playingは再生を継続し、Paused/Stopped/WaitingForDataは各状態を維持します。
 - 再生状態・skipの要求に `requestId` は含めず、これらは譜面revisionを変更しません。通常追記でWaitingForDataから再開するときは自動開始するため、直後に重ねてstartしません。
 - 状態は `Playing`、`Paused`、`Stopped`、`WaitingForData` です。ホストはSQLite、アーカイブ、ネットワークを再生スレッドから分離し、有限の先読みを使います。
 

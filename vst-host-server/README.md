@@ -79,7 +79,7 @@ it have stopped; schedule destruction and handoff teardown occur off the render
 thread. Publication and replacement also occur off the render thread.
 
 `PlaybackStateMachine` models control-thread state transitions and returns
-note-ending/restoration intentions. Its caller must resolve and validate
+note-ending intentions; start and skip do not restore earlier notes. Its caller must resolve and validate
 positions, supply actual append notifications, and apply those effects.
 
 `ScorePlaybackControl` is an isolated control-thread prototype using

@@ -31,7 +31,7 @@ int main()
     require(result["error"].isVoid(), "command starts");
     PlaybackNotice notice{};
     require(boundary.takeNotice(notice) && notice.state == PlaybackState::Playing &&
-            notice.endNotes && notice.restoreNotes, "render receives start");
+            notice.endNotes && !notice.restoreNotes, "render receives start without restoring notes");
 
     const std::array notes{TimedScoreNote{note, 96, 48096}};
     MidiSchedule schedule(converter, notes, 48000, 4);

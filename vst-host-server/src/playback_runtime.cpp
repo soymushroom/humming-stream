@@ -464,6 +464,17 @@ bool PlaybackRuntime::service()
     else if (boundary_.clock_ && state == PlaybackState::Playing)
         boundary_.synchronizeClock();
 
+    if (boundary_.waitingSkipCleanup_)
+    {
+        std::size_t written = 0;
+        if (!renderer_.render(PlaybackState::Stopped, 1, cleanup_, written))
+            throw ScoreError("PlaybackLimitReached", "cannot release MIDI keys after waiting skip");
+        cleanupCount_ = written;
+        waitingEndPhases_.clear();
+        boundary_.waitingSkipCleanup_ = false;
+        if (written) return false;
+    }
+
     if (boundary_.waitingTail_ && (changed || state == PlaybackState::WaitingForData))
     {
         const auto tail = *boundary_.waitingTail_;

@@ -110,6 +110,7 @@ void ScorePlaybackBoundary::failLocked(const ScoreError& error)
     pausedSeekPosition_ = false;
     waitingTail_.reset();
     waitingResumePosition_.reset();
+    waitingSkipCleanup_ = false;
     clock_.reset();
     if (fence_) fence_->suspend();
     stopSettled_.store(false, std::memory_order_release);
@@ -139,6 +140,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     pausedSeekPosition_ = false;
     waitingTail_.reset();
     waitingResumePosition_.reset();
+    waitingSkipCleanup_ = false;
     initialAppend_.reset();
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
@@ -169,6 +171,7 @@ void ScorePlaybackBoundary::stop()
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
     waitingResumePosition_.reset();
+    waitingSkipCleanup_ = false;
     initialAppend_.reset();
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     stopSettled_.store(false, std::memory_order_release);
@@ -186,7 +189,11 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.skip(direction, count);
     pausedSeekPosition_ = control_.state() == PlaybackState::Paused;
-    if (waitingTail_) waitingResumePosition_ = control_.position();
+    if (waitingTail_)
+    {
+        waitingResumePosition_ = control_.position();
+        waitingSkipCleanup_ = true;
+    }
     if (fence_) { fence_->suspend(); retireClockLocked(); }
     publish(effects);
 }

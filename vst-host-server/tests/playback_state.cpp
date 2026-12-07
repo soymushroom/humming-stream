@@ -21,11 +21,11 @@ int main()
     require(!p.pause(), "cannot pause twice");
     require(p.resume(effects) && !effects.endNotes && !effects.restoreNotes, "resume preserves notes");
     effects = p.skip({"b", "0/1"});
-    require(effects.endNotes && effects.restoreNotes && p.state() == PlaybackState::Playing, "playing skip");
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Playing, "playing skip");
     p.pause();
     effects = p.skip({"a", "0/1"});
     require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Paused, "paused skip");
-    require(p.resume(effects) && effects.restoreNotes, "restore skipped-to position on resume");
+    require(p.resume(effects) && !effects.restoreNotes, "resume skipped-to position without restoring notes");
     p.reachedEnd();
     require(p.state() == PlaybackState::WaitingForData, "end waits");
     effects = p.skip({"a", "0/1"});
@@ -45,7 +45,7 @@ int main()
     effects = p.skip({"b", "0/1"});
     require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Stopped, "stopped skip");
     effects = p.start({"a", "1/2"});
-    require(effects.endNotes && effects.restoreNotes && p.state() == PlaybackState::Playing &&
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Playing &&
             p.position()->beatOffset == "1/2", "start requests restoration");
     p.advance({"a", "1/1"});
     p.pause();
