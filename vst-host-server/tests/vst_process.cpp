@@ -998,7 +998,8 @@ instrumentId: hummingbird
 midi:
   channel: 5
   velocity: 100
-  stageGapMs: 100
+  stageGapMs: 50
+  chordStageGapMs: 100
   singleNoteMappings: {}
   chordShapeKeys: {shape1: 19}
   strumKeys: {fullDown: 40}

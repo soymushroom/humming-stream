@@ -1,0 +1,3 @@
+# Validate score scheduling against the active profile
+
+Score and tempo writes must leave the entire score schedulable against the active profile, with an atomic combined edit available for repairs; existing scores remain readable and are not rewritten when a different profile exposes conflicts. This trades more validation work and a required profile for preventing known playback conflicts from being saved. Playback validates the requested future range, while ordinary read-ahead boundaries preserve score timing; preparation after waiting or a live edit may hold score time because the required events were not available earlier.

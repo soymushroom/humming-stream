@@ -21,7 +21,9 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <limits>
 #include <new>
+#include <stdexcept>
 #include <thread>
 
 namespace
@@ -149,9 +151,14 @@ public:
         try
         {
             auto profile = humming::loadHummingbirdProfile(std::filesystem::path(profilePath.toWideCharPointer()));
-            const auto stages = profile.chordMappings.empty() ? 1 : 2;
-            const auto selectionSamples = static_cast<std::int64_t>(std::ceil(
-                static_cast<long double>(profile.stageGap.count()) * stages * 48000 / 1000000));
+            const auto preparationUs = (std::max)(
+                static_cast<long double>(profile.stageGap.count()),
+                profile.chordMappings.empty() ? 0.0L :
+                    static_cast<long double>(profile.chordStageGap.count()) * 2);
+            const auto requiredSamples = std::ceil(preparationUs * 48000 / 1000000);
+            if (requiredSamples >= static_cast<long double>((std::numeric_limits<std::int64_t>::max)()))
+                throw std::invalid_argument("MIDI pre-roll exceeds sample range");
+            const auto selectionSamples = static_cast<std::int64_t>(requiredSamples);
             playbackOptions_ = humming::PlaybackRuntimeOptions{
                 std::move(profile), 48000, std::max<std::int64_t>(4800, selectionSamples), 64, 4096};
             captureGate_ = std::make_unique<humming::CaptureGate>();
