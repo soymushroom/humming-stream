@@ -168,6 +168,21 @@ void serverInjection(const HummingbirdProfile& profile)
     {
         ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
         McpAdapter mcp(candidate.commands());
+        for (const auto* duration : {"1500000000000000/1", "144115188075855873/1"})
+        {
+            const auto response = mcp.handleLine(
+                R"({"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":")" +
+                std::string(duration) + R"(","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+            const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            require(payload["error"]["code"] == "PlaybackLimitReached" &&
+                    static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0 &&
+                    candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                    "MCP rejects an unrepresentably long overlapping note without committing");
+        }
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
         const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
         const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
         require(payload["error"]["code"] == "PlaybackScheduleConflict",

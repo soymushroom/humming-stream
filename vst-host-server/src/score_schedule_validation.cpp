@@ -14,6 +14,14 @@ using detail::Integer;
 
 BeatFraction zero() { return {Integer(0), Integer(1)}; }
 
+std::int64_t sampleCount(const Integer& value)
+{
+    if (value < Integer(0) ||
+        value > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
+        throw ScoreError("PlaybackLimitReached", "score duration exceeds sample range");
+    return value.toInt64();
+}
+
 BeatFraction samplesPerBeat(std::int64_t rate, double bpm)
 {
     if (!std::isfinite(bpm) || bpm <= 0) throw ScoreError("InvalidScore", "invalid saved tempo");
@@ -32,9 +40,7 @@ std::int64_t rounded(const BeatFraction& value)
 {
     auto result = value.n / value.d;
     if ((value.n % value.d) * Integer(2) >= value.d) ++result;
-    if (result > Integer(static_cast<juce::int64>(std::numeric_limits<std::int64_t>::max())))
-        throw ScoreError("PlaybackLimitReached", "score duration exceeds sample range");
-    return result.toInt64();
+    return sampleCount(result);
 }
 
 std::int64_t offsetSamples(std::chrono::microseconds offset, std::int64_t rate)
@@ -61,7 +67,7 @@ SampleInterval minimumSeparation(const BeatFraction& first, const BeatFraction& 
     const auto interval = second - first;
     auto whole = interval.n / interval.d;
     const auto remainder = BeatFraction(interval.n % interval.d, interval.d);
-    if (remainder.n.isZero()) return {whole.toInt64(), zero()};
+    if (remainder.n.isZero()) return {sampleCount(whole), zero()};
     const auto one = BeatFraction(Integer(1), Integer(1));
     const auto half = BeatFraction(Integer(1), Integer(2));
     const auto lower = first - latestOrigin;
@@ -74,21 +80,21 @@ SampleInterval minimumSeparation(const BeatFraction& first, const BeatFraction& 
         {
             const auto firstEnd = start + half - remainder;
             if (start <= upper && lower < firstEnd)
-                return {whole.toInt64(), first - (lower < start ? start : lower)};
+                return {sampleCount(whole), first - (lower < start ? start : lower)};
             const auto middle = start + half;
             if (middle <= upper && lower < start + one)
-                return {whole.toInt64(), first - (lower < middle ? middle : lower)};
+                return {sampleCount(whole), first - (lower < middle ? middle : lower)};
         }
         else
         {
             const auto middle = start + half;
             const auto end = start + one + half - remainder;
             if (middle <= upper && lower < end)
-                return {whole.toInt64(), first - (lower < middle ? middle : lower)};
+                return {sampleCount(whole), first - (lower < middle ? middle : lower)};
         }
     }
     ++whole;
-    return {whole.toInt64(), zero()};
+    return {sampleCount(whole), zero()};
 }
 
 SampleInterval maximumSeparation(const BeatFraction& first, const BeatFraction& second,
@@ -97,7 +103,7 @@ SampleInterval maximumSeparation(const BeatFraction& first, const BeatFraction& 
     const auto interval = second - first;
     auto whole = interval.n / interval.d;
     const auto remainder = BeatFraction(interval.n % interval.d, interval.d);
-    if (remainder.n.isZero()) return {whole.toInt64(), zero()};
+    if (remainder.n.isZero()) return {sampleCount(whole), zero()};
     const auto one = BeatFraction(Integer(1), Integer(1));
     const auto half = BeatFraction(Integer(1), Integer(2));
     const auto lower = first - latestOrigin;
@@ -111,18 +117,18 @@ SampleInterval maximumSeparation(const BeatFraction& first, const BeatFraction& 
             const auto begin = start + half - remainder;
             const auto end = start + half;
             if (begin <= upper && lower < end)
-                return {(++whole).toInt64(), first - (lower < begin ? begin : lower)};
+                return {sampleCount(++whole), first - (lower < begin ? begin : lower)};
         }
         else
         {
             if (start <= upper && lower < start + half)
-                return {(++whole).toInt64(), first - (lower < start ? start : lower)};
+                return {sampleCount(++whole), first - (lower < start ? start : lower)};
             const auto begin = start + one + half - remainder;
             if (begin <= upper && lower < start + one)
-                return {(++whole).toInt64(), first - (lower < begin ? begin : lower)};
+                return {sampleCount(++whole), first - (lower < begin ? begin : lower)};
         }
     }
-    return {whole.toInt64(), zero()};
+    return {sampleCount(whole), zero()};
 }
 }
 
