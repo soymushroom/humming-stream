@@ -10,6 +10,9 @@ and PCM stream. The host/API start-up and project-data safety instructions are
 in the [repository README](../README.md); current development commands are in
 [docs/development.md](../docs/development.md).
 
+Score and tempo writes require an active profile; see the
+[score/API contract](../docs/score-stream-contract.md) for validation and errors.
+
 The implementation notes below retain intermediate milestones and test
 observations. Statements describing a prototype as unwired or a feature as
 unimplemented refer to that particular component or earlier milestone, not to

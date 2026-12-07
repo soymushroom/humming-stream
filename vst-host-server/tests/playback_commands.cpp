@@ -77,7 +77,7 @@ int main()
     auto score = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"3/4", {}}, {"4/4", {}}}}}, 0);
     auto id0 = score.inserted[0].id, id1 = score.inserted[1].id, id2 = score.inserted[2].id;
     TestBoundary boundary(stream);
-    ScoreCommands api(stream, {}, boundary);
+    ScoreCommands api(stream, {}, boundary, nullptr, true);
     auto call = [&](const std::string& value) { return api.executeJson(value); };
     auto status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "WaitingForData" && status["position"].isVoid(), "startup does not replay");

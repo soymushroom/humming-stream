@@ -17,7 +17,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - `Measure { id: MeasureId, orderKey, timeSignature, notes, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
 - 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
 - `ScoreNote { beatOffset, duration, kind, notation, articulation }`。`kind` は `chord` または `singleNote`。`notation` はコード記号、または現行HummingbirdプロファイルのNormal Keyラベルです。単音ラベルは入力キー識別であり、実音の周波数や発音オクターブではありません。
-- 同一譜面のイベント時間は重なってもかまいません。これはスケジューラが重なるMIDIイベントを扱う契約であり、Kontakt上で音響的に同時発音する保証ではありません。
+- 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
@@ -34,7 +34,9 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 `applyScoreTempoBatch` の `tempo` は `{ defaultBpm, upsertPoints, deletePoints }` です。既存の `updateTempoMap` と同じ形式で、譜面操作とテンポ変更を同一revisionで確定します。削除、追加後のテンポ点を新しい拍子に対して検証するので、拍子変更と旧テンポ点の削除を同時に行えます。テンポ点は既存小節IDを指定し、同じ要求で新規生成されるIDは指定できません。応答は `applyScoreBatch` と同じ `revision` と `inserted` です。再生中のテンポ変更には `updateTempoMap` と同じ制約が適用されます。譜面・テンポ・メモのいずれかが拒否されると全変更が取り消されます。
 
-現在の書込み検証は小節の記譜とテンポ位置を対象とし、ADR 0002で予定された全譜面のMIDIスケジュール競合検証はまだ実装されていません。
+追加・挿入・置換、テンポ変更、両者の同時編集は、現在のプロファイルを使い、同一トランザクション内で候補の譜面全体を検証します。小節と先読み窓をまたぐ選択シーケンスと同一MIDIキーの競合を拒否し、ノートや選択時間を自動変更しません。既存譜面は読取り可能なまま保持し、現在のプロファイルで競合がなくなる修復だけを確定します。読取りは一小節ずつ有界に行い、読取り失敗や容量超過も書込み全体を拒否します。プロファイルがないscore-onlyサーバーは書込みを `PlaybackUnavailable` で拒否します。
+
+競合時は `PlaybackScheduleConflict` の `details` に両ノートの `noteIndex`、`beatOffset`、`reason`、`requiredIntervalSamples`、`actualIntervalSamples`、`sampleRate` を返します。保存済み小節は `measureId`、未保存小節は要求内の0始まり `operationIndex` と `measureIndex` で示します。間隔は指定された `sampleRate` におけるサンプル数です。端数がある場合は、競合が生じる開始位置での値を示します。
 
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。

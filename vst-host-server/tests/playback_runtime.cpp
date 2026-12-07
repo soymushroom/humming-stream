@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <new>
@@ -130,6 +131,427 @@ void racesAndShutdown(const HummingbirdProfile& profile)
 
 void serverInjection(const HummingbirdProfile& profile)
 {
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter candidateMcp(candidate.commands());
+        const auto response = candidateMcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"memo":"must rollback","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1000","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]}}})");
+        const auto result = juce::JSON::parse(*response)["result"];
+        const auto payload = juce::JSON::parse(result["content"][0]["text"].toString());
+        const auto details = payload["error"]["details"];
+        require(static_cast<bool>(result["isError"]) && payload["error"]["code"] == "PlaybackScheduleConflict" &&
+                details.getArray() && details.getArray()->size() == 2 &&
+                details[0]["measureId"].isVoid() && details[1]["measureId"].isVoid() &&
+                static_cast<int>(details[0]["operationIndex"]) == 0 &&
+                static_cast<int>(details[1]["measureIndex"]) == 0 &&
+                details[0]["beatOffset"] == "0/1" && details[1]["beatOffset"] == "1/1000" &&
+                static_cast<int>(details[1]["requiredIntervalSamples"]) == 48 &&
+                static_cast<int>(details[1]["actualIntervalSamples"]) == 24 &&
+                candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                "MCP rejects conflicting selection sequences without saving score, memo or revision");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter candidateMcp(candidate.commands());
+        const auto response = candidateMcp.handleLine(R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"2/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto result = juce::JSON::parse(*response)["result"];
+        const auto payload = juce::JSON::parse(result["content"][0]["text"].toString());
+        const auto details = payload["error"]["details"];
+        require(static_cast<bool>(result["isError"]) && payload["error"]["code"] == "PlaybackScheduleConflict" &&
+                details.getArray() && details.getArray()->size() == 2 &&
+                details[0]["beatOffset"] == "0/1" && details[1]["beatOffset"] == "1/1" &&
+                static_cast<int>(details[1]["requiredIntervalSamples"]) == 48000 &&
+                static_cast<int>(details[1]["actualIntervalSamples"]) == 24000 &&
+                candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                "MCP rejects overlapping trigger keys and rolls back");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        for (const auto* duration : {"1500000000000000/1", "144115188075855873/1"})
+        {
+            const auto response = mcp.handleLine(
+                R"({"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":")" +
+                std::string(duration) + R"(","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+            const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            require(payload["error"]["code"] == "PlaybackLimitReached" &&
+                    static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0 &&
+                    candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                    "MCP rejects an unrepresentably long overlapping note without committing");
+        }
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "PlaybackScheduleConflict",
+                "candidate validation preserves scheduler tie ordering for unsorted notes");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"49/2400000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"4889/2400000","duration":"1/1000","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "PlaybackScheduleConflict",
+                "candidate validation rejects selection conflicts exposed by seeking to the first note");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"4860/2400000","duration":"1/1000","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(static_cast<int>(payload["revision"]) == 1,
+                "candidate validation accepts a safe first-note sample phase");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"10040/2400000","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"10030/2400000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(static_cast<int>(payload["revision"]) == 1,
+                "candidate validation accepts same-key notes that meet on the only reachable sample phase");
+    }
+    {
+        auto sharedKeyProfile = profile;
+        sharedKeyProfile.singleInstrumentKey = 40;
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{sharedKeyProfile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"49/2400000","duration":"10249/2400000","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"15051/2400000","duration":"1/1000","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "PlaybackScheduleConflict" &&
+                static_cast<int>(payload["error"]["details"][1]["requiredIntervalSamples"]) == 103 &&
+                static_cast<int>(payload["error"]["details"][1]["actualIntervalSamples"]) == 102,
+                "candidate validation reports a reachable same-key collision after seeking");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C8","articulation":"normal"}]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "UnsupportedNotation" &&
+                payload["error"]["details"][0]["measureId"].isVoid(),
+                "unsupported unsaved notation is classified without exposing a provisional ID");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+        McpAdapter mcp(candidate.commands());
+        const auto call = [&](const std::string& name, const std::string& args) {
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":")" +
+                                                 name + R"(","arguments":)" + args + "}}");
+            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        };
+        const auto initial = call("applyScoreBatch", R"({"expectedRevision":0,"memo":"original","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+        require(static_cast<int>(initial["revision"]) == 1, "MCP accepts separated boundary notes");
+        const auto first = initial["inserted"][0]["id"].toString().toStdString();
+        const auto second = initial["inserted"][1]["id"].toString().toStdString();
+        require(call("stopPlayback", "{}")["error"].isVoid(), "stop before tempo edit");
+        const auto rejected = call("updateTempoMap", R"({"expectedRevision":1,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})");
+        const auto details = rejected["error"]["details"];
+        require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
+                details[0]["measureId"] == juce::String(first) && details[1]["measureId"] == juce::String(second) &&
+                static_cast<int>(call("getTempoMap", "{}")["revision"]) == 1 &&
+                call("getMeasure", R"({"measureId":")" + first + R"("})")["measure"]["memo"] == "original",
+                "tempo conflict across read-ahead boundary rolls back and identifies saved measures");
+        const auto repair = call("applyScoreTempoBatch",
+            R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + second +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}],"tempo":{"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]}})");
+        require(static_cast<int>(repair["revision"]) == 2 &&
+                static_cast<int>(call("getTempoMap", "{}")["defaultBpm"]) == 1000,
+                "combined score and tempo edit validates the final candidate atomically");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+        McpAdapter mcp(candidate.commands());
+        const auto firstResponse = mcp.handleLine(R"({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3/1","duration":"2/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto first = juce::JSON::parse(juce::JSON::parse(*firstResponse)["result"]["content"][0]["text"].toString());
+        const auto id = first["inserted"][0]["id"].toString();
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto failure = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
+                failure["error"]["details"][0]["measureId"] == id &&
+                failure["error"]["details"][1]["measureId"].isVoid() &&
+                static_cast<int>(failure["error"]["details"][1]["operationIndex"]) == 0 &&
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                "same-key conflict across windows identifies persisted and unsaved measures");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+        McpAdapter mcp(candidate.commands());
+        const auto initialResponse = mcp.handleLine(R"({"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]}}})");
+        const auto initial = juce::JSON::parse(juce::JSON::parse(*initialResponse)["result"]["content"][0]["text"].toString());
+        const auto id = initial["inserted"][0]["id"].toString().toStdString();
+        require(candidate.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop before insertion");
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"memo":"rollback","operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" + id + R"(","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
+        const auto failure = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
+                failure["error"]["details"][0]["measureId"].isVoid() &&
+                failure["error"]["details"][1]["measureId"] == juce::String(id) &&
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                "insertion checks the existing following measure and rolls back");
+    }
+    {
+        HummingbirdMidi converter(profile);
+        ScoreStream existing(":memory:", converter.capabilities());
+        const auto initial = existing.applyScoreBatch({AppendMeasures{{
+            {"4/4", {{"0/1", "1/10", "singleNote", "E1", "normal"},
+                      {"1/10", "1/1", "singleNote", "F1", "normal"}}},
+            {"4/4", {{"0/1", "1/10", "singleNote", "E1", "normal"},
+                      {"1/10", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        auto changedProfile = profile;
+        changedProfile.stageGap = 100ms;
+        PlaybackRuntime runtime(existing, {changedProfile, 48000, 96, 1, 32});
+        McpAdapter mcp(runtime.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}}})");
+        const auto result = juce::JSON::parse(*response)["result"];
+        const auto payload = juce::JSON::parse(result["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "PlaybackScheduleConflict" &&
+                payload["error"]["details"][0]["measureId"] == juce::String(initial.inserted[0].id) &&
+                static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" +
+                    initial.inserted[0].id + R"("})")["measure"]["notes"].getArray()->size() == 2,
+                "changed profile revalidates existing score without rewriting it");
+        const auto replace = [](const std::string& id) {
+            return R"({"op":"replaceMeasureRange","firstMeasureId":")" + id +
+                R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/10","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]})";
+        };
+        const auto request = [&](const std::string& ops, int revision) {
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"memo":"repair","expectedRevision":)" +
+                std::to_string(revision) + R"(,"operations":[)" + ops + "]}}}");
+            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        };
+        const auto a = replace(initial.inserted[0].id), b = replace(initial.inserted[1].id);
+        require(request(a, 1)["error"]["code"] == "PlaybackScheduleConflict" &&
+                runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" +
+                    initial.inserted[0].id + R"("})")["measure"]["notes"][1]["beatOffset"] == "1/10",
+                "partial repair leaves all existing measures unchanged");
+        require(request(a + "," + b, 0)["error"]["code"] == "RevisionConflict",
+                "repair rejects stale revision");
+        require(static_cast<int>(request(a + "," + b, 1)["revision"]) == 2,
+                "complete repair of existing conflicts commits atomically");
+    }
+    {
+        HummingbirdMidi converter(profile);
+        ScoreStream existing(":memory:", converter.capabilities());
+        const auto initial = existing.applyScoreBatch({AppendMeasures{{
+            {"4/4", {}}, {"4/4", {
+                {"0/1", "1/100", "singleNote", "E1", "normal"},
+                {"1/100", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        PlaybackRuntime runtime(existing, {profile, 48000, 96, 1, 32});
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                    initial.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "start before live tempo validation");
+        std::array<RenderMidiEvent, 32> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
+                   "render before live tempo validation");
+        McpAdapter mcp(runtime.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"setPlaybackTempo","arguments":{"expectedRevision":1,"bpm":1000}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "PlaybackScheduleConflict" &&
+                static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                "live tempo change rejects a future-window conflict");
+    }
+    {
+        StorageOptions limits;
+        limits.maxReadAheadBytes = 1;
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32}, limits);
+        McpAdapter mcp(candidate.commands());
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"memo":"rollback","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(payload["error"]["code"] == "ReadAheadLimitReached" &&
+                candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                "candidate read capacity failure rolls back the batch");
+    }
+    {
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+        McpAdapter mcp(candidate.commands());
+        std::string measures;
+        for (int i = 0; i < 130; ++i)
+        {
+            if (i) measures += ',';
+            measures += R"({"timeSignature":"4/4","notes":[]})";
+        }
+        const auto response = mcp.handleLine(
+            R"({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[)" +
+            measures + R"(]}]}}})");
+        const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        require(static_cast<int>(payload["revision"]) == 1 && payload["inserted"].getArray()->size() == 130,
+                "candidate validation traverses beyond one read-ahead window");
+    }
+    {
+        namespace fs = std::filesystem;
+        const auto dir = fs::path(".schedule-read-failure-" +
+                                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        StorageOptions options;
+        options.archiveDirectory = dir.string();
+        HummingbirdMidi converter(profile);
+        {
+            ScoreStream existing(":memory:", converter.capabilities(), options);
+            const auto initial = existing.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}}}}, 0);
+            existing.archiveBefore(initial.inserted[1].id);
+            const auto archived = fs::directory_iterator(dir)->path();
+            require(fs::remove(archived), "remove synthetic archive segment");
+            PlaybackRuntime runtime(existing, {profile, 48000, 96, 1, 32});
+            McpAdapter mcp(runtime.commands());
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"updateTempoMap","arguments":{"expectedRevision":1,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}}})");
+            const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            require(payload["error"]["code"] == "StorageError" &&
+                    static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                    runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" +
+                        initial.inserted[1].id + R"("})")["measure"]["id"] == juce::String(initial.inserted[1].id),
+                    "archive read failure rejects tempo write and preserves readable data");
+        }
+        fs::remove_all(dir);
+    }
+    {
+        require(ix::initNetSystem(), "initialize write websocket");
+        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+        const auto port = ix::getFreePort();
+        LocalApi server(candidate.commands(), port);
+        require(port > 0 && server.start(), "start write websocket");
+        ix::WebSocket client;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool opened = false, received = false;
+        std::string reply;
+        client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+        client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+            std::lock_guard lock(mutex);
+            if (message->type == ix::WebSocketMessageType::Open) opened = true;
+            if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+            cv.notify_all();
+        });
+        client.start();
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, 15s, [&] { return opened; }), "write websocket connected");
+        }
+        const auto call = [&](const std::string& command) {
+            {
+                std::lock_guard lock(mutex);
+                received = false;
+            }
+            client.sendText(command);
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, 15s, [&] { return received; }), "write websocket reply");
+            return juce::JSON::parse(reply);
+        };
+        const auto failure = call(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"rollback","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"2/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+        require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
+                failure["error"]["details"].getArray()->size() == 2 &&
+                static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                "websocket rejects same-key conflict without committing");
+        const auto initial = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+        require(static_cast<int>(initial["revision"]) == 1, "websocket accepts separated boundary notes");
+        const auto id = initial["inserted"][1]["id"].toString().toStdString();
+        require(call(R"({"type":"stopPlayback"})")["error"].isVoid(), "websocket stop before tempo edit");
+        require(call(R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "RevisionConflict",
+                "websocket rejects stale revision");
+        require(call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "PlaybackScheduleConflict" &&
+                static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                "websocket rejects boundary tempo conflict without committing");
+        const auto repaired = call(R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}],"tempo":{"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]}})");
+        require(static_cast<int>(repaired["revision"]) == 2,
+                "websocket commits simultaneous score and tempo repair");
+        client.stop();
+        server.stop();
+        ix::uninitNetSystem();
+    }
+    {
+        require(ix::initNetSystem(), "initialize validation websockets");
+        const auto withSocket = [&](ScoreCommands& commands, const auto& test) {
+            const auto port = ix::getFreePort();
+            LocalApi server(commands, port);
+            require(port > 0 && server.start(), "start validation websocket");
+            ix::WebSocket client;
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool opened = false, received = false;
+            std::string reply;
+            client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+            client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+            client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+                std::lock_guard lock(mutex);
+                if (message->type == ix::WebSocketMessageType::Open) opened = true;
+                if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+                cv.notify_all();
+            });
+            client.start();
+            {
+                std::unique_lock lock(mutex);
+                require(cv.wait_for(lock, 15s, [&] { return opened; }), "validation websocket connected");
+            }
+            const auto call = [&](const std::string& command) {
+                {
+                    std::lock_guard lock(mutex);
+                    received = false;
+                }
+                client.sendText(command);
+                std::unique_lock lock(mutex);
+                require(cv.wait_for(lock, 15s, [&] { return received; }), "validation websocket reply");
+                return juce::JSON::parse(reply);
+            };
+            test(call);
+            client.stop();
+            server.stop();
+        };
+        {
+            ServerComposition noProfile(":memory:");
+            withSocket(noProfile.commands(), [&](const auto& call) {
+                require(call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})")["error"]["code"] == "PlaybackUnavailable" &&
+                        call(R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "PlaybackUnavailable" &&
+                        static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 0 &&
+                        call(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                        "websocket preserves readable score when the profile is unavailable");
+            });
+        }
+        {
+            HummingbirdMidi converter(profile);
+            ScoreStream existing(":memory:", converter.capabilities());
+            const auto initial = existing.applyScoreBatch({AppendMeasures{{{"4/4", {
+                {"0/1", "1/10", "singleNote", "E1", "normal"},
+                {"1/10", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+            auto changed = profile;
+            changed.stageGap = 100ms;
+            PlaybackRuntime runtime(existing, {changed, 48000, 96, 1, 32});
+            withSocket(runtime.commands(), [&](const auto& call) {
+                const auto failure = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+                require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
+                        failure["error"]["details"][0]["measureId"] == juce::String(initial.inserted[0].id) &&
+                        static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                        call(R"({"type":"getMeasure","measureId":")" + initial.inserted[0].id + R"("})")["measure"]["notes"][1]["beatOffset"] == "1/10",
+                        "websocket revalidates existing data against a changed profile without modifying it");
+            });
+        }
+        {
+            namespace fs = std::filesystem;
+            const auto dir = fs::path(".schedule-read-failure-ws-" +
+                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            StorageOptions options;
+            options.archiveDirectory = dir.string();
+            HummingbirdMidi converter(profile);
+            {
+                ScoreStream existing(":memory:", converter.capabilities(), options);
+                const auto initial = existing.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}}}}, 0);
+                existing.archiveBefore(initial.inserted[1].id);
+                require(fs::remove(fs::directory_iterator(dir)->path()), "remove synthetic websocket archive segment");
+                PlaybackRuntime runtime(existing, {profile, 48000, 96, 1, 32});
+                withSocket(runtime.commands(), [&](const auto& call) {
+                    require(call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "StorageError" &&
+                            static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                            call(R"({"type":"getMeasure","measureId":")" + initial.inserted[1].id + R"("})")["measure"]["id"] == juce::String(initial.inserted[1].id),
+                            "websocket rejects writes on archive read failure while preserving readable data");
+                });
+            }
+            fs::remove_all(dir);
+        }
+        ix::uninitNetSystem();
+    }
     ServerComposition configured(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 2, 16});
     const auto added = configured.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
     const auto id = added["inserted"][0]["id"].toString().toStdString();
@@ -152,12 +574,19 @@ void serverInjection(const HummingbirdProfile& profile)
     ServerComposition ordinary(":memory:");
     require(ordinary.commands().executeJson(R"({"type":"saveState"})")["error"]["code"] == "PluginStateUnavailable",
             "ordinary server has no plugin state service");
-    const auto append = ordinary.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
-    const auto ordinaryId = append["inserted"][0]["id"].toString().toStdString();
-    require(!ordinary.playback() &&
-            ordinary.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                            ordinaryId + R"(","beatOffset":"0/1"}})")["error"]["code"] == "PlaybackUnavailable",
-            "ordinary server composition has no playback profile");
+    McpAdapter ordinaryMcp(ordinary.commands());
+    const auto rejected = ordinaryMcp.handleLine(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]}}})");
+    const auto wrapper = juce::JSON::parse(*rejected)["result"];
+    const auto failure = juce::JSON::parse(wrapper["content"][0]["text"].toString());
+    require(static_cast<bool>(wrapper["isError"]) && failure["error"]["code"] == "PlaybackUnavailable" &&
+            ordinary.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
+            static_cast<int>(ordinary.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+            "MCP rejects writes without a profile and preserves readable score and revision");
+    const auto rejectedTempo = ordinaryMcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"updateTempoMap","arguments":{"expectedRevision":0,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}}})");
+    const auto tempoFailure = juce::JSON::parse(juce::JSON::parse(*rejectedTempo)["result"]["content"][0]["text"].toString());
+    require(tempoFailure["error"]["code"] == "PlaybackUnavailable" &&
+            static_cast<int>(ordinary.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+            "MCP rejects tempo writes without a profile");
 }
 
 void initialAppendPlayback(const HummingbirdProfile& profile)
@@ -718,11 +1147,18 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
     }
     const auto revision = editWhileWaiting ? "3" : "2";
     const auto onset = editWhileWaiting ? "209/144" : "3/2";
-    require(runtime.commands().executeJson(
+    const auto append =
         std::string(R"({"type":"applyScoreBatch","expectedRevision":)") + revision +
         R"(,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":")" +
-        onset + R"(","duration":"1/2","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})"
-        )["error"].isVoid(), "append fractional same-key continuation");
+        onset + R"(","duration":"1/2","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})";
+    if (editWhileWaiting)
+    {
+        require(runtime.commands().executeJson(append)["error"]["code"] == "PlaybackScheduleConflict",
+                "waiting does not permit a conflicting score candidate");
+        runtime.commands().setCandidateValidator({});
+    }
+    require(runtime.commands().executeJson(append)["error"].isVoid(),
+            "append fractional same-key continuation");
     int noteOns = 1, noteOffs = 0;
     eventually([&] {
         if (processedRender(runtime, 512, output, written, consumed))
@@ -1656,13 +2092,13 @@ void failedAppendedWindowKeepsTail(HummingbirdProfile profile)
             waiting["position"]["beatOffset"] == "23999/24000",
             "waiting retains the last processed sample position");
     const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(appended["revision"]) == 2, "append legacy unsupported note");
-    eventually([&] { return !runtime.lastError().empty(); }, "appended plan fails");
+    require(appended["error"]["code"] == "UnsupportedNotation",
+            "append rejects notation unsupported by the active profile");
     const auto failed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(failed["lastError"]["code"] == "UnsupportedNotation" &&
+    require(failed["lastError"].isVoid() &&
             failed["position"]["measureId"] == waiting["position"]["measureId"] &&
             failed["position"]["beatOffset"] == waiting["position"]["beatOffset"],
-            "failed appended plan retains processed tail");
+            "rejected append retains processed tail");
 }
 
 void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)

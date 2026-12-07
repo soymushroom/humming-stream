@@ -52,7 +52,7 @@ int main()
     {
         ScoreStream repairStream(":memory:", capabilities);
         FakePlayback repairPlayback;
-        ScoreCommands repairApi(repairStream, capabilities, repairPlayback);
+        ScoreCommands repairApi(repairStream, capabilities, repairPlayback, nullptr, true);
         auto callRepair = [&](const std::string& command) { return repairApi.executeJson(command); };
         auto initial = callRepair(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"old","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
         const auto repairId = initial["inserted"][0]["id"].toString().toStdString();
@@ -113,7 +113,7 @@ int main()
         options.maxHotBytes = 1;
         ScoreStream limited(":memory:", capabilities, options);
         FakePlayback limitedPlayback;
-        ScoreCommands limitedApi(limited, capabilities, limitedPlayback);
+        ScoreCommands limitedApi(limited, capabilities, limitedPlayback, nullptr, true);
         const auto failure = limitedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":0,"memo":"not saved","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":95,"upsertPoints":[],"deletePoints":[]}})");
         const auto score = limitedApi.executeJson(R"({"type":"listMeasures","limit":10})");
         const auto tempo = limitedApi.executeJson(R"({"type":"getTempoMap"})");
@@ -125,7 +125,7 @@ int main()
     {
         ScoreStream staged(":memory:", capabilities);
         FakePlayback stagedPlayback;
-        ScoreCommands stagedApi(staged, capabilities, stagedPlayback);
+        ScoreCommands stagedApi(staged, capabilities, stagedPlayback, nullptr, true);
         const auto initial = stagedApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
         const auto id = initial["inserted"][0]["id"].toString().toStdString();
         const auto result = stagedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})");
@@ -135,7 +135,7 @@ int main()
     }
     ScoreStream stream(":memory:", capabilities);
     FakePlayback playback;
-    ScoreCommands api(stream, capabilities, playback);
+    ScoreCommands api(stream, capabilities, playback, nullptr, true);
     auto call = [&](const std::string& command) { return api.executeJson(command); };
     auto result = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":1.0},{"beatOffset":"1/2","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown","velocity":127.0},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]})");
     require(static_cast<int>(result["revision"]) == 1 && result["inserted"].isArray(), "append JSON");
@@ -271,7 +271,7 @@ int main()
 
     ScoreStream memoStream(":memory:", capabilities);
     FakePlayback memoPlayback;
-    ScoreCommands memoApi(memoStream, capabilities, memoPlayback);
+    ScoreCommands memoApi(memoStream, capabilities, memoPlayback, nullptr, true);
     auto memoCall = [&](const std::string& command) { return memoApi.executeJson(command); };
     auto memoResult = memoCall(
         R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"Initial prompt and concise result","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}] }]})");
@@ -331,7 +331,7 @@ int main()
     {
         ScoreStream wsStream(":memory:", capabilities);
         FakePlayback wsPlayback;
-        ScoreCommands wsApi(wsStream, capabilities, wsPlayback);
+        ScoreCommands wsApi(wsStream, capabilities, wsPlayback, nullptr, true);
         const auto port = ix::getFreePort();
         LocalApi server(wsApi, port);
         require(port > 0 && server.start(), "bind combined-edit websocket");

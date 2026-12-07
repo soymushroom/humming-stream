@@ -120,8 +120,14 @@ V errorJson(const ScoreError& e)
     A details;
     for (const auto& d : e.details)
     {
-        auto item = object(); put(item, "measureId", text(d.measureId));
+        auto item = object(); if (!d.measureId.empty()) put(item, "measureId", text(d.measureId));
         if (d.noteIndex) put(item, "noteIndex", integer(static_cast<std::int64_t>(*d.noteIndex)));
+        if (d.beatOffset) put(item, "beatOffset", text(*d.beatOffset));
+        if (d.operationIndex) put(item, "operationIndex", integer(static_cast<std::int64_t>(*d.operationIndex)));
+        if (d.measureIndex) put(item, "measureIndex", integer(static_cast<std::int64_t>(*d.measureIndex)));
+        if (d.requiredIntervalSamples) put(item, "requiredIntervalSamples", integer(*d.requiredIntervalSamples));
+        if (d.actualIntervalSamples) put(item, "actualIntervalSamples", integer(*d.actualIntervalSamples));
+        if (d.sampleRate) put(item, "sampleRate", integer(*d.sampleRate));
         put(item, "reason", text(d.reason)); details.add(item);
     }
     put(error, "details", V(details)); put(o, "error", error); return o;
@@ -156,8 +162,10 @@ std::vector<ScoreOperation> operations(const V& v)
 }
 }
 
-ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p, PluginStateService* state)
-    : stream(s), capabilities(s.compatibleCapabilities(std::move(c))), playback(p), pluginState(state) {}
+ScoreCommands::ScoreCommands(ScoreStream& s, NotationCapabilities c, PlaybackBoundary& p, PluginStateService* state,
+                             bool writesAvailable)
+    : stream(s), capabilities(s.compatibleCapabilities(std::move(c))), playback(p), pluginState(state),
+      scoreWritesAvailable(writesAvailable) {}
 
 juce::var ScoreCommands::execute(const juce::var& command)
 {
@@ -219,9 +227,10 @@ juce::var ScoreCommands::execute(const juce::var& command)
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
             if (tempo && lease->guard.playbackActive)
             {
-                if (tempo->defaultBpm != stream.getTempoMap().defaultBpm)
+                if (tempo->defaultBpm != stream.defaultTempo())
                     throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
                 const auto next = playback.nextUnrenderedPosition();
                 const auto current = stream.getMeasure(next.measureId);
@@ -238,7 +247,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 for (const auto& point : tempo->deletePoints) check(point);
             }
             playback.beforeScoreChange();
-            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo));
+            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo),
+                                                candidateValidator);
             playback.scoreChanged();
             std::size_t insertedIndex = 0;
             for (const auto& operation : ops)
@@ -291,9 +301,10 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             const auto expected = numberInteger(property(command, "expectedRevision"));
             if (stream.revision() != expected) throw ScoreError("RevisionConflict", "stale revision");
+            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
             if (lease->guard.playbackActive)
             {
-                if (bpm != stream.getTempoMap().defaultBpm)
+                if (bpm != stream.defaultTempo())
                     throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
                 const auto next = playback.nextUnrenderedPosition();
                 const auto current = stream.getMeasure(next.measureId);
@@ -309,7 +320,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 for (const auto& point : deletes) guard(point);
             }
             playback.beforeScoreChange();
-            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, expected);
+            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, expected, candidateValidator);
             playback.scoreChanged();
             put(result, "revision", integer(revision));
         }
@@ -321,10 +332,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
             const auto next = playback.nextUnrenderedPosition();
-            const auto map = stream.getTempoMap();
+            const auto defaultBpm = stream.defaultTempo();
             playback.beforeScoreChange();
-            const auto updated = stream.updateTempoMap(map.defaultBpm, {{next, bpm}}, {}, revision);
+            const auto updated = stream.updateTempoMap(defaultBpm, {{next, bpm}}, {}, revision, candidateValidator);
             playback.scoreChanged();
             put(result, "revision", integer(updated)); put(result, "position", positionJson(next));
         }

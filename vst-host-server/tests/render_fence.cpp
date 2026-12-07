@@ -24,7 +24,7 @@ void waitingTempoIntegration()
         {"0/1", "6/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
     RenderFence fence;
     ScorePlaybackBoundary boundary(stream, fence);
-    ScoreCommands api(stream, converter.capabilities(), boundary);
+    ScoreCommands api(stream, converter.capabilities(), boundary, nullptr, true);
     require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
                             R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start waiting tempo test");
     auto initial = prepareScorePlan(stream, converter, {tail, "0/1"}, 1, 48000, 96, 8, PlanMode::startOrSeek);
@@ -146,7 +146,7 @@ void waitingTempoExpiry()
         {"0/1", "9/2", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
     RenderFence fence;
     ScorePlaybackBoundary boundary(stream, fence);
-    ScoreCommands api(stream, converter.capabilities(), boundary);
+    ScoreCommands api(stream, converter.capabilities(), boundary, nullptr, true);
     require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + tail +
                             R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start waiting expiry");
     auto plan = prepareScorePlan(stream, converter, {tail, "0/1"}, 1, 48000, 96, 8, PlanMode::startOrSeek);
@@ -206,7 +206,7 @@ int main()
     const auto first = batch.inserted[0].id, second = batch.inserted[1].id;
     RenderFence fence;
     ScorePlaybackBoundary boundary(stream, fence);
-    ScoreCommands api(stream, converter.capabilities(), boundary);
+    ScoreCommands api(stream, converter.capabilities(), boundary, nullptr, true);
     auto result = api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
                                   R"(","beatOffset":"0/1"}})");
     require(result["error"].isVoid(), "start command");
@@ -367,7 +367,7 @@ int main()
     const auto staleTail = staleStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}}}}, 0).inserted[0].id;
     RenderFence staleFence;
     ScorePlaybackBoundary staleBoundary(staleStream, staleFence);
-    ScoreCommands staleApi(staleStream, converter.capabilities(), staleBoundary);
+    ScoreCommands staleApi(staleStream, converter.capabilities(), staleBoundary, nullptr, true);
     staleApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + staleTail +
                          R"(","beatOffset":"0/1"}})");
     staleBoundary.configureClock(*staleStream.readAhead(staleTail, 1), {staleTail, "0/1"}, 48000, 0);
@@ -391,7 +391,7 @@ int main()
     const auto edgeFirst = edges.inserted[0].id, edgeNext = edges.inserted[1].id;
     RenderFence edgeFence;
     ScorePlaybackBoundary edgeBoundary(edgeStream, edgeFence);
-    ScoreCommands edgeApi(edgeStream, converter.capabilities(), edgeBoundary);
+    ScoreCommands edgeApi(edgeStream, converter.capabilities(), edgeBoundary, nullptr, true);
     edgeApi.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + edgeFirst +
                         R"(","beatOffset":"0/1"}})");
     edgeBoundary.configureClock(*edgeStream.readAhead(edgeFirst, 2), {edgeFirst, "0/1"}, 48000, 0);
