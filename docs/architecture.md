@@ -36,6 +36,8 @@ HummingbirdのAuto SustainはNoteOff後も次のNoteOnまたはHold/Stop Keyま�
 
 再生状態は `Playing`、`Paused`、`Stopped`、`WaitingForData` で管理します。起動時に保存済み小節を自動再演奏しません。再生スレッドには不変な先読み窓を渡し、停止・skip・再開位置はScorePositionで表します。再生中のテンポ変更は次の未レンダー位置から適用します。
 
+通常の先読み窓切替では、workerが有界な後続計画をatomicな受渡し口へ公開し、audioだけが計画とMIDIカーソルを切り替えます。workerは所有権の返却後に旧計画を解放し、位置・時計・末尾のメタデータを追従します。この通常処理と再生中の保存可否照会はrender fenceを取得しません。末尾の保持音もaudioが継続して処理し、live voiceの検査は次の明示的な編集・停止などの排他境界まで遅延します。編集・transport変更・異常停止は従来どおり排他境界とgeneration検証を使い、プラグインへ渡したMIDIの位置確定は`processBlock`が正常終了した後のreceipt確認を条件とします。
+
 PCMは48 kHz stereo、512フレーム単位でレンダーし、有限サイズのキューと別送信スレッドを使います。レンダー処理はネットワーク送信やディスク書込みで待ちません。AudioWorkletは受信PCMを処理し、既知の欠落区間を無音で埋めます。購読・再接続の挙動とバッファ上限は[PCM契約](pcm-stream-contract.md)を参照してください。
 
 ## プラグイン状態の安全な保存

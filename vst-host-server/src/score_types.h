@@ -10,6 +10,8 @@
 
 namespace humming
 {
+inline constexpr std::size_t maxPositionFractionDigits = 1234;
+
 struct ScoreNote
 {
     std::string beatOffset;

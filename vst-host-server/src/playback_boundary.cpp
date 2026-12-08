@@ -42,13 +42,17 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
     if (captureGate_ && !mutation && !failureGate_.failureReported())
         throw ScoreError("PluginStateBusy", "plugin state capture or stop is in progress");
     auto lease = std::make_unique<LockedLease>(mutex_, fence_, std::move(mutation));
+    if (synchronizePlan_) synchronizePlan_();
+    if (prepareTailEdit_) prepareTailEdit_();
     if (!failureGate_.failureReported()) synchronizeClock();
     lease->guard = control_.editGuard();
     return lease;
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
 {
-    return std::make_unique<LockedLease>(mutex_, fence_);
+    auto lease = std::make_unique<LockedLease>(mutex_, fence_);
+    if (synchronizePlan_) synchronizePlan_();
+    return lease;
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
 {
@@ -56,14 +60,16 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStatusLease()
 {
-    return acquireWorkerLease();
+    return acquireMetadataLease();
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireMetadataLease()
+{
+    return std::make_unique<LockedLease>(mutex_, nullptr);
 }
 void ScorePlaybackBoundary::synchronizeClock()
 {
     if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
     {
-        if (fence_->remaining() == 0)
-            throw ScoreError("ReadAheadLimitReached", "worker must advance the playback window");
         const auto samples = fence_->samples();
         if (samples > preRoll_)
         {

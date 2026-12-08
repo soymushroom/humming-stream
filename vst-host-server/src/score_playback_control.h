@@ -34,6 +34,8 @@ public:
     HeldNotes heldNotes(std::size_t maxActiveNotes);
 
 private:
+    friend class PlaybackRuntime;
+    void acknowledgeValidatedBoundary(const ScorePosition& position, const std::string& startedThrough);
     void validatePosition(const ScorePosition& position);
     void rememberStarted(const std::string& measureId);
     ScoreStream& stream_;

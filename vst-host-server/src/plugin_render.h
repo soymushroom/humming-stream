@@ -44,6 +44,7 @@ private:
     juce::AudioProcessor& processor_;
     PlaybackRuntime* playback_;
     RenderObserver* observer_;
+    juce::AudioBuffer<float> segment_;
     std::vector<MidiAction> initialization_;
     std::atomic<int> state_{0};
     std::atomic<bool> stopping_{false};

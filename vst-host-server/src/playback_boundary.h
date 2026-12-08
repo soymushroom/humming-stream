@@ -68,6 +68,9 @@ public:
 
 private:
     friend class PlaybackRuntime;
+    // Metadata leases serialize control without taking ownership from audio.
+    std::unique_ptr<PlaybackLease> acquireMetadataLease();
+    // Mutating worker paths only (install, cleanup, failure, explicit stop).
     std::unique_ptr<PlaybackLease> acquireWorkerLease();
     void synchronizeClock();
     void retireClockLocked();
@@ -82,8 +85,8 @@ private:
     ScorePlaybackControl control_;
     ScoreStream& stream_;
     RenderFence* fence_ = nullptr;
-    std::unique_ptr<TempoTimeline> clock_;
-    std::unique_ptr<TempoTimeline> retiredClock_;
+    std::shared_ptr<TempoTimeline> clock_;
+    std::shared_ptr<TempoTimeline> retiredClock_;
     ScorePosition clockOrigin_;
     ScorePosition retiredClockOrigin_;
     std::string clockLastMeasure_;
@@ -93,6 +96,8 @@ private:
     std::optional<ScorePosition> pendingSeekValidation_;
     std::optional<ScorePosition> initialAppend_;
     std::function<void()> beforeChange_;
+    std::function<void()> synchronizePlan_;
+    std::function<void()> prepareTailEdit_;
     std::function<void()> enqueueStop_;
     CaptureGate* captureGate_ = nullptr;
     std::optional<ScoreError> lastError_;

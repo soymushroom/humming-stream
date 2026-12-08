@@ -42,6 +42,162 @@ void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std
 }
 }
 
+ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
+                                        const ScorePosition& origin, std::size_t measuresPerWindow,
+                                        std::int64_t sampleRate, const std::string& samplePhase,
+                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget)
+{
+    if (!measuresPerWindow || sampleRate <= 0 || minimumSafeSamples < 0)
+        throw ScoreError("InvalidArgument", "invalid continuous read limits");
+    const auto lead = maximumMidiLeadSamples(converter, sampleRate);
+    const auto capabilities = stream.compatibleCapabilities(converter.capabilities());
+    std::shared_ptr<ReadAhead> merged;
+    std::string first = origin.measureId;
+    for (;;)
+    {
+        budget.beginWindow();
+        const auto snapshot = stream.readAhead(first, measuresPerWindow, budget.remainingBytes());
+        budget.finishWindow(snapshot->bytes);
+        if (snapshot->measures.empty()) throw ScoreError("InvalidPosition", "empty read-ahead");
+        if (merged && snapshot->revision != merged->revision)
+            throw ScoreError("RevisionConflict", "continuous read revision changed");
+        for (const auto& measure : snapshot->measures)
+            for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
+            {
+                const auto& note = measure.data.notes[i];
+                if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
+                    continue;
+                validatePlannedNote(note, {measure.id, note.beatOffset}, i, snapshot->revision, capabilities);
+                try
+                {
+                    budget.addEvents(converter.convert(note).size());
+                }
+                catch (const ScoreError& error)
+                {
+                    auto annotated = error;
+                    if (!annotated.revision) annotated.revision = snapshot->revision;
+                    throw annotated;
+                }
+            }
+        if (!merged) merged = std::make_shared<ReadAhead>(*snapshot);
+        else
+        {
+            merged->bytes += snapshot->bytes;
+            merged->measures.insert(merged->measures.end(), snapshot->measures.begin(), snapshot->measures.end());
+            merged->tempoPoints.insert(merged->tempoPoints.end(), snapshot->tempoPoints.begin(),
+                                       snapshot->tempoPoints.end());
+        }
+        const auto& last = snapshot->measures.back().id;
+        const auto next = stream.nextMeasure(last);
+        if (next.revision != merged->revision || !next.position)
+            throw ScoreError("RevisionConflict", "continuous read successor changed");
+        const bool atTail = next.position->measureId == last;
+        TempoTimeline timeline(*merged, sampleRate, samplePhase);
+        const auto end = timeline.samplesToWindowEnd(origin);
+        auto safe = atTail ? end : std::max<std::int64_t>(0, end - lead);
+        if (!atTail && safe >= minimumSafeSamples && safe > 0)
+        {
+            std::vector<std::pair<std::int64_t, std::int64_t>> selections;
+            for (const auto& measure : merged->measures)
+                for (const auto& note : measure.data.notes)
+                {
+                    if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
+                        continue;
+                    const auto onset = timeline.samplesBetween(origin, {measure.id, note.beatOffset});
+                    selections.emplace_back(onset - midiSelectionLeadSamples(converter, note, sampleRate), onset);
+                }
+            std::sort(selections.begin(), selections.end(), [](const auto& a, const auto& b) {
+                return a.first > b.first;
+            });
+            for (const auto& [start, onset] : selections)
+                if (start < safe && safe <= onset) safe = start;
+        }
+        if (atTail || (safe > 0 && safe >= minimumSafeSamples))
+        {
+            if (stream.revision() != merged->revision)
+                throw ScoreError("RevisionConflict", "continuous read revision changed");
+            return {std::move(merged), safe, lead, atTail, origin, samplePhase,
+                    sampleRate, measuresPerWindow, std::move(budget)};
+        }
+        first = next.position->measureId;
+    }
+}
+
+ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const ContinuousScoreRead& read,
+                                           const HummingbirdMidi& converter, std::uint64_t generation,
+                                           std::int64_t absoluteBegin, std::int64_t preRollSamples,
+                                           bool allowPreparation)
+{
+    if (!read.snapshot || read.sampleRate <= 0 || absoluteBegin < 0 || preRollSamples < 0 ||
+        (!allowPreparation && preRollSamples != 0))
+        throw ScoreError("InvalidArgument", "invalid continuous plan options");
+    if (stream.revision() != read.snapshot->revision)
+        throw ScoreError("RevisionConflict", "continuous plan revision changed");
+    auto budget = read.budget;
+    const auto maxEvents = budget.maxEvents();
+    const auto& origin = read.origin;
+    const auto& samplePhase = read.samplePhase;
+    const auto sampleRate = read.sampleRate;
+    TempoTimeline timeline(*read.snapshot, sampleRate, samplePhase);
+    std::vector<TimedScoreNote> notes;
+    std::vector<PlannedVoiceEnd> voiceEnds;
+    for (const auto& measure : read.snapshot->measures)
+        for (const auto& note : measure.data.notes)
+        {
+            if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
+                continue;
+            if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "continuous note limit reached");
+            const ScorePosition start{measure.id, note.beatOffset};
+            const auto onset = add(preRollSamples, timeline.samplesBetween(origin, start));
+            const auto end = samplesToScoreNoteEnd(stream, *read.snapshot, read.measuresPerWindow,
+                                                   origin, start, note.duration, sampleRate,
+                                                   samplePhase, &budget);
+            const auto endSample = add(preRollSamples, end.samples);
+            if (endSample <= onset) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
+            const auto actions = converter.convert(note);
+            const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
+                return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
+            });
+            if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
+            notes.push_back({note, onset, endSample});
+            voiceEnds.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(endSample), end.phase});
+        }
+    try
+    {
+        const auto extra = allowPreparation ? requiredMidiPreRoll(converter, notes, sampleRate) : 0;
+        preRollSamples = add(preRollSamples, extra);
+        for (auto& note : notes)
+        {
+            note.onsetSample = add(note.onsetSample, extra);
+            note.endSample = add(note.endSample, extra);
+        }
+        for (auto& end : voiceEnds) end.sample += static_cast<std::uint64_t>(extra);
+        auto schedule = std::make_unique<MidiSchedule>(converter, notes, sampleRate, maxEvents);
+        const auto candidate = add(read.safeSamples, preRollSamples);
+        const auto cut = read.atTail ? candidate : schedule->safeSelectionCut(candidate);
+        if (cut <= preRollSamples)
+            throw ScoreError("ReadAheadLimitReached", "continuous plan cannot advance safely");
+        const auto absoluteEnd = add(absoluteBegin, cut);
+        const auto nextPosition = read.atTail ? std::optional<ScorePosition>{} :
+            timeline.positionAtSample(origin, cut - preRollSamples);
+        if (!read.atTail && !nextPosition)
+            throw ScoreError("ReadAheadLimitReached", "continuous cut is outside the snapshot");
+        if (stream.revision() != read.snapshot->revision)
+            throw ScoreError("RevisionConflict", "continuous plan revision changed");
+        return {read.snapshot->revision, generation, absoluteBegin, absoluteEnd, origin, samplePhase,
+                nextPosition, "0/1", read.atTail, preRollSamples, std::move(schedule), std::move(voiceEnds),
+                budget.windows(), budget.bytes(), budget.events()};
+    }
+    catch (const MidiScheduleCapacityError& error)
+    {
+        throw ScoreError("PlaybackLimitReached", error.what());
+    }
+    catch (const std::invalid_argument& error)
+    {
+        throw ScoreError("PlaybackScheduleConflict", error.what());
+    }
+}
+
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
                                    const ScorePosition& position, std::size_t maxMeasures,
                                    std::int64_t sampleRate, std::int64_t preRollSamples,

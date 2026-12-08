@@ -38,6 +38,10 @@ struct ScheduledMidi
 // Additional preparation needed without shortening any configured MIDI stage.
 std::int64_t requiredMidiPreRoll(const HummingbirdMidi& converter, std::span<const TimedScoreNote> notes,
                                 std::int64_t sampleRate);
+// Conservative bound across every action exposed by the profile.
+std::int64_t maximumMidiLeadSamples(const HummingbirdMidi& converter, std::int64_t sampleRate);
+std::int64_t midiSelectionLeadSamples(const HummingbirdMidi& converter, const ScoreNote& note,
+                                     std::int64_t sampleRate);
 
 // Built and destroyed off the render thread; immutable after construction.
 class MidiSchedule
@@ -46,6 +50,10 @@ public:
     MidiSchedule(const HummingbirdMidi& converter, std::span<const TimedScoreNote> notes,
                  std::int64_t sampleRate, std::size_t maxEvents);
     std::span<const ScheduledMidi> events() const noexcept { return events_; }
+    // Worker only. For a nonnegative candidate, keep every selection and its
+    // trigger on one side of the half-open cut. The caller must separately
+    // prove that unread notes cannot cross it and reject a non-progressing cut.
+    std::int64_t safeSelectionCut(std::int64_t candidate) const noexcept;
 private:
     std::vector<ScheduledMidi> events_;
 };

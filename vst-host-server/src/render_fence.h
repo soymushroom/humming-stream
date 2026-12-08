@@ -7,8 +7,10 @@
 
 namespace humming
 {
-// One render caller and one serialized control owner. The render side never
-// waits: a refused block must not advance MIDI, audio transport, or the clock.
+// One render caller and one serialized mutating control owner. Ordinary worker
+// progress/publication/retirement must not acquire this fence: even a short
+// control lease can refuse an audio block and extend an already sounding note.
+// The render side never waits.
 class RenderFence
 {
 public:
@@ -42,6 +44,12 @@ public:
     // Maintenance may install plans while ordinary blocks are suspended.
     bool tryBeginMaintenance() noexcept { return tryEnter(); }
     void finishMaintenance() noexcept { leave(); }
+    bool beginBlockInMaintenance(std::uint32_t frames, bool waiting) noexcept
+    {
+        if (!frames || suspended_ || (!waiting && frames > limit_ - samples_)) return false;
+        pending_ = frames;
+        return true;
+    }
 
     // These methods require the serialized control owner. They may wait for
     // an already-running callback, but the callback never waits for control.

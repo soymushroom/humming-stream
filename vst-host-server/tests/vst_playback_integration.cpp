@@ -53,6 +53,57 @@ struct AllocationFailureState final : PluginStateService
     std::atomic<int> calls{0};
     void save() override { ++calls; throw std::bad_alloc(); }
 };
+
+struct ContinuousObserver final : RenderObserver
+{
+    PluginRender* render = nullptr;
+    std::atomic<bool> complete{false};
+    std::atomic<std::uint64_t> duration{0}, refusedAtStart{0}, refusedAtEnd{0};
+    bool started = false;
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        if (complete.load(std::memory_order_relaxed) || audio.getNumChannels() == 0) return;
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            const bool audible = audio.getSample(0, i) > 0.2f;
+            if (audible && !started)
+            {
+                started = true;
+                refusedAtStart = render->refusedBlocks();
+            }
+            if (started && audible) ++duration;
+            if (started && !audible)
+            {
+                refusedAtEnd = render->refusedBlocks();
+                complete.store(true, std::memory_order_release);
+                return;
+            }
+        }
+    }
+};
+
+void continuousPluginPlayback(juce::AudioPluginInstance& plugin)
+{
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1ms, {}, {}, {}};
+    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 64});
+    ContinuousObserver observer;
+    PluginRender render(plugin, server.playback(), &observer);
+    observer.render = &render;
+    const auto added = server.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[]}]}]})");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    require(!id.empty(), "append continuous plugin score");
+    render.start();
+    require(server.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                          R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start continuous plugin score");
+    eventually([&] { return observer.complete.load(std::memory_order_acquire) || render.failed(); },
+               "render held note across multiple windows");
+    require(!render.failed() && server.playback()->lastError().empty() &&
+            observer.duration == 120000 && observer.refusedAtStart == observer.refusedAtEnd,
+            "continuous plugin playback preserves held duration without refused blocks");
+    render.stop();
+}
 }
 
 int main(int argc, char** argv)
@@ -76,6 +127,7 @@ int main(int argc, char** argv)
     plugin->setRateAndBufferSizeDetails(48000, 512);
     plugin->prepareToPlay(48000, 512);
 
+    continuousPluginPlayback(*plugin);
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 100ms, {}, {}, {}};
     ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 64});
     Observer observer;

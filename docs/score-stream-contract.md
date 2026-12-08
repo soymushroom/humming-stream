@@ -20,6 +20,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
+- ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
 
 現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` に加え、コード `C` / `G` の `strumDown` のみを公開します。両コードはshape 1を選び、コードMIDI段階間隔は `chordStageGapMs: 100`、単音の段階間隔は `stageGapMs: 50` です。この限定公開は記録済みの100 msコード試験に合わせたもので、新しい実機検証を意味しません。他のコード、shape、ストラム奏法は未公開です。根拠と制限は[Issue #80の検証記録](verification/issue-80-code-strum-publication.md)にあります。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。

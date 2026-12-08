@@ -19,6 +19,173 @@ void require(bool condition, const char* message)
 
 int main() try
 {
+    {
+        HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+        ScoreStream shortStream(":memory:", singles.capabilities());
+        const auto batch = shortStream.applyScoreBatch({AppendMeasures{{
+            {"1/4000", {}}, {"1/4000", {}},
+            {"1/4000", {{"0/1", "1/1000", "singleNote", "F1", "normal"}}},
+            {"1/4000", {}}, {"1/4000", {}}, {"1/4000", {}}}}}, 0);
+        const ScorePosition start{batch.inserted.front().id, "0/1"};
+        const auto read = readContinuousScore(shortStream, singles, start, 1, 48000, "1/3", 24, ScoreReadBudget(16));
+        require(read.leadSamples == 48 && read.safeSamples == 72 && !read.atTail &&
+                read.snapshot->measures.size() == 5, "bounded read covers a crossing selection");
+        TempoTimeline combined(*read.snapshot, 48000, "1/3");
+        TempoTimeline reference(*shortStream.readAhead(start.measureId, 5), 48000, "1/3");
+        const ScorePosition third{batch.inserted[2].id, "0/1"};
+        require(combined.samplesBetween(start, third) == 48 &&
+                combined.samplesBetween(start, third) == reference.samplesBetween(start, third),
+                "combined windows preserve tempo phase");
+        const auto end = combined.noteEnd(start, third, "1/1000", false);
+        const auto previousEnd = samplesToScoreNoteEnd(shortStream, *read.snapshot, 1, start, third,
+                                                       "1/1000", 48000, "1/3");
+        require(end.samples == previousEnd.samples && end.phase == previousEnd.phase,
+                "note end keeps the shared origin and phase");
+        const auto advancing = prepareContinuousScore(shortStream, read, singles, 7, 1000, 96, true);
+        require(advancing.absoluteEnd > 1096, "crossing selection does not prevent score progress");
+        ScoreStream sparseStream(":memory:", singles.capabilities());
+        const auto sparseBatch = sparseStream.applyScoreBatch({AppendMeasures{{
+            {"1/4", {}}, {"1/4", {}}}}}, 0);
+        const auto sparse = readContinuousScore(sparseStream, singles,
+            {sparseBatch.inserted.front().id, "0/1"}, 1, 48000, "0/1", 23940, ScoreReadBudget(16, 1));
+        require(sparse.safeSamples == 23952 && sparse.budget.windows() == 1,
+                "safe empty window does not consume an unnecessary read");
+        ScoreStream crossingStream(":memory:", singles.capabilities());
+        const auto crossingBatch = crossingStream.applyScoreBatch({AppendMeasures{{
+            {"1/4", {{"999/1000", "1/1000", "singleNote", "F1", "normal"}}},
+            {"1/4", {}}}}}, 0);
+        const auto crossing = readContinuousScore(crossingStream, singles,
+            {crossingBatch.inserted.front().id, "0/1"}, 1, 48000, "0/1", 23900, ScoreReadBudget(16, 1));
+        require(crossing.safeSamples == 23928 && crossing.budget.windows() == 1,
+                "safe cut moves before a crossing selection without an unnecessary read");
+        bool eventLimit = false;
+        try { readContinuousScore(shortStream, singles, start, 1, 48000, "0/1", 24, ScoreReadBudget(3)); }
+        catch (const ScoreError& error) { eventLimit = error.code == "PlaybackLimitReached"; }
+        require(eventLimit, "continuous read enforces cumulative event limit");
+        const auto tail = readContinuousScore(shortStream, singles, start, 1, 48000, "0/1", 1000, ScoreReadBudget(16));
+        require(tail.atTail && tail.safeSamples == 144 && tail.snapshot->measures.size() == 6,
+                "tail needs no unread-note lead");
+        const auto plan = prepareContinuousScore(shortStream, tail, singles, 7, 1000, 96, true);
+        require(plan.revision == 1 && plan.generation == 7 && plan.absoluteBegin == 1000 &&
+                plan.absoluteEnd == 1240 && plan.schedule->events().size() == 4 &&
+                plan.schedule->events()[0].sample == 96 && plan.schedule->events()[2].sample == 144,
+                "continuous schedule owns selection across the two short windows");
+        const MidiRenderPlan segment(*plan.schedule, 0, plan.absoluteEnd - plan.absoluteBegin);
+        RealtimeMidi shortRenderer;
+        std::array<RenderMidiEvent, 16> shortOutput{};
+        std::size_t shortWritten = 0;
+        require(shortRenderer.attach(segment) &&
+                shortRenderer.render(PlaybackState::Playing, 120, shortOutput, shortWritten) &&
+                shortWritten == 1 && shortOutput[0].role == MidiRole::selection &&
+                shortOutput[0].sampleOffset == 96,
+                "merged plan emits third-window selection in the first window");
+        require(shortRenderer.render(PlaybackState::Playing, 24, shortOutput, shortWritten) &&
+                shortWritten == 0, "selection is not repeated in the second window");
+        require(shortRenderer.render(PlaybackState::Playing, 24, shortOutput, shortWritten) &&
+                shortWritten == 2 && shortOutput[0].role == MidiRole::selection &&
+                shortOutput[1].role == MidiRole::trigger && shortOutput[1].sampleOffset == 0,
+                "third-window trigger follows the original selection");
+        require(shortRenderer.render(PlaybackState::Playing, 1, shortOutput, shortWritten) &&
+                shortWritten == 1 && shortOutput[0].role == MidiRole::trigger &&
+                shortOutput[0].message == MidiMessage::noteOff && shortOutput[0].sampleOffset == 0,
+                "merged plan retains the short note duration");
+        shortStream.updateTempoMap(137, {}, {}, 1);
+        const auto fractional = readContinuousScore(shortStream, singles, start, 1, 48000, "1/3", 20, ScoreReadBudget(16));
+        TempoTimeline fractionalTimeline(*fractional.snapshot, 48000, "1/3");
+        TempoTimeline fractionalReference(*shortStream.readAhead(start.measureId,
+                                              fractional.snapshot->measures.size()), 48000, "1/3");
+        require(fractionalTimeline.samplesBetween(start, third) ==
+                    fractionalReference.samplesBetween(start, third) &&
+                fractionalTimeline.samplePhaseAtWindowEnd(start) ==
+                    fractionalReference.samplePhaseAtWindowEnd(start),
+                "merged noninteger tempo keeps the exact end phase");
+        const auto fractionalTail = readContinuousScore(shortStream, singles, start, 1, 48000, "1/3", 1000, ScoreReadBudget(16));
+        const auto fractionalPlan = prepareContinuousScore(shortStream, fractionalTail, singles, 8, 0, 96, true);
+        require(fractionalPlan.schedule->events()[2].sample ==
+                    fractionalTimeline.samplesBetween(start, third) + 96,
+                "continuous schedule rounds fractional onset against one origin");
+        ScoreStream longStream(":memory:", singles.capabilities());
+        std::vector<MeasureData> many(65, MeasureData{"1/4000", {}});
+        many.front().notes.push_back({"0/1", "1/1", "singleNote", "E1", "normal"});
+        const auto longBatch = longStream.applyScoreBatch({AppendMeasures{many}}, 0);
+        const ScorePosition longStart{longBatch.inserted.front().id, "0/1"};
+        const auto longRead = readContinuousScore(longStream, singles, longStart, 1, 48000, "0/1", 24, ScoreReadBudget(16));
+        bool longVoiceLimit = false;
+        try { prepareContinuousScore(longStream, longRead, singles, 1, 0, 96, true); }
+        catch (const ScoreError& error) { longVoiceLimit = error.code == "ReadAheadLimitReached"; }
+        require(longVoiceLimit, "held-note traversal shares the bounded window budget");
+        bool windowLimit = false;
+        try {
+            readContinuousScore(longStream, singles, longStart, 1, 48000, "0/1", 100000, ScoreReadBudget(16));
+        } catch (const ScoreError& error) { windowLimit = error.code == "ReadAheadLimitReached"; }
+        require(windowLimit, "continuous read enforces cumulative window limit");
+    }
+    {
+        HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+        ScoreStream heldStream(":memory:", singles.capabilities());
+        std::vector<MeasureData> bars(6, MeasureData{"1/4", {}});
+        bars[0].notes = {{"0/1", "5/1", "singleNote", "E1", "normal"},
+                         {"1/2", "4/1", "singleNote", "F1", "normal"}};
+        const auto batch = heldStream.applyScoreBatch({AppendMeasures{bars}}, 0);
+        heldStream.updateTempoMap(137, {{{batch.inserted[2].id, "0/1"}, 113},
+                                        {{batch.inserted[4].id, "0/1"}, 97}}, {}, 1);
+        const ScorePosition start{batch.inserted[0].id, "0/1"};
+        const ScorePosition second{batch.inserted[0].id, "1/2"};
+        std::uint64_t budgetBytes = heldStream.readAhead(start.measureId, 1)->bytes;
+        for (std::size_t i = 1; i < 5; ++i) budgetBytes += 2 * heldStream.readAhead(batch.inserted[i].id, 1)->bytes;
+        const auto read = readContinuousScore(heldStream, singles, start, 1, 48000, "1/3", 100,
+                                              ScoreReadBudget(8, 9, budgetBytes));
+        require(read.budget.windows() == 1 && read.budget.events() == 8,
+                "initial coverage charges its shared budget");
+        const auto firstEnd = samplesToScoreNoteEnd(heldStream, *read.snapshot, 1, start, start,
+                                                     "5/1", 48000, "1/3");
+        const auto secondEnd = samplesToScoreNoteEnd(heldStream, *read.snapshot, 1, start, second,
+                                                      "4/1", 48000, "1/3");
+        const auto plan = prepareContinuousScore(heldStream, read, singles, 3, 0, 96, true);
+        require(plan.windowsRead == 9 && plan.bytesRead == budgetBytes && plan.events == 8 &&
+                plan.voiceEnds.size() == 2 &&
+                plan.voiceEnds[0].sample == static_cast<std::uint64_t>(firstEnd.samples + 96) &&
+                plan.voiceEnds[0].phase == firstEnd.phase &&
+                plan.voiceEnds[1].sample == static_cast<std::uint64_t>(secondEnd.samples + 96) &&
+                plan.voiceEnds[1].phase == secondEnd.phase,
+                "both long note ends retain tempo changes and share cumulative reads");
+        const auto limitedWindows = readContinuousScore(heldStream, singles, start, 1, 48000, "1/3", 100,
+                                                         ScoreReadBudget(8, 8, budgetBytes));
+        bool windowsRejected = false;
+        try { prepareContinuousScore(heldStream, limitedWindows, singles, 3, 0, 96, true); }
+        catch (const ScoreError& error) { windowsRejected = error.code == "ReadAheadLimitReached"; }
+        require(windowsRejected, "both note scans share the same window limit");
+        const auto limitedBytes = readContinuousScore(heldStream, singles, start, 1, 48000, "1/3", 100,
+                                                       ScoreReadBudget(8, 9, budgetBytes - 1));
+        bool bytesRejected = false;
+        try { prepareContinuousScore(heldStream, limitedBytes, singles, 3, 0, 96, true); }
+        catch (const ScoreError& error) { bytesRejected = error.code == "ReadAheadLimitReached"; }
+        require(bytesRejected, "both note scans share the same byte limit");
+        ScoreReadBudget raceBudget(8, 9, budgetBytes);
+        raceBudget.afterWindow([&](std::size_t window) {
+            if (window == 3) heldStream.updateTempoMap(138, {}, {}, 2);
+        });
+        const auto stale = readContinuousScore(heldStream, singles, start, 1, 48000, "1/3", 100, raceBudget);
+        bool staleRejected = false;
+        try { prepareContinuousScore(heldStream, stale, singles, 3, 0, 96, true); }
+        catch (const ScoreError& error) { staleRejected = error.code == "RevisionConflict"; }
+        require(staleRejected && heldStream.revision() == 3,
+                "revision change during long-note traversal discards the candidate");
+    }
+    {
+        HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+        ScoreStream tailStream(":memory:", singles.capabilities());
+        const auto batch = tailStream.applyScoreBatch({AppendMeasures{{
+            {"1/4", {{"0/1", "3/1", "singleNote", "E1", "normal"}}},
+            {"1/4", {}}}}}, 0);
+        tailStream.updateTempoMap(120, {{{batch.inserted[1].id, "1/1"}, 60}}, {}, 1);
+        const ScorePosition start{batch.inserted[0].id, "0/1"};
+        const auto read = readContinuousScore(tailStream, singles, start, 1, 48000, "1/3", 100,
+                                              ScoreReadBudget(4, 2));
+        const auto plan = prepareContinuousScore(tailStream, read, singles, 1, 0, 96, true);
+        require(plan.windowsRead == 2 && plan.voiceEnds[0].sample == 96096,
+                "held note beyond the score tail uses the tempo at the tail");
+    }
     HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us,
         {{"C", "major"}}, {{"major", {SelectionMethod::instrumentSelectKey, {18}, 19, 20}}},
         {{"strumDown", 25}}});

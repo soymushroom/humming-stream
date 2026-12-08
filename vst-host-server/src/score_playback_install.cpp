@@ -19,7 +19,11 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     }
     else if (prepared.mode == PlanMode::tempoChange || prepared.mode == PlanMode::tempoChangeFromLedger)
     {
-        if (prepared.retainPreparation)
+        if (prepared.replacePending)
+        {
+            if (!candidate.retime(prepared.retimes)) return false;
+        }
+        else if (prepared.retainPreparation)
         {
             if (!candidate.continuePreparation(*prepared.plan) || !candidate.retime(prepared.retimes))
                 return false;
@@ -28,10 +32,12 @@ bool installScorePlan(RealtimeMidi& renderer, const PreparedScorePlan& prepared,
     }
     else if (prepared.mode == PlanMode::continuation || prepared.mode == PlanMode::waitingContinuation)
     {
-        if (!candidate.detach() || !candidate.retime(prepared.retimes)) return false;
+        if ((!prepared.replacePending && !candidate.detach()) || !candidate.retime(prepared.retimes)) return false;
     }
     else return false;
-    if (count > cleanup.size() || (!prepared.retainPreparation && !candidate.attach(*prepared.plan))) return false;
+    if (count > cleanup.size() ||
+        (prepared.replacePending ? !candidate.replacePending(*prepared.plan) :
+         !prepared.retainPreparation && !candidate.attach(*prepared.plan))) return false;
     std::copy_n(events.begin(), count, cleanup.begin());
     renderer = candidate;
     written = count;

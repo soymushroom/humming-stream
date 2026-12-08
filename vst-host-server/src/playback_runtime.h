@@ -5,6 +5,7 @@
 #include "capture_gate.h"
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -18,11 +19,20 @@ struct PlaybackRuntimeOptions
     std::int64_t preRollSamples;
     std::size_t maxMeasures;
     std::size_t maxEvents;
+    // Called on the worker, outside playback locks, before continuation work.
+    std::function<void()> beforeContinuationRead;
+    std::function<void()> beforeContinuationPublish;
+    // Worker test seam after publication, while its reconciliation lease is held.
+    std::function<void()> afterContinuationPublish;
+    // Worker test seam inside best-effort failure-time receipt confirmation.
+    std::function<void()> beforeFailureConfirmation;
 };
 enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
 // Host composition boundary. The caller supplies the profile; no target values
 // are inferred. ScoreStream must use the same profile's notation capabilities.
+// While this runtime exists, score and tempo writes must go through commands():
+// bypassing it would bypass edit guards and continuation generation changes.
 class PlaybackRuntime
 {
 public:
@@ -56,13 +66,39 @@ public:
     std::string lastError() const;
 
 private:
+    struct ContinuousSlot
+    {
+        std::unique_ptr<PreparedScorePlan> plan;
+        std::unique_ptr<TempoTimeline> clock;
+        std::shared_ptr<const ReadAhead> snapshot;
+        ScorePosition origin;
+        std::optional<ScorePosition> next;
+        std::string nextPhase;
+        std::optional<ScorePosition> endPosition;
+        std::string endGuard;
+        std::uint64_t length;
+        std::uint64_t generation;
+        std::uint64_t epoch;
+    };
+    std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
+                                                         PlanMode, std::int64_t, std::uint64_t,
+                                                         const std::optional<std::string>&);
     void run() noexcept;
-    bool service();
+    bool service(std::uint64_t& attempted);
     void servicePendingStop();
     void captureVoiceDurations();
     std::string waitingEndPhase(const VoiceRetime& voice) const;
     void updateConfirmedPosition();
-    void updateConfirmedPositionLocked();
+    void updateConfirmedPositionLocked(bool synchronizeControl = true);
+    void confirmBeforeFailureLocked() noexcept;
+    void confirmProgressLocked(std::uint64_t epoch, std::uint64_t generation, std::uint64_t samples,
+                               bool synchronizeControl = true);
+    void reconcileContinuous();
+    void reconcileTail(bool force = false);
+    void reconcileTailMetadata();
+    bool serviceContinuous(std::uint64_t& attempted);
+    void discardContinuousSlot();
+    void configureContinuousRender(std::uint64_t length);
     struct CapturedVoice { int channel; int note; std::string beats; };
 
     ScoreStream& stream_;
@@ -73,14 +109,37 @@ private:
     ScoreCommands commands_;
     RealtimeMidi renderer_;
     std::unique_ptr<PreparedScorePlan> active_;
+    std::unique_ptr<ContinuousSlot> readySlot_;
+    // Worker publishes immutable slots; audio returns ownership after attach.
+    // Moving their unique_ptrs never moves the attached plans themselves.
+    static_assert(std::atomic<ContinuousSlot*>::is_always_lock_free);
+    std::atomic<ContinuousSlot*> publishedSlot_{nullptr}, switchedSlot_{nullptr};
+    std::optional<ScorePosition> continuousNext_;
+    std::string continuousNextPhase_;
+    std::optional<ScorePosition> continuousEndPosition_;
+    std::string continuousEndGuard_;
+    std::uint64_t continuousLength_ = 0;
+    bool continuousActive_ = false;
+    std::atomic<bool> continuousFailed_{false};
+    std::atomic<bool> needsContinuousRead_{false};
+    // Audio-owned except during explicit command/installation fences.
+    std::uint64_t renderEpoch_ = 0;
+    bool renderContinuous_ = false, renderHasNext_ = false, renderTrackTail_ = false;
+    std::uint64_t tailSamples_ = 0;
+    std::atomic<std::uint64_t> tailReachedEpoch_{0};
+    std::uint64_t pendingTailEpoch_ = 0;
+    bool tailCapturePending_ = false;
     std::array<RenderMidiEvent, 16 * 128 + RealtimeVoices::capacity * 4> cleanup_{};
     std::size_t cleanupCount_ = 0;
     double waitingBpm_ = 0;
     std::string waitingSamplePhase_ = "0/1";
     std::map<std::pair<int, int>, std::string> waitingEndPhases_;
+    std::string waitingPendingEndPhase_;
+    std::optional<std::pair<int, int>> waitingPendingKey_;
     bool captured_ = false;
     std::int64_t capturedRevision_ = 0;
     std::vector<CapturedVoice> capturedVoices_;
+    std::optional<CapturedVoice> capturedPending_;
     std::uint64_t serviced_ = 0;
     std::uint64_t nextReceipt_ = 1;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

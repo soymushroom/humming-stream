@@ -180,18 +180,22 @@ are unsupported. The host must deliver `initialization()` before playback.
 The profile source and its hardware verification are the host's responsibility;
 no unverified values are installed by this repository.
 
-The runtime owns an automatic worker that serializes commands, read-ahead,
-revision checks and plan changes under a block fence. The render callback
-performs no SQLite, filesystem, network or allocation work and never waits on
-the worker. The worker temporarily owns the render state only while holding that
-exclusive fence; render calls during this work are refused. `render()` reports
-the number of frames actually consumed: it can stop at a window boundary, or
-return zero consumed while delivering cleanup events. The host must dispatch
-those events, handle refused or partial audio without advancing the score for
-the remainder, and retry after the worker advances. This is not a guarantee of
-gap-free audio. On worker failure `lastError()` reports the error and the fence
-remains suspended until a subsequent command; unsupported scheduling is never
-silently shifted.
+The worker prepares bounded continuous successors outside the render fence and
+publishes them for the audio caller to attach. Generation checks discard plans
+invalidated by commands, and receipt acknowledgements confirm only blocks
+successfully processed by the plugin. Ordinary progress and handoff do not
+acquire the render fence. Explicit edits, transport changes and some other
+preparation paths still use it and can refuse audio blocks.
+The continuous read budget limits initial coverage and held-note end scans to
+64 windows, 8 MiB of cumulative snapshot-accounted bytes and the supplied event
+limit. These are logical snapshot limits, not bounds on SQLite page I/O.
+The render callback performs no SQLite, filesystem, network or allocation work
+and never waits on the worker. `render()` reports the number of frames consumed:
+it can stop at a window boundary or return zero while delivering cleanup events.
+The host must dispatch those events and not advance score time for refused or
+unconsumed frames. On worker failure `lastError()` reports the error and the
+fence remains suspended until a subsequent command; unsupported scheduling is
+never silently shifted.
 Before a score write, the command owner captures remaining active-voice beat
 durations against the old revision while the render fence is held. This allows
 tempo replanning to traverse later windows even after the tempo map changes;
@@ -213,7 +217,7 @@ audio or general hardware validation: scheduling conflicts are rejected rather
 than silently retimed, and render fences may produce gaps. Most automated tests
 use synthetic profiles. The profile-level runtime test checks single-note MIDI
 ordering and duration without loading a plugin. The bundled profile exposes
-Normal Key labels `E3–C7` as input-key identifiers and has no chord mappings;
+Normal Key labels `E3–C7` as input-key identifiers and C/G shape 1 down-strums;
 the labels do not establish sounding pitch. The issue #3, #4, #6, #7, #9 and
 #10 records document bounded milestones, not blanket validation of every
 feature, patch, key or output device. See [verification records](../docs/verification/README.md)
