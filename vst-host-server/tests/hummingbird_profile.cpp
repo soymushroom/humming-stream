@@ -48,9 +48,9 @@ int main() try
             "Normal Key boundaries map to their profile MIDI input values");
     const auto cStrum = target.convert({"0/1", "1/1", "chord", "C", "strumDown"});
     const auto gStrum = target.convert({"0/1", "1/1", "chord", "G", "strumDown"});
-    require(cStrum.size() == 10 && cStrum[0].number == 0 && cStrum[0].offset == -200ms &&
-            cStrum[3].number == 0 && cStrum[3].offset == -100ms &&
-            cStrum[6].number == 113 && cStrum[6].offset == -100ms &&
+    require(cStrum.size() == 10 && cStrum[0].number == 0 && cStrum[0].offset == -20ms &&
+            cStrum[3].number == 0 && cStrum[3].offset == -10ms &&
+            cStrum[6].number == 113 && cStrum[6].offset == -10ms &&
             cStrum[8].number == 48 && cStrum[8].offset == 0us &&
             cStrum[9].number == 48 && cStrum[9].anchor == MidiAnchor::end &&
             gStrum.size() == 10 && gStrum[0].number == 7 &&
