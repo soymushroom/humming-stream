@@ -6,7 +6,9 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace humming
 {
@@ -98,6 +100,25 @@ std::unique_ptr<PlaybackRuntime::ContinuousSlot> PlaybackRuntime::buildContinuou
             throw annotated;
         }
     }();
+    if (!continuous.endsAtTail)
+    {
+        std::array<std::array<bool, 128>, 16> owned{};
+        std::set<std::tuple<int, int, std::uint64_t>> ends;
+        for (const auto& event : continuous.schedule->events())
+        {
+            if (event.role != MidiRole::trigger) continue;
+            auto& startsHere = owned[event.channel - 1][event.number];
+            if (event.message == MidiMessage::noteOn)
+                startsHere = event.sample < continuous.absoluteEnd;
+            else if (event.message == MidiMessage::noteOff && startsHere)
+                ends.emplace(event.channel, event.number, static_cast<std::uint64_t>(event.sample));
+        }
+        // A look-ahead snapshot also describes future, unowned starts. Only
+        // owned voice ends may be carried into the successor's metadata.
+        std::erase_if(continuous.voiceEnds, [&](const PlannedVoiceEnd& end) {
+            return !ends.contains({end.channel, end.note, end.sample});
+        });
+    }
     std::unique_ptr<MidiRenderPlan> midi;
     if (continuous.endsAtTail)
         midi = std::make_unique<MidiRenderPlan>(*continuous.schedule);
@@ -126,7 +147,7 @@ std::unique_ptr<PlaybackRuntime::ContinuousSlot> PlaybackRuntime::buildContinuou
         std::move(plan), std::move(clock), std::move(read.snapshot), origin,
         std::move(continuous.nextPosition), std::move(continuous.nextSamplePhase),
         std::move(endPosition), std::move(endGuard),
-        static_cast<std::uint64_t>(continuous.absoluteEnd), generation, 0, continuous.endsAtTail});
+        static_cast<std::uint64_t>(continuous.absoluteEnd), generation, 0});
 }
 
 std::string PlaybackRuntime::lastError() const
@@ -141,15 +162,18 @@ bool PlaybackRuntime::shutdownReady()
 
 SaveReadiness PlaybackRuntime::saveReadiness(bool requireFinishedBlock)
 {
-    auto lease = boundary_.acquireWorkerLease();
+    auto lease = boundary_.acquireMetadataLease();
     if (boundary_.failureGate_.failureReported()) return SaveReadiness::unavailable;
     if (boundary_.control_.state() != PlaybackState::Stopped) return SaveReadiness::notStopped;
-    if (boundary_.lastError_ || !boundary_.stopSettled_.load(std::memory_order_acquire) ||
+    // Keep the command mutex while checking stopped-only render data, so a new
+    // start cannot turn a readiness poll into an active-playback fence lease.
+    fence_.acquire();
+    const bool settled = !(boundary_.lastError_ || !boundary_.stopSettled_.load(std::memory_order_acquire) ||
         cleanupCount_ != 0 ||
         confirmedStop_.load(std::memory_order_acquire) != boundary_.generation_.load(std::memory_order_acquire) ||
-        (requireFinishedBlock && inFlight_.load(std::memory_order_acquire) != 0))
-        return SaveReadiness::notSettled;
-    return SaveReadiness::ready;
+        (requireFinishedBlock && inFlight_.load(std::memory_order_acquire) != 0));
+    fence_.release();
+    return settled ? SaveReadiness::ready : SaveReadiness::notSettled;
 }
 
 SaveReadiness PlaybackRuntime::stopSaveRejection() const noexcept
@@ -248,35 +272,39 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
         fence_.finishMaintenance();
         return settled;
     }
+    auto* const successor = publishedSlot_.load(std::memory_order_acquire);
     if (state == PlaybackState::Playing && fence_.remaining() == 0 &&
-        continuousActive_ && continuousNext_ && readySlot_ && !continuousSwitched_ &&
-        readySlot_->generation == boundary_.generation_.load(std::memory_order_acquire))
+        renderContinuous_ && renderHasNext_ && successor &&
+        successor->generation == boundary_.generation_.load(std::memory_order_acquire))
     {
-        if (!renderer_.attach(*readySlot_->plan->plan))
+        if (!renderer_.attach(*successor->plan->plan))
         {
             continuousFailed_ = true;
             wake_.store(true, std::memory_order_release);
             fence_.finishMaintenance();
             return false;
         }
-        previousEpoch_ = progressEpoch_.load();
-        previousGeneration_ = progressGeneration_.load();
-        previousSamples_ = progressSamples_.load();
-        previousLength_ = fence_.samples();
-        fence_.reset(readySlot_->length);
-        continuousSwitched_ = true;
+        fence_.reset(successor->length);
+        renderEpoch_ = successor->epoch;
+        renderHasNext_ = successor->next.has_value();
+        publishedSlot_.store(nullptr, std::memory_order_relaxed);
+        // No subsequent audio access to the slot's metadata. The MIDI plan
+        // remains attached until a later handoff or an explicit command.
+        switchedSlot_.store(successor, std::memory_order_release);
     }
     const auto available = fence_.remaining();
     VoiceRetime tailPending{};
     const bool tailCanStart = renderer_.pendingStart(tailPending);
-    const bool tail = state == PlaybackState::Playing && available == 0 && continuousActive_ &&
-        (continuousSwitched_ ? readySlot_ && readySlot_->tail : !continuousNext_) &&
+    const bool tail = state == PlaybackState::Playing && available == 0 && renderContinuous_ &&
+        !renderHasNext_ &&
         (renderer_.drained() || tailCanStart);
     const bool pendingWaitingStart = (state == PlaybackState::WaitingForData || tail) && !renderer_.drained();
     const auto actual = state == PlaybackState::Playing && !tail
         ? static_cast<std::uint32_t>(std::min<std::uint64_t>(frames, available))
         : pendingWaitingStart ? 1U : frames;
-    if (!actual || (tail && actual > std::numeric_limits<std::uint64_t>::max() - tailSamples_))
+    const bool trackTail = renderTrackTail_ &&
+        (tail || state == PlaybackState::WaitingForData);
+    if (!actual || (trackTail && actual > std::numeric_limits<std::uint64_t>::max() - tailSamples_))
     {
         wake_.store(true, std::memory_order_release);
         fence_.finishMaintenance();
@@ -288,11 +316,9 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
         fence_.finishMaintenance();
         return false;
     }
-    if (boundary_.renderState_.load(std::memory_order_acquire) != state)
-    {
-        fence_.finishBlock(false);
-        return false;
-    }
+    // Mutating commands hold this fence. The only unfenced state transition is
+    // Playing -> WaitingForData at an acknowledged tail; both render the same
+    // existing voices here, so metadata reconciliation cannot refuse a block.
     const RealtimeMidi::Segment segment{nullptr, actual};
     const bool ok = playing ? renderer_.renderSegments(std::span(&segment, 1), output, written)
                             : renderer_.render(tail ? PlaybackState::WaitingForData : state, actual, output, written);
@@ -302,14 +328,15 @@ bool PlaybackRuntime::render(std::uint32_t frames, std::span<RenderMidiEvent> ou
         receipt = nextReceipt_++;
         wakeAfterAck_.store(end || pendingWaitingStart || tail, std::memory_order_relaxed);
         clockAfterAck_.store(playing, std::memory_order_relaxed);
+        pendingTailEpoch_ = (tail || (end && renderContinuous_ && !renderHasNext_)) ? renderEpoch_ : 0;
         if (playing)
         {
-            pendingEpoch_ = continuousSwitched_ ? readySlot_->epoch : boundary_.clockEpoch_;
+            pendingEpoch_ = renderEpoch_;
             pendingGeneration_ = boundary_.generation_.load(std::memory_order_relaxed);
             pendingSamples_ = fence_.samples() + actual;
         }
         inFlight_.store(receipt, std::memory_order_release);
-        if (tail) tailSamples_ += actual;
+        if (trackTail) tailSamples_ += actual;
     }
     fence_.finishBlock(ok && playing);
     if (ok) consumed = actual;
@@ -339,6 +366,11 @@ void PlaybackRuntime::acknowledgeProcessed(std::uint64_t receipt) noexcept
             progressSequence_.fetch_add(1);
             clockDirty_.store(true, std::memory_order_release);
         }
+        if (pendingTailEpoch_)
+        {
+            tailReachedEpoch_.store(pendingTailEpoch_, std::memory_order_release);
+            pendingTailEpoch_ = 0;
+        }
         // The worker must see this block's progress before retiring its clock.
         inFlight_.store(0, std::memory_order_release);
         if (wake) wake_.store(true, std::memory_order_release);
@@ -366,7 +398,8 @@ void PlaybackRuntime::updateConfirmedPosition()
     ScorePosition origin;
     std::uint64_t preRoll = 0;
     {
-        auto lease = boundary_.acquireWorkerLease();
+        auto lease = boundary_.acquireMetadataLease();
+        reconcileContinuous();
         const auto state = boundary_.control_.state();
         if (epoch == boundary_.clockEpoch_ && boundary_.clock_ &&
             (state == PlaybackState::Playing || state == PlaybackState::Paused))
@@ -392,7 +425,8 @@ void PlaybackRuntime::updateConfirmedPosition()
         next = clock->positionAtSample(origin, rendered);
         if (!next && rendered > 0) next = clock->positionAtSample(origin, rendered - 1);
     }
-    auto lease = boundary_.acquireWorkerLease();
+    auto lease = boundary_.acquireMetadataLease();
+    reconcileContinuous();
     const auto state = boundary_.control_.state();
     const bool current = epoch == boundary_.clockEpoch_ && clock == boundary_.clock_ &&
                          (state == PlaybackState::Playing || state == PlaybackState::Paused);
@@ -455,34 +489,22 @@ void PlaybackRuntime::confirmProgressLocked(std::uint64_t epoch, std::uint64_t g
 
 void PlaybackRuntime::reconcileContinuous()
 {
-    if (!continuousSwitched_) return;
-    if (!readySlot_ || !active_) throw ScoreError("PlaybackUnavailable", "missing continuous plan");
-    if (previousEpoch_ == boundary_.clockEpoch_ && previousSamples_ > boundary_.preRoll_ &&
-        continuousEndPosition_)
+    const auto* switched = switchedSlot_.exchange(nullptr, std::memory_order_acquire);
+    if (!switched) return;
+    if (switched != readySlot_.get() || !active_)
+        throw ScoreError("PlaybackUnavailable", "missing continuous plan");
+    // Audio cannot attach a successor until the old window's final receipt has
+    // been acknowledged. Its validated endpoint can therefore be retired here.
+    if (continuousEndPosition_)
     {
         boundary_.confirmedPosition_ = *continuousEndPosition_;
-        boundary_.clockConfirmedSamples_ = previousSamples_;
-        if (previousGeneration_ == boundary_.generation_.load(std::memory_order_acquire) &&
-            boundary_.control_.state() == PlaybackState::Playing)
+        boundary_.clockConfirmedSamples_ = continuousLength_;
+        if (boundary_.control_.state() == PlaybackState::Playing)
         {
             boundary_.control_.acknowledgeValidatedBoundary(*continuousEndPosition_, continuousEndGuard_);
-            boundary_.clockSyncedSamples_ = previousSamples_;
+            boundary_.clockSyncedSamples_ = continuousLength_;
         }
     }
-    std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
-    std::size_t count = 0;
-    if (!renderer_.snapshotVoices(voices, count))
-        throw ScoreError("PlaybackLimitReached", "cannot snapshot continuous voices");
-    const auto rendered = previousLength_ + fence_.samples() + tailSamples_;
-    for (const auto& voice : std::span(voices).first(count))
-        for (const auto& end : active_->voiceEnds)
-            if (end.channel == voice.channel && end.note == voice.note &&
-                end.sample >= rendered && end.sample - rendered == voice.remainingSamples)
-            {
-                readySlot_->plan->voiceEnds.push_back({
-                    voice.channel, voice.note, fence_.samples() + tailSamples_ + voice.remainingSamples, end.phase});
-                break;
-            }
     boundary_.clock_ = std::move(readySlot_->clock);
     boundary_.clockOrigin_ = std::move(readySlot_->origin);
     boundary_.clockLastMeasure_ = readySlot_->snapshot->measures.back().id;
@@ -494,22 +516,60 @@ void PlaybackRuntime::reconcileContinuous()
     continuousNextPhase_ = std::move(readySlot_->nextPhase);
     continuousEndPosition_ = std::move(readySlot_->endPosition);
     continuousEndGuard_ = std::move(readySlot_->endGuard);
+    continuousLength_ = readySlot_->length;
     active_ = std::move(readySlot_->plan);
     readySlot_.reset();
-    continuousSwitched_ = false;
     needsContinuousRead_.store(continuousNext_.has_value(), std::memory_order_release);
     if (continuousNext_) wake_.store(true, std::memory_order_release);
 }
 
+void PlaybackRuntime::discardContinuousSlot()
+{
+    // Only explicit control/installation paths call this, with audio excluded.
+    publishedSlot_.store(nullptr, std::memory_order_relaxed);
+    readySlot_.reset();
+}
+
+void PlaybackRuntime::configureContinuousRender(std::uint64_t length)
+{
+    continuousLength_ = length;
+    renderEpoch_ = boundary_.clockEpoch_;
+    renderContinuous_ = true;
+    renderHasNext_ = continuousNext_.has_value();
+    renderTrackTail_ = true;
+    tailSamples_ = 0;
+    tailCapturePending_ = false;
+    tailReachedEpoch_.store(0, std::memory_order_relaxed);
+}
+
+void PlaybackRuntime::reconcileTailMetadata()
+{
+    if (!active_ || !boundary_.clock_ || continuousNext_ ||
+        boundary_.control_.state() != PlaybackState::Playing) return;
+    updateConfirmedPositionLocked(false);
+    waitingBpm_ = boundary_.clock_->bpmAtWindowEnd();
+    waitingSamplePhase_ = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
+    if (!boundary_.room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
+    const auto tail = boundary_.clockLastMeasure_;
+    boundary_.control_.acknowledgeValidatedBoundary({tail, "0/1"}, continuousEndGuard_);
+    boundary_.waitingTail_ = tail;
+    boundary_.waitingResumePosition_.reset();
+    boundary_.clock_.reset();
+    boundary_.control_.reachedEnd();
+    boundary_.publish({});
+    // Live voice inspection is deferred to the next explicit fenced mutation.
+    // Ordinary tail reconciliation does not need ownership of the renderer.
+    tailCapturePending_ = true;
+}
+
 void PlaybackRuntime::reconcileTail(bool force)
 {
-    if (!tailSamples_ && (!force || !continuousActive_ || continuousNext_ ||
+    if (!tailCapturePending_ && !tailSamples_ && (!force || !continuousActive_ || continuousNext_ ||
                           fence_.remaining() != 0 || !boundary_.clock_ ||
                           boundary_.control_.state() != PlaybackState::Playing)) return;
-    if (!active_ || !boundary_.clock_ || fence_.remaining() != 0 ||
-        continuousNext_ || boundary_.control_.state() != PlaybackState::Playing)
+    if (!active_ || fence_.remaining() != 0 || continuousNext_ ||
+        (!tailCapturePending_ && (!boundary_.clock_ || boundary_.control_.state() != PlaybackState::Playing)))
         throw ScoreError("PlaybackUnavailable", "cannot reconcile score tail");
-    updateConfirmedPositionLocked(false);
     std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
     std::size_t count = 0;
     if (!renderer_.snapshotVoices(voices, count))
@@ -527,17 +587,11 @@ void PlaybackRuntime::reconcileTail(bool force)
         waitingPendingEndPhase_ = voiceEndPhase(active_.get(), pending, fence_.samples() + tailSamples_);
         waitingPendingKey_ = std::make_pair(pending.channel, pending.note);
     }
-    waitingBpm_ = boundary_.clock_->bpmAtWindowEnd();
-    waitingSamplePhase_ = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
-    if (!boundary_.room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
-    const auto tail = boundary_.clockLastMeasure_;
-    boundary_.control_.acknowledgeValidatedBoundary({tail, "0/1"}, continuousEndGuard_);
-    boundary_.waitingTail_ = tail;
-    boundary_.waitingResumePosition_.reset();
-    boundary_.clock_.reset();
-    boundary_.control_.reachedEnd();
-    boundary_.publish({});
+    if (!tailCapturePending_) reconcileTailMetadata();
     tailSamples_ = 0;
+    renderTrackTail_ = false;
+    tailCapturePending_ = false;
+    tailReachedEpoch_.store(0, std::memory_order_relaxed);
 }
 
 void PlaybackRuntime::servicePendingStop()
@@ -624,8 +678,85 @@ void PlaybackRuntime::run() noexcept
     }
 }
 
+bool PlaybackRuntime::serviceContinuous(std::uint64_t& attempted)
+{
+    auto lease = boundary_.acquireMetadataLease();
+    reconcileContinuous();
+    const auto generation = boundary_.generation_.load(std::memory_order_acquire);
+    const auto state = boundary_.control_.state();
+    if (!continuousActive_ || generation != serviced_ ||
+        boundary_.changed_.load(std::memory_order_acquire) ||
+        (state != PlaybackState::Playing && state != PlaybackState::Paused &&
+         state != PlaybackState::WaitingForData))
+        return false;
+    attempted = generation;
+    if (continuousFailed_.exchange(false, std::memory_order_acq_rel))
+        throw ScoreError("PlaybackScheduleConflict", "cannot hand off continuous MIDI");
+    PlaybackNotice notice{};
+    while (boundary_.takeNotice(notice)) {}
+    if (state == PlaybackState::Playing && !continuousNext_ && boundary_.clock_ &&
+        tailReachedEpoch_.load(std::memory_order_acquire) == boundary_.clockEpoch_)
+    {
+        const auto epoch = boundary_.clockEpoch_;
+        lease.reset();
+        if (options_.beforeContinuationRead) options_.beforeContinuationRead();
+        lease = boundary_.acquireMetadataLease();
+        if (generation == boundary_.generation_.load(std::memory_order_acquire) &&
+            epoch == boundary_.clockEpoch_ && boundary_.control_.state() == PlaybackState::Playing)
+        {
+            reconcileTailMetadata();
+            serviced_ = boundary_.generation_.load(std::memory_order_acquire);
+        }
+        else wake_.store(true, std::memory_order_release);
+        return true;
+    }
+    if (!continuousNext_ || readySlot_ || !boundary_.clock_) return true;
+    const auto origin = *continuousNext_;
+    const auto phase = continuousNextPhase_;
+    const auto epoch = boundary_.clockEpoch_;
+    const auto revision = active_->revision;
+    const auto guard = boundary_.control_.editGuard().currentMeasureId;
+    std::unique_ptr<ContinuousSlot> slot;
+    std::exception_ptr failure;
+    lease.reset();
+    try
+    {
+        if (options_.beforeContinuationRead) options_.beforeContinuationRead();
+        slot = buildContinuousSlot(origin, phase, PlanMode::continuation, 0, generation, guard);
+        if (slot->plan->revision != revision)
+            throw ScoreError("RevisionConflict", "continuous successor revision changed");
+        if (options_.beforeContinuationPublish) options_.beforeContinuationPublish();
+    }
+    catch (...) { failure = std::current_exception(); }
+    lease = boundary_.acquireMetadataLease();
+    if (boundary_.failureGate_.failureReported() ||
+        boundary_.generation_.load(std::memory_order_acquire) != generation ||
+        boundary_.clockEpoch_ != epoch || !continuousActive_ || !continuousNext_ || readySlot_)
+    {
+        wake_.store(true, std::memory_order_release);
+        return true;
+    }
+    if (failure) std::rethrow_exception(failure);
+    std::size_t carried = 0;
+    for (const auto& end : active_->voiceEnds)
+        if (end.sample >= continuousLength_)
+        {
+            if (++carried > RealtimeVoices::capacity)
+                throw ScoreError("PlaybackLimitReached", "continuous voice metadata limit reached");
+            slot->plan->voiceEnds.push_back({
+                end.channel, end.note, end.sample - continuousLength_, end.phase});
+        }
+    slot->epoch = epoch + 1;
+    readySlot_ = std::move(slot);
+    publishedSlot_.store(readySlot_.get(), std::memory_order_release);
+    needsContinuousRead_.store(false, std::memory_order_release);
+    if (options_.afterContinuationPublish) options_.afterContinuationPublish();
+    return true;
+}
+
 bool PlaybackRuntime::service(std::uint64_t& attempted)
 {
+    if (serviceContinuous(attempted)) return true;
     auto lease = boundary_.acquireWorkerLease();
     attempted = boundary_.generation_.load(std::memory_order_acquire);
     if (inFlight_.load(std::memory_order_acquire) != 0) return false;
@@ -644,12 +775,12 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
     }
     if (readySlot_ && readySlot_->generation != boundary_.generation_.load(std::memory_order_acquire))
     {
-        readySlot_.reset();
+        discardContinuousSlot();
         needsContinuousRead_.store(continuousNext_.has_value(), std::memory_order_release);
     }
     if (!boundary_.clock_ || changed || state == PlaybackState::Stopped)
     {
-        readySlot_.reset();
+        discardContinuousSlot();
         continuousNext_.reset();
         continuousActive_ = false;
         needsContinuousRead_.store(false, std::memory_order_release);
@@ -674,9 +805,11 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             throw ScoreError("PlaybackLimitReached", "cannot release active MIDI keys");
         cleanupCount_ = written;
         active_.reset();
-        readySlot_.reset();
+        discardContinuousSlot();
         continuousNext_.reset();
         continuousActive_ = false;
+        renderContinuous_ = false;
+        renderTrackTail_ = false;
         continuousFailed_ = false;
         captured_ = false;
         capturedPending_.reset();
@@ -705,38 +838,9 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
     if (continuousActive_ && continuousNext_ && !readySlot_ && !changed &&
         (state == PlaybackState::Playing || state == PlaybackState::Paused))
     {
-        const auto origin = *continuousNext_;
-        const auto phase = continuousNextPhase_;
-        const auto generation = boundary_.generation_.load(std::memory_order_acquire);
-        const auto epoch = boundary_.clockEpoch_;
-        const auto revision = active_->revision;
-        const auto guard = boundary_.control_.editGuard().currentMeasureId;
-        std::unique_ptr<ContinuousSlot> slot;
-        std::exception_ptr failure;
+        serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         lease.reset();
-        try
-        {
-            if (options_.beforeContinuationRead) options_.beforeContinuationRead();
-            slot = buildContinuousSlot(origin, phase, PlanMode::continuation, 0, generation, guard);
-            if (slot->plan->revision != revision)
-                throw ScoreError("RevisionConflict", "continuous successor revision changed");
-            if (options_.beforeContinuationPublish) options_.beforeContinuationPublish();
-        }
-        catch (...) { failure = std::current_exception(); }
-        lease = boundary_.acquireWorkerLease();
-        if (boundary_.failureGate_.failureReported() ||
-            boundary_.generation_.load(std::memory_order_acquire) != generation ||
-            boundary_.clockEpoch_ != epoch || !continuousActive_ || !continuousNext_ || readySlot_)
-        {
-            wake_.store(true, std::memory_order_release);
-            return false;
-        }
-        if (failure) std::rethrow_exception(failure);
-        slot->epoch = epoch + 1;
-        readySlot_ = std::move(slot);
-        needsContinuousRead_.store(false, std::memory_order_release);
-        serviced_ = generation;
-        return true;
+        return serviceContinuous(attempted);
     }
 
     if (state == PlaybackState::Playing && boundary_.clock_ && fence_.remaining() == 0 && !changed)
@@ -975,7 +1079,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             continuousNextPhase_ = std::move(slot->nextPhase);
             continuousEndPosition_ = std::move(slot->endPosition);
             continuousEndGuard_ = std::move(slot->endGuard);
-            readySlot_.reset();
+            discardContinuousSlot();
+            configureContinuousRender(slot->length);
             needsContinuousRead_.store(continuousNext_.has_value(), std::memory_order_release);
             if (continuousNext_) wake_.store(true, std::memory_order_release);
         }
@@ -1052,7 +1157,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 continuousNextPhase_ = std::move(slot->nextPhase);
                 continuousEndPosition_ = std::move(slot->endPosition);
                 continuousEndGuard_ = std::move(slot->endGuard);
-                readySlot_.reset();
+                discardContinuousSlot();
+                configureContinuousRender(slot->length);
                 needsContinuousRead_.store(continuousNext_.has_value(), std::memory_order_release);
                 if (initialWaiting)
                 {
@@ -1149,7 +1255,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             continuousNextPhase_ = std::move(slot->nextPhase);
             continuousEndPosition_ = std::move(slot->endPosition);
             continuousEndGuard_ = std::move(slot->endGuard);
-            readySlot_.reset();
+            discardContinuousSlot();
+            configureContinuousRender(slot->length);
             needsContinuousRead_.store(continuousNext_.has_value(), std::memory_order_release);
             if (continuousNext_) wake_.store(true, std::memory_order_release);
             captured_ = false;

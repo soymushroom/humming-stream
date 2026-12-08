@@ -59,7 +59,11 @@ public:
                 if (throwNoteOn) throw std::runtime_error("synthetic note-on failure");
                 noteOnReturned = true;
             }
-            if (message.isNoteOn() && message.getNoteNumber() == 41) laterNoteOn = true;
+            if (message.isNoteOn() && message.getNoteNumber() == 41)
+            {
+                laterNoteOnSample = sampleCount + metadata.samplePosition;
+                laterNoteOn = true;
+            }
             if (message.isNoteOff() && message.getNoteNumber() == 40)
             {
                 release = true;
@@ -138,7 +142,7 @@ public:
     bool trackPartial = false;
     int firstPartialSize = 0;
     std::atomic<int> noteOnCount{0}, noteOffCount{0}, noteOffBlockSize{0}, noteOffOffset{-1};
-    std::atomic<std::int64_t> sampleCount{0}, noteOnSample{-1}, noteOffSample{-1};
+    std::atomic<std::int64_t> sampleCount{0}, noteOnSample{-1}, noteOffSample{-1}, laterNoteOnSample{-1};
     humming::PluginRender* observedRender = nullptr;
     std::atomic<std::uint64_t> refusedAtNoteOn{0}, refusedAtNoteOff{0};
     bool trackVoice = false, voiceActive = false;
@@ -258,6 +262,57 @@ bool testPartialPlaybackBlock(int failure, bool endsWhileHeld = false, bool poll
                        << " note-on=" << plugin.noteOnSample << " note-off=" << plugin.noteOffSample
                        << " on-count=" << plugin.noteOnCount << " off-count=" << plugin.noteOffCount
                        << " refused=" << plugin.refusedAtNoteOn << "->" << plugin.refusedAtNoteOff << '\n';
+    return ok;
+}
+
+bool testContinuousWorkerOwnership()
+{
+    using namespace humming;
+    FakePlugin plugin;
+    plugin.prepareToPlay(48000, 512);
+    plugin.trackVoice = true;
+    plugin.trackPartial = true;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    std::atomic<bool> published{false}, releaseWorker{false};
+    PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
+    options.beforeContinuationRead = [&] {
+        while (!plugin.noteOnReturned.load() && !releaseWorker.load())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    options.afterContinuationPublish = [&] {
+        published = true;
+        while (!releaseWorker.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    PlaybackRuntime runtime(stream, std::move(options));
+    const auto stopped = runtime.commands().executeJson(R"({"type":"stopPlayback"})");
+    const auto added = runtime.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/1","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    FixedBlockObserver observer(plugin);
+    PluginRender render(plugin, &runtime, &observer);
+    plugin.observedRender = &render;
+    render.start();
+    bool ok = stopped["error"].isVoid() && !first.empty() && runtime.commands().executeJson(
+        R"({"type":"startPlayback","position":{"measureId":")" + first +
+        R"(","beatOffset":"0/1"}})")["error"].isVoid();
+    ok &= waitFor([&] { return published.load(); }, 6000);
+    const auto refusedAtPublication = render.refusedBlocks();
+    const bool endedWhileWorkerParked = waitFor([&] { return plugin.noteOffReturned.load(); }, 2200);
+    const auto refusedWhileParked = render.refusedBlocks() - refusedAtPublication;
+    releaseWorker = true;
+    ok &= endedWhileWorkerParked && refusedWhileParked == 0 &&
+          observer.boundaryObserved && !observer.invalid &&
+          plugin.noteOnCount == 1 && plugin.noteOffCount == 1 &&
+          plugin.laterNoteOnSample - plugin.noteOnSample == 24000 &&
+          plugin.noteOffSample - plugin.noteOnSample == 72000;
+    render.stop();
+    plugin.releaseResources();
+    if (!ok) std::cerr << "worker ownership: publication=" << published
+                       << " ended while parked=" << endedWhileWorkerParked
+                       << " refused while parked=" << refusedWhileParked
+                       << " duration=" << plugin.noteOffSample - plugin.noteOnSample << '\n';
     return ok;
 }
 
@@ -1640,6 +1695,8 @@ int main(int argc, char** argv)
         return testPartialPlaybackBlock(0) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--partial-status")
         return testPartialPlaybackBlock(0, false, true) ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--continuous-worker-ownership")
+        return testContinuousWorkerOwnership() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--stop-silence")
         return testSilenceStartsAfterStopReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")

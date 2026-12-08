@@ -68,6 +68,9 @@ public:
 
 private:
     friend class PlaybackRuntime;
+    // Metadata leases serialize control without taking ownership from audio.
+    std::unique_ptr<PlaybackLease> acquireMetadataLease();
+    // Mutating worker paths only (install, cleanup, failure, explicit stop).
     std::unique_ptr<PlaybackLease> acquireWorkerLease();
     void synchronizeClock();
     void retireClockLocked();

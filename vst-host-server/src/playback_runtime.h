@@ -19,9 +19,11 @@ struct PlaybackRuntimeOptions
     std::int64_t preRollSamples;
     std::size_t maxMeasures;
     std::size_t maxEvents;
-    // Called on the worker, outside playback locks, before a continuation read.
+    // Called on the worker, outside playback locks, before continuation work.
     std::function<void()> beforeContinuationRead;
     std::function<void()> beforeContinuationPublish;
+    // Worker test seam after publication, while its reconciliation lease is held.
+    std::function<void()> afterContinuationPublish;
 };
 enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
@@ -75,7 +77,6 @@ private:
         std::uint64_t length;
         std::uint64_t generation;
         std::uint64_t epoch;
-        bool tail;
     };
     std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
                                                          PlanMode, std::int64_t, std::uint64_t,
@@ -91,6 +92,10 @@ private:
                                bool synchronizeControl = true);
     void reconcileContinuous();
     void reconcileTail(bool force = false);
+    void reconcileTailMetadata();
+    bool serviceContinuous(std::uint64_t& attempted);
+    void discardContinuousSlot();
+    void configureContinuousRender(std::uint64_t length);
     struct CapturedVoice { int channel; int note; std::string beats; };
 
     ScoreStream& stream_;
@@ -102,17 +107,25 @@ private:
     RealtimeMidi renderer_;
     std::unique_ptr<PreparedScorePlan> active_;
     std::unique_ptr<ContinuousSlot> readySlot_;
+    // Worker publishes immutable slots; audio returns ownership after attach.
+    // Moving their unique_ptrs never moves the attached plans themselves.
+    static_assert(std::atomic<ContinuousSlot*>::is_always_lock_free);
+    std::atomic<ContinuousSlot*> publishedSlot_{nullptr}, switchedSlot_{nullptr};
     std::optional<ScorePosition> continuousNext_;
     std::string continuousNextPhase_;
     std::optional<ScorePosition> continuousEndPosition_;
     std::string continuousEndGuard_;
+    std::uint64_t continuousLength_ = 0;
     bool continuousActive_ = false;
-    bool continuousSwitched_ = false;
-    bool continuousFailed_ = false;
+    std::atomic<bool> continuousFailed_{false};
     std::atomic<bool> needsContinuousRead_{false};
-    std::uint64_t previousEpoch_ = 0, previousGeneration_ = 0, previousSamples_ = 0;
-    std::uint64_t previousLength_ = 0;
+    // Audio-owned except during explicit command/installation fences.
+    std::uint64_t renderEpoch_ = 0;
+    bool renderContinuous_ = false, renderHasNext_ = false, renderTrackTail_ = false;
     std::uint64_t tailSamples_ = 0;
+    std::atomic<std::uint64_t> tailReachedEpoch_{0};
+    std::uint64_t pendingTailEpoch_ = 0;
+    bool tailCapturePending_ = false;
     std::array<RenderMidiEvent, 16 * 128 + RealtimeVoices::capacity * 4> cleanup_{};
     std::size_t cleanupCount_ = 0;
     double waitingBpm_ = 0;

@@ -7,8 +7,10 @@
 
 namespace humming
 {
-// One render caller and one serialized control owner. The render side never
-// waits: a refused block must not advance MIDI, audio transport, or the clock.
+// One render caller and one serialized mutating control owner. Ordinary worker
+// progress/publication/retirement must not acquire this fence: even a short
+// control lease can refuse an audio block and extend an already sounding note.
+// The render side never waits.
 class RenderFence
 {
 public:

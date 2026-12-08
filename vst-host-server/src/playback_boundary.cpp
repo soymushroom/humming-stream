@@ -60,6 +60,10 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStopLease()
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireStatusLease()
 {
+    return acquireMetadataLease();
+}
+std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireMetadataLease()
+{
     return std::make_unique<LockedLease>(mutex_, nullptr);
 }
 void ScorePlaybackBoundary::synchronizeClock()

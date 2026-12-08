@@ -55,9 +55,14 @@ bool processedRender(PlaybackRuntime& runtime, std::uint32_t frames, std::span<R
                      std::size_t& written, std::uint32_t& consumed)
 {
     std::uint64_t receipt = 0;
-    if (!runtime.render(frames, output, written, consumed, receipt)) return false;
-    runtime.acknowledgeProcessed(receipt);
-    return true;
+    const auto before = allocations.load();
+    const bool outerRender = rendering;
+    rendering = true;
+    const bool ok = runtime.render(frames, output, written, consumed, receipt);
+    if (ok) runtime.acknowledgeProcessed(receipt);
+    rendering = outerRender;
+    require(allocations.load() == before, "render and receipt handoff must not allocate");
+    return ok;
 }
 
 using TimedMidi = std::pair<std::uint64_t, RenderMidiEvent>;
