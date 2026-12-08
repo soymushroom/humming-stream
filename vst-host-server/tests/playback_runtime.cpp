@@ -1622,6 +1622,88 @@ void readAheadBoundaryOnset(const HummingbirdProfile& profile)
             "boundary note keeps its onset and duration");
 }
 
+void readAheadShortWindows(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    UnavailablePlayback unavailable;
+    ScoreCommands scoreCommands(stream, converter.capabilities(), unavailable, nullptr, true);
+    scoreCommands.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+        validateScoreSchedule(bpm, next, converter, converter.capabilities(), 48000);
+    });
+    const auto added = scoreCommands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4000","notes":[]},{"timeSignature":"1/4000","notes":[]},{"timeSignature":"1/4000","notes":[{"beatOffset":"0/1","duration":"1/1000","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(added["revision"]) == 1, "append short-window score");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start short-window score");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 120, output, written, consumed) && consumed; },
+              "render first short window");
+    require(consumed == 120 && written == 1 && output[0].role == MidiRole::selection &&
+            output[0].message == MidiMessage::noteOn && output[0].sampleOffset == 96,
+            "third-window selection starts in first window");
+    eventually([&] { return processedRender(runtime, 24, output, written, consumed) && consumed; },
+              "render second short window");
+    require(consumed == 24 && written == 0, "selection is not repeated in second short window");
+    eventually([&] { return processedRender(runtime, 24, output, written, consumed) && consumed; },
+              "render third short window");
+    require(runtime.lastError().empty() && consumed == 24 && written == 2 &&
+            output[0].role == MidiRole::selection && output[0].message == MidiMessage::noteOff &&
+            output[0].sampleOffset == 0 && output[1].role == MidiRole::trigger &&
+            output[1].message == MidiMessage::noteOn && output[1].number == 41 &&
+            output[1].sampleOffset == 0, "selection ends and note starts at third window");
+    eventually([&] { return processedRender(runtime, 1, output, written, consumed) && written; },
+              "release short-window note");
+    require(written == 1 && output[0].role == MidiRole::trigger &&
+            output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 0,
+            "short-window note keeps its duration");
+}
+
+void readAheadPauseDuringSelection(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    UnavailablePlayback unavailable;
+    ScoreCommands scoreCommands(stream, converter.capabilities(), unavailable, nullptr, true);
+    const auto added = scoreCommands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(added["revision"]) == 1, "append pause-during-selection score");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start pause-during-selection score");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24060, output, written, consumed) && consumed; },
+              "render selection before pause");
+    require(consumed == 24060 && written == 1 && output[0].role == MidiRole::selection &&
+            output[0].message == MidiMessage::noteOn && output[0].sampleOffset == 24048,
+            "selection begins before pause");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause during selection");
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed; },
+              "render paused selection");
+    require(written == 0, "pause does not resend or release selection");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume during selection");
+    eventually([&] { return processedRender(runtime, 36, output, written, consumed) && consumed; },
+              "finish window after resume");
+    require(consumed == 36 && written == 0, "resume preserves selection without repetition");
+    eventually([&] { return processedRender(runtime, 12001, output, written, consumed) && consumed; },
+              "render note after resumed selection");
+    require(runtime.lastError().empty() && written == 3 &&
+            output[0].role == MidiRole::selection && output[0].message == MidiMessage::noteOff &&
+            output[0].sampleOffset == 0 && output[1].role == MidiRole::trigger &&
+            output[1].message == MidiMessage::noteOn && output[1].number == 41 &&
+            output[1].sampleOffset == 0 && output[2].role == MidiRole::trigger &&
+            output[2].message == MidiMessage::noteOff && output[2].sampleOffset == 12000,
+            "resumed selection produces one note of unchanged duration");
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -2878,6 +2960,16 @@ int main(int argc, char** argv) try
         readAheadBoundaryOnset(profile);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--short-window-lead")
+    {
+        readAheadShortWindows(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--pause-selection")
+    {
+        readAheadPauseDuringSelection(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")
     {
         startWithoutPastNotes(profile);
@@ -3063,6 +3155,8 @@ int main(int argc, char** argv) try
     racesAndShutdown(profile);
     serverInjection(profile);
     readAheadBoundaryOnset(profile);
+    readAheadShortWindows(profile);
+    readAheadPauseDuringSelection(profile);
     readAheadWindows(profile);
     stopAfterWindowFailure(profile);
     stopRequiresConfirmedBlock(profile);
