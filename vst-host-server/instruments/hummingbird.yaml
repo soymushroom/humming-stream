@@ -4,7 +4,7 @@ midi:
   channel: 1
   velocity: 100
   stageGapMs: 50
-  chordStageGapMs: 100
+  chordStageGapMs: 10
   # Symbolic Normal Key labels map to MIDI input keys, not sounding pitches.
   singleNoteMappings:
     E3: 64

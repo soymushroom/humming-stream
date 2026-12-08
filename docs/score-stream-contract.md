@@ -23,7 +23,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
 
-現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` に加え、コード `C` / `G` の `strumDown` のみを公開します。両コードはshape 1を選び、コードMIDI段階間隔は `chordStageGapMs: 100`、単音の段階間隔は `stageGapMs: 50` です。この限定公開は記録済みの100 msコード試験に合わせたもので、新しい実機検証を意味しません。他のコード、shape、ストラム奏法は未公開です。根拠と制限は[Issue #80の検証記録](verification/issue-80-code-strum-publication.md)にあります。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。
+現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` に加え、コード `C` / `G` の `strumDown` のみを公開します。両コードはshape 1を選び、コードMIDI段階間隔は `chordStageGapMs: 10`、単音の段階間隔は `stageGapMs: 50` です。10 msは今回の聴取でgapごとの音声差を確認できなかったことを踏まえた運用上の選択であり、全条件で確認された最短値や実音のshape・ストラム方向の保証ではありません。他のコード、shape、ストラム奏法は未公開です。根拠と制限は[Issue #100の判断記録](verification/issue-100-chord-stage-gap-decision.md)にあります。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。
 
 ### DB記法識別と旧DB
 

@@ -1297,6 +1297,26 @@ void targetProfileScheduling()
     require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
             fallback["singleNoteRange"].isVoid(), "fallback does not advertise profile-only pitches");
 
+    ServerComposition spacedChords(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 16});
+    require(spacedChords.commands().executeJson(
+                R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":180,"upsertPoints":[],"deletePoints":[]})")["error"].isVoid(),
+            "set tempo for the selection-gap boundary");
+    const auto spaced = spacedChords.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/16","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}]}]}]})");
+    require(spaced["error"].isVoid() && static_cast<int>(spaced["revision"]) == 2,
+            "a 20.83 ms chord-selection spacing is valid with the 10 ms profile gap");
+
+    ServerComposition overlappingChords(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 16});
+    require(overlappingChords.commands().executeJson(
+                R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":180,"upsertPoints":[],"deletePoints":[]})")["error"].isVoid(),
+            "set tempo for the overlapping selection case");
+    const auto overlap = overlappingChords.commands().executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/32","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}]}]}]})");
+    require(overlap["error"]["code"] == "PlaybackScheduleConflict" &&
+            static_cast<int>(overlap["error"]["details"][1]["requiredIntervalSamples"]) == 960 &&
+            static_cast<int>(overlap["error"]["details"][1]["actualIntervalSamples"]) == 500 &&
+            static_cast<int>(overlappingChords.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            "a 10.42 ms chord-selection spacing remains a conflict without committing");
 }
 
 void chordStartPreparation()
@@ -1324,8 +1344,8 @@ void chordStartPreparation()
         {
             const auto& event = output[i];
             selection |= event.role == MidiRole::selection && event.message == MidiMessage::noteOn && event.sampleOffset == 0;
-            shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 4800;
-            trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 9600;
+            shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 480;
+            trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 960;
         }
         require(server.playback()->lastError().empty() && selection && shape && trigger,
                 "chord starts with its full profile selection and shape lead");
@@ -3007,11 +3027,11 @@ void waitingAppendChordWithHeldVoice()
     {
         const auto& event = output[i];
         selection |= event.role == MidiRole::selection && event.message == MidiMessage::noteOn && event.sampleOffset == 0;
-        shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 4800;
-        trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 9600;
+        shape |= event.role == MidiRole::shape && event.message == MidiMessage::noteOn && event.sampleOffset == 480;
+        trigger |= event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.sampleOffset == 960;
     }
-    require(runtime.lastError().empty() && consumed == 33600 && selection && shape && trigger,
-            "waiting chord uses its full action lead");
+    require(runtime.lastError().empty() && consumed == 24960 && selection && shape && trigger,
+            "waiting chord uses its 20 ms action lead");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && written; },
                "render held note ending");
     bool heldEnd = false;
