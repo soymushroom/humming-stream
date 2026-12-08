@@ -72,6 +72,15 @@ void ScorePlaybackControl::acknowledgeRenderBoundary(const ScorePosition& positi
     state_.advance(position);
 }
 
+void ScorePlaybackControl::acknowledgeValidatedBoundary(const ScorePosition& position,
+                                                         const std::string& startedThrough)
+{
+    if (state_.state() != PlaybackState::Playing)
+        throw ScoreError("InvalidPlaybackState", "playback is not playing");
+    startedThrough_ = startedThrough;
+    state_.advance(position);
+}
+
 bool ScorePlaybackControl::appended(const ScorePosition& firstNewPosition)
 {
     validatePosition(firstNewPosition);

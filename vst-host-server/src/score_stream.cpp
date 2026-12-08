@@ -782,6 +782,19 @@ NavigationResult ScoreStream::skipPosition(const ScorePosition& current, SkipDir
     return result;
 }
 
+NavigationResult ScoreStream::nextMeasure(const std::string& measureId)
+{
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
+    const auto key = impl->key(measureId);
+    Statement q(impl->db, "SELECT id FROM measures WHERE order_key>? ORDER BY order_key ASC LIMIT 1");
+    q.integer(1, key);
+    const auto destination = q.step() ? q.text(0) : measureId;
+    NavigationResult result{ScorePosition{destination, "0/1"}, impl->revision()};
+    transaction.commit();
+    return result;
+}
+
 TempoMap ScoreStream::getTempoMap()
 {
     std::lock_guard lock(impl->mutex);
@@ -908,11 +921,13 @@ StorageMetrics ScoreStream::storageMetrics()
             impl->availableSpace(std::filesystem::u8path(impl->options.archiveDirectory)), impl->options.minFreeBytes};
 }
 
-std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& firstMeasureId, std::size_t count)
+std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& firstMeasureId, std::size_t count,
+                                                       std::uint64_t byteLimit)
 {
+    const auto maxBytes = std::min(impl->options.maxReadAheadBytes, byteLimit);
     if (count == 0 || count > impl->options.maxReadAheadMeasures || count > static_cast<std::size_t>(maxKey))
         throw ScoreError("ReadAheadLimitReached", "read-ahead measure limit reached");
-    if (count > (impl->options.maxReadAheadBytes - std::min<std::uint64_t>(impl->options.maxReadAheadBytes, sizeof(ReadAhead))) / sizeof(Measure))
+    if (count > (maxBytes - std::min<std::uint64_t>(maxBytes, sizeof(ReadAhead))) / sizeof(Measure))
         throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
     std::lock_guard lock(impl->mutex);
     exec(impl->db, "BEGIN");
@@ -927,14 +942,14 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         q.integer(1, start); q.integer(2, static_cast<Key>(count));
         while (q.step())
         {
-            auto measure = impl->get(q.text(0), impl->options.maxReadAheadBytes - result->bytes);
+            auto measure = impl->get(q.text(0), maxBytes - result->bytes);
             std::uint64_t bytes = measure.id.capacity() + measure.orderKey.capacity() +
                                   measure.data.timeSignature.capacity() + 3 + measure.data.notes.capacity() * sizeof(ScoreNote);
             if (measure.memo) bytes += measure.memo->capacity();
             for (const auto& note : measure.data.notes)
                 bytes += note.beatOffset.capacity() + note.duration.capacity() + note.kind.capacity() +
                          note.notation.capacity() + note.articulation.capacity() + 5;
-            if (bytes > impl->options.maxReadAheadBytes || result->bytes > impl->options.maxReadAheadBytes - bytes)
+            if (bytes > maxBytes || result->bytes > maxBytes - bytes)
                 throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
             result->bytes += bytes;
             result->measures.push_back(std::move(measure));
@@ -964,11 +979,11 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             "SELECT COUNT(*) FROM tempo_points p JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=?");
         countPoints.integer(1, start); countPoints.integer(2, end); countPoints.step();
         const auto pointCount = static_cast<std::uint64_t>(countPoints.integer(0));
-        if (pointCount > (impl->options.maxReadAheadBytes - result->bytes) / sizeof(TempoPoint))
+        if (pointCount > (maxBytes - result->bytes) / sizeof(TempoPoint))
             throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
         result->tempoPoints.reserve(static_cast<std::size_t>(pointCount));
         const auto capacityBytes = result->tempoPoints.capacity() * sizeof(TempoPoint);
-        if (capacityBytes > impl->options.maxReadAheadBytes - result->bytes)
+        if (capacityBytes > maxBytes - result->bytes)
             throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
         result->bytes += capacityBytes;
         Statement points(impl->db,
@@ -990,7 +1005,7 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             previousKey = key;
             TempoPoint point{{points.text(0), points.text(1)}, points.real(2)};
             const auto bytes = point.position.measureId.capacity() + point.position.beatOffset.capacity() + 2;
-            if (bytes > impl->options.maxReadAheadBytes - result->bytes)
+            if (bytes > maxBytes - result->bytes)
                 throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
             result->bytes += bytes;
             result->tempoPoints.push_back(std::move(point));

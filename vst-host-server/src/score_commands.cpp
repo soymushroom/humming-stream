@@ -343,9 +343,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
         else if (type == "getPlaybackStatus")
         {
             fields(command, {"type"});
-            auto lease = playback.acquireStatusLease();
-            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
-            const auto status = playback.status();
+            const auto status = [&] {
+                auto lease = playback.acquireStatusLease();
+                if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+                return playback.status();
+            }();
             put(result, "state", text(status.state));
             put(result, "position", status.position ? positionJson(*status.position) : V());
             put(result, "revision", integer(stream.revision()));

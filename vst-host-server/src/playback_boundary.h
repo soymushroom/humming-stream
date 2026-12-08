@@ -82,8 +82,8 @@ private:
     ScorePlaybackControl control_;
     ScoreStream& stream_;
     RenderFence* fence_ = nullptr;
-    std::unique_ptr<TempoTimeline> clock_;
-    std::unique_ptr<TempoTimeline> retiredClock_;
+    std::shared_ptr<TempoTimeline> clock_;
+    std::shared_ptr<TempoTimeline> retiredClock_;
     ScorePosition clockOrigin_;
     ScorePosition retiredClockOrigin_;
     std::string clockLastMeasure_;
@@ -93,6 +93,8 @@ private:
     std::optional<ScorePosition> pendingSeekValidation_;
     std::optional<ScorePosition> initialAppend_;
     std::function<void()> beforeChange_;
+    std::function<void()> synchronizePlan_;
+    std::function<void()> prepareTailEdit_;
     std::function<void()> enqueueStop_;
     CaptureGate* captureGate_ = nullptr;
     std::optional<ScoreError> lastError_;

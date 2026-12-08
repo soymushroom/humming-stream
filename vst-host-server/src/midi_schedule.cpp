@@ -48,6 +48,40 @@ std::int64_t requiredMidiPreRoll(const HummingbirdMidi& converter, std::span<con
     return -minimum;
 }
 
+std::int64_t maximumMidiLeadSamples(const HummingbirdMidi& converter, std::int64_t sampleRate)
+{
+    if (sampleRate <= 0) throw std::invalid_argument("invalid sample rate");
+    const auto capabilities = converter.capabilities();
+    std::int64_t minimum = 0;
+    const auto inspect = [&](const ScoreNote& note) {
+        for (const auto& action : converter.convert(note))
+            minimum = std::min(minimum, offsetSamples(action.offset, sampleRate));
+    };
+    for (const auto& notation : capabilities.singleNotes)
+        for (const auto& articulation : capabilities.singleNoteArticulations)
+            inspect({"0/1", "1/1", "singleNote", notation, articulation});
+    for (const auto& [notation, articulations] : capabilities.chords)
+        for (const auto& articulation : articulations)
+            inspect({"0/1", "1/1", "chord", notation, articulation});
+    if (minimum == std::numeric_limits<std::int64_t>::min())
+        throw std::invalid_argument("MIDI lead exceeds sample range");
+    return -minimum;
+}
+
+std::int64_t midiSelectionLeadSamples(const HummingbirdMidi& converter, const ScoreNote& note,
+                                     std::int64_t sampleRate)
+{
+    if (sampleRate <= 0) throw std::invalid_argument("invalid sample rate");
+    std::int64_t minimum = 0;
+    for (const auto& action : converter.convert(note))
+        if (action.anchor == MidiAnchor::onset &&
+            (action.role == MidiRole::selection || action.role == MidiRole::shape))
+            minimum = std::min(minimum, offsetSamples(action.offset, sampleRate));
+    if (minimum == std::numeric_limits<std::int64_t>::min())
+        throw std::invalid_argument("MIDI lead exceeds sample range");
+    return -minimum;
+}
+
 MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
                            std::span<const TimedScoreNote> notes,
                            std::int64_t sampleRate, std::size_t maxEvents)
@@ -106,6 +140,23 @@ MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
             key = false;
         }
     }
+}
+
+std::int64_t MidiSchedule::safeSelectionCut(std::int64_t candidate) const noexcept
+{
+    auto selection = std::int64_t{-1};
+    for (const auto& event : events_)
+    {
+        if ((event.role == MidiRole::selection || event.role == MidiRole::shape) && selection < 0)
+            selection = event.sample;
+        if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+        {
+            if (selection >= 0 && selection < candidate && candidate <= event.sample)
+                return selection;
+            selection = -1;
+        }
+    }
+    return candidate;
 }
 
 MidiScheduleCursor::MidiScheduleCursor(const MidiSchedule& schedule) noexcept

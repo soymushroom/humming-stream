@@ -187,6 +187,16 @@ position and outstanding receipt before installation. Other preparation paths,
 and storage-backed checks during installation, can still hold the fence.
 `beforeContinuationRead` is an optional worker-side hook for deterministic
 delay and failure injection; it runs outside both locks.
+The experimental continuous-plan builder is not connected to the runtime. It
+shares a limit of 64 read-ahead windows, 8 MiB of cumulative snapshot-accounted
+bytes and the supplied event limit across initial coverage and held-note end
+scans. These are logical snapshot limits, not measurements or bounds on SQLite
+page I/O. Its optional `ScoreReadBudget::afterWindow` hook runs after each
+snapshot read, outside the storage lock, for deterministic race tests.
+The experimental segmented MIDI transaction can roll back all renderer state
+when a later segment fails and rebases event offsets without allocation. The
+runtime currently submits only one segment: it does not yet publish or switch
+continuous slots or retain multiple clocks for a receipt.
 The render callback
 performs no SQLite, filesystem, network or allocation work and never waits on
 the worker. The worker temporarily owns the render state only while holding that

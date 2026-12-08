@@ -21,6 +21,7 @@ struct PlaybackRuntimeOptions
     std::size_t maxEvents;
     // Called on the worker, outside playback locks, before a continuation read.
     std::function<void()> beforeContinuationRead;
+    std::function<void()> beforeContinuationPublish;
 };
 enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
@@ -59,13 +60,35 @@ public:
     std::string lastError() const;
 
 private:
+    struct ContinuousSlot
+    {
+        std::unique_ptr<PreparedScorePlan> plan;
+        std::unique_ptr<TempoTimeline> clock;
+        std::shared_ptr<const ReadAhead> snapshot;
+        ScorePosition origin;
+        std::optional<ScorePosition> next;
+        std::string nextPhase;
+        std::optional<ScorePosition> endPosition;
+        std::string endGuard;
+        std::uint64_t length;
+        std::uint64_t generation;
+        std::uint64_t epoch;
+        bool tail;
+    };
+    std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
+                                                         PlanMode, std::int64_t, std::uint64_t,
+                                                         const std::optional<std::string>&);
     void run() noexcept;
     bool service(std::uint64_t& attempted);
     void servicePendingStop();
     void captureVoiceDurations();
     std::string waitingEndPhase(const VoiceRetime& voice) const;
     void updateConfirmedPosition();
-    void updateConfirmedPositionLocked();
+    void updateConfirmedPositionLocked(bool synchronizeControl = true);
+    void confirmProgressLocked(std::uint64_t epoch, std::uint64_t generation, std::uint64_t samples,
+                               bool synchronizeControl = true);
+    void reconcileContinuous();
+    void reconcileTail(bool force = false);
     struct CapturedVoice { int channel; int note; std::string beats; };
 
     ScoreStream& stream_;
@@ -76,14 +99,29 @@ private:
     ScoreCommands commands_;
     RealtimeMidi renderer_;
     std::unique_ptr<PreparedScorePlan> active_;
+    std::unique_ptr<ContinuousSlot> readySlot_;
+    std::optional<ScorePosition> continuousNext_;
+    std::string continuousNextPhase_;
+    std::optional<ScorePosition> continuousEndPosition_;
+    std::string continuousEndGuard_;
+    bool continuousActive_ = false;
+    bool continuousSwitched_ = false;
+    bool continuousFailed_ = false;
+    std::atomic<bool> needsContinuousRead_{false};
+    std::uint64_t previousEpoch_ = 0, previousGeneration_ = 0, previousSamples_ = 0;
+    std::uint64_t previousLength_ = 0;
+    std::uint64_t tailSamples_ = 0;
     std::array<RenderMidiEvent, 16 * 128 + RealtimeVoices::capacity * 4> cleanup_{};
     std::size_t cleanupCount_ = 0;
     double waitingBpm_ = 0;
     std::string waitingSamplePhase_ = "0/1";
     std::map<std::pair<int, int>, std::string> waitingEndPhases_;
+    std::string waitingPendingEndPhase_;
+    std::optional<std::pair<int, int>> waitingPendingKey_;
     bool captured_ = false;
     std::int64_t capturedRevision_ = 0;
     std::vector<CapturedVoice> capturedVoices_;
+    std::optional<CapturedVoice> capturedPending_;
     std::uint64_t serviced_ = 0;
     std::uint64_t nextReceipt_ = 1;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

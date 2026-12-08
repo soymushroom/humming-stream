@@ -28,6 +28,8 @@ int main()
     HummingbirdMidi converter({5, 96, 17, 40, 100, 23, 1000us,
         {{"C", "major"}}, {{"major", {SelectionMethod::instrumentSelectKey, {18}, 19, 20}}},
         {{"strumDown", 25}}});
+    require(maximumMidiLeadSamples(converter, 48000) == 96,
+            "profile-wide lead includes the longest chord action");
     const ScoreNote chord{"3/1", "5/1", "chord", "C", "strumDown"};
     const ScoreNote single{"0/1", "1/1", "singleNote", "E1", "normal"};
     const std::array notes{TimedScoreNote{chord, 96, 700}, TimedScoreNote{single, 400, 900}};
@@ -43,6 +45,19 @@ int main()
             "single selection and trigger");
     require(events[8].sample == 700 && events[8].number == 25 &&
             events[9].sample == 900 && events[9].number == 40, "independent held note ends");
+    require(schedule.safeSelectionCut(96) == 0 &&
+            schedule.safeSelectionCut(97) == 97 &&
+            schedule.safeSelectionCut(352) == 352 &&
+            schedule.safeSelectionCut(376) == 352 &&
+            schedule.safeSelectionCut(400) == 352 &&
+            schedule.safeSelectionCut(401) == 401,
+            "safe cuts keep the whole selection and trigger on one side");
+    const std::array shortWindows{TimedScoreNote{single, 144, 168}};
+    const MidiSchedule shortSchedule(converter, shortWindows, 48000, 4);
+    require(shortSchedule.safeSelectionCut(120) == 96 &&
+            shortSchedule.safeSelectionCut(144) == 96 &&
+            shortSchedule.safeSelectionCut(145) == 145,
+            "selection spanning short windows moves the cut back to its first event");
 
     auto accentedChord = chord;
     accentedChord.velocity = 42;

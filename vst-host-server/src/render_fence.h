@@ -42,6 +42,12 @@ public:
     // Maintenance may install plans while ordinary blocks are suspended.
     bool tryBeginMaintenance() noexcept { return tryEnter(); }
     void finishMaintenance() noexcept { leave(); }
+    bool beginBlockInMaintenance(std::uint32_t frames, bool waiting) noexcept
+    {
+        if (!frames || suspended_ || (!waiting && frames > limit_ - samples_)) return false;
+        pending_ = frames;
+        return true;
+    }
 
     // These methods require the serialized control owner. They may wait for
     // an already-running callback, but the callback never waits for control.

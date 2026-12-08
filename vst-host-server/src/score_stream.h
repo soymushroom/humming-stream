@@ -134,6 +134,9 @@ public:
     NavigationResult firstPosition();
     NavigationResult skipPosition(const ScorePosition& current, SkipDirection direction,
                                   std::size_t measureCount);
+    // For a measure already validated in a read-ahead snapshot, without loading
+    // its archived payload again.
+    NavigationResult nextMeasure(const std::string& measureId);
     TempoMap getTempoMap();
     double defaultTempo();
     std::int64_t updateTempoMap(double defaultBpm, const std::vector<TempoPoint>& upsertPoints,
@@ -142,7 +145,8 @@ public:
                                 const CandidateValidator& validator = {});
     void archiveBefore(const std::string& beforeMeasureId);
     StorageMetrics storageMetrics();
-    std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count);
+    std::shared_ptr<const ReadAhead> readAhead(const std::string& firstMeasureId, std::size_t count,
+                                              std::uint64_t maxBytes = UINT64_MAX);
     void validatePlaybackRange(const ScorePosition& position, std::int64_t expectedRevision,
                                const CandidateValidator& validator);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations,

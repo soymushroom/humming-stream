@@ -33,12 +33,14 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         if (throwNext.exchange(false)) throw std::runtime_error("synthetic process failure");
-        if (buffer.getNumSamples() == 32)
+        if (trackPartial && buffer.getNumSamples() < 512 && shortCalls == 0)
         {
+            firstPartialSize = buffer.getNumSamples();
             ++shortCalls;
             if (throwShort) throw std::runtime_error("synthetic partial-block failure");
         }
-        if (buffer.getNumSamples() == 480)
+        else if (trackPartial && shortCalls == 1 && remainderCalls == 0 &&
+                 buffer.getNumSamples() == 512 - firstPartialSize)
         {
             ++remainderCalls;
             if (throwRemainder) throw std::runtime_error("synthetic remainder failure");
@@ -52,6 +54,7 @@ public:
                 noteOn = true;
                 ++noteOnCount;
                 noteOnSample = sampleCount + metadata.samplePosition;
+                if (observedRender) refusedAtNoteOn = observedRender->refusedBlocks();
                 while (holdNoteOn) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (throwNoteOn) throw std::runtime_error("synthetic note-on failure");
                 noteOnReturned = true;
@@ -62,6 +65,7 @@ public:
                 release = true;
                 ++noteOffCount;
                 noteOffSample = sampleCount + metadata.samplePosition;
+                if (observedRender) refusedAtNoteOff = observedRender->refusedBlocks();
                 noteOffBlockSize = buffer.getNumSamples();
                 noteOffOffset = metadata.samplePosition;
             }
@@ -131,8 +135,12 @@ public:
     std::atomic<bool> throwNext{false};
     std::atomic<bool> throwShort{false}, throwRemainder{false};
     std::atomic<int> shortCalls{0}, remainderCalls{0};
+    bool trackPartial = false;
+    int firstPartialSize = 0;
     std::atomic<int> noteOnCount{0}, noteOffCount{0}, noteOffBlockSize{0}, noteOffOffset{-1};
     std::atomic<std::int64_t> sampleCount{0}, noteOnSample{-1}, noteOffSample{-1};
+    humming::PluginRender* observedRender = nullptr;
+    std::atomic<std::uint64_t> refusedAtNoteOn{0}, refusedAtNoteOff{0};
     bool trackVoice = false, voiceActive = false;
     std::atomic<bool> noteOn{false}, noteOnReturned{false}, laterNoteOn{false};
     std::atomic<bool> noteOffEntered{false}, noteOffReturned{false};
@@ -191,7 +199,7 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
     return condition();
 }
 
-bool testPartialPlaybackBlock(int failure)
+bool testPartialPlaybackBlock(int failure, bool endsWhileHeld = false, bool pollStatus = false)
 {
     using namespace humming;
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
@@ -200,18 +208,32 @@ bool testPartialPlaybackBlock(int failure)
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
         {"1/4", {{"0/1", "3/1", "singleNote", "E1", "normal"}}},
         {"1/4", {}}}}}, 0);
+    if (!endsWhileHeld)
+        stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
     plugin.throwShort = failure == 1;
     plugin.throwRemainder = failure == 2;
+    plugin.trackPartial = true;
     plugin.trackVoice = true;
     FixedBlockObserver observer(plugin);
     PluginRender render(plugin, &runtime, &observer);
+    plugin.observedRender = &render;
     render.start();
     const auto start = runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                           measures.inserted[0].id + R"(","beatOffset":"0/1"}})");
     bool ok = start["error"].isVoid() && waitFor([&] { return plugin.noteOn.load(); }, 6000);
+    std::atomic<bool> polling{pollStatus};
+    std::thread reader;
+    if (pollStatus)
+        reader = std::thread([&] {
+            while (polling.load())
+            {
+                runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        });
     ok &= waitFor([&] { return plugin.shortCalls.load() > 0; }, 6000);
     if (failure)
     {
@@ -224,13 +246,18 @@ bool testPartialPlaybackBlock(int failure)
         ok &= waitFor([&] { return plugin.noteOffReturned.load(); }, 6000);
         ok &= !render.failed() && !observer.invalid && observer.blocks > 0 &&
               plugin.noteOnCount == 1 && plugin.noteOffCount == 1 &&
-              plugin.noteOffSample - plugin.noteOnSample >= 72000;
+              plugin.noteOffSample - plugin.noteOnSample == 72000;
     }
+    polling = false;
+    if (reader.joinable()) reader.join();
     render.stop();
     plugin.releaseResources();
     if (!ok) std::cerr << "partial block: short=" << plugin.shortCalls
                        << " remainder=" << plugin.remainderCalls << " failed=" << render.failed()
-                       << " invalid PCM=" << observer.invalid << '\n';
+                       << " invalid PCM=" << observer.invalid
+                       << " note-on=" << plugin.noteOnSample << " note-off=" << plugin.noteOffSample
+                       << " on-count=" << plugin.noteOnCount << " off-count=" << plugin.noteOffCount
+                       << " refused=" << plugin.refusedAtNoteOn << "->" << plugin.refusedAtNoteOff << '\n';
     return ok;
 }
 
@@ -491,7 +518,12 @@ bool testPlaybackReceipt(bool failProcess)
         {"1/4", {{"0/1", "3/1", "singleNote", "E1", "normal"}}},
         {"1/4", {}}}}}, 0);
     profile.singleMaxPitch = 40;
-    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    std::atomic<bool> releaseRead{false};
+    PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
+    options.beforeContinuationRead = [&] {
+        while (!releaseRead.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    PlaybackRuntime runtime(stream, std::move(options));
     FakePlugin plugin;
     plugin.prepareToPlay(48000, 512);
     plugin.holdNoteOn = true;
@@ -513,12 +545,14 @@ bool testPlaybackReceipt(bool failProcess)
     }
     catch (...)
     {
+        releaseRead = true;
         plugin.holdNoteOn = false;
         plugin.holdNoteOff = false;
         render.stop();
         plugin.releaseResources();
         throw;
     }
+    releaseRead = true;
     plugin.holdNoteOn = false;
     ok &= waitFor([&] { return plugin.noteOnReturned && !runtime.lastError().empty(); }, 6000);
     ok &= waitFor([&] { return plugin.noteOffEntered.load(); }, 6000);
@@ -1587,10 +1621,25 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--close-warning")
         return testCloseWarning() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--receipt")
-        return testPlaybackReceipt(false) && testPlaybackReceipt(true) &&
-               testStopDuringNoteOnAndSuspend(false) && testStopDuringNoteOnAndSuspend(true) &&
-               testPartialPlaybackBlock(0) && testPartialPlaybackBlock(1) &&
-               testPartialPlaybackBlock(2) ? 0 : 1;
+    {
+        const auto check = [](bool result, const char* name) {
+            if (!result) std::cerr << name << " failed\n";
+            return result;
+        };
+        return check(testPlaybackReceipt(false), "playback receipt") &&
+               check(testPlaybackReceipt(true), "failed playback receipt") &&
+               check(testStopDuringNoteOnAndSuspend(false), "stop during note-on") &&
+               check(testStopDuringNoteOnAndSuspend(true), "failed stop during note-on") &&
+               check(testPartialPlaybackBlock(0), "partial block") &&
+               check(testPartialPlaybackBlock(1), "failed first partial block") &&
+               check(testPartialPlaybackBlock(2), "failed second partial block") ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--tail-partial")
+        return testPartialPlaybackBlock(0, true) ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--partial-continuous")
+        return testPartialPlaybackBlock(0) ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--partial-status")
+        return testPartialPlaybackBlock(0, false, true) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--stop-silence")
         return testSilenceStartsAfterStopReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")

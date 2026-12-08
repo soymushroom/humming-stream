@@ -15,9 +15,8 @@ struct Fraction
     std::string denominator;
 };
 
-bool decimal(std::string_view input, std::string& output)
+bool decimal(std::string_view input, std::string& output, std::size_t maxDigits)
 {
-    constexpr std::size_t maxDigits = 128;
     if (input.empty() || input.size() > maxDigits || !std::all_of(input.begin(), input.end(),
         [](char c) { return c >= '0' && c <= '9'; }))
         return false;
@@ -26,7 +25,7 @@ bool decimal(std::string_view input, std::string& output)
     return true;
 }
 
-bool fraction(std::string_view input, Fraction& value)
+bool fraction(std::string_view input, Fraction& value, std::size_t maxDigits = 128)
 {
     const auto slash = input.find('/');
     if (slash == std::string_view::npos || input.find('/', slash + 1) != std::string_view::npos)
@@ -37,8 +36,8 @@ bool fraction(std::string_view input, Fraction& value)
         value.negative = true;
         numerator.remove_prefix(1);
     }
-    if (!decimal(numerator, value.numerator) ||
-        !decimal(input.substr(slash + 1), value.denominator) || value.denominator == "0")
+    if (!decimal(numerator, value.numerator, maxDigits) ||
+        !decimal(input.substr(slash + 1), value.denominator, maxDigits) || value.denominator == "0")
         return false;
     if (value.numerator == "0")
         value.negative = false;
@@ -132,7 +131,7 @@ NotationCapabilities documentedHummingbirdCapabilities()
 bool validPositionOffset(const std::string& value, const std::string& timeSignature)
 {
     Fraction offset, signature;
-    return fraction(value, offset) && !offset.negative &&
+    return fraction(value, offset, maxPositionFractionDigits) && !offset.negative &&
            fraction(timeSignature, signature) && !signature.negative && signature.numerator != "0" &&
            lessUnsigned(multiply(offset.numerator, signature.denominator),
                         multiply(multiply(signature.numerator, "4"), offset.denominator));
@@ -140,7 +139,7 @@ bool validPositionOffset(const std::string& value, const std::string& timeSignat
 bool validTempoPositionOffset(const std::string& value, const std::string& timeSignature)
 {
     Fraction offset, signature;
-    if (!fraction(value, offset) || offset.negative || !fraction(timeSignature, signature) ||
+    if (!fraction(value, offset, maxPositionFractionDigits) || offset.negative || !fraction(timeSignature, signature) ||
         signature.negative || signature.numerator == "0") return false;
     const auto left = multiply(offset.numerator, signature.denominator);
     const auto right = multiply(multiply(signature.numerator, "4"), offset.denominator);
@@ -156,7 +155,8 @@ bool validNoteDuration(const std::string& value)
 int compareOffsets(const std::string& a, const std::string& b)
 {
     Fraction left, right;
-    if (!fraction(a, left) || left.negative || !fraction(b, right) || right.negative)
+    if (!fraction(a, left, maxPositionFractionDigits) || left.negative ||
+        !fraction(b, right, maxPositionFractionDigits) || right.negative)
         throw std::invalid_argument("invalid beat offset");
     const auto x = multiply(left.numerator, right.denominator);
     const auto y = multiply(right.numerator, left.denominator);

@@ -202,6 +202,18 @@ std::string TempoTimeline::samplePhaseAtWindowEnd(const ScorePosition& from) con
     const auto total = impl_->samplePhase + impl_->samplesExact(impl_->absolute(from), impl_->end);
     return BeatFraction(total.n % total.d, total.d).text();
 }
+ScoreSampleEnd TempoTimeline::noteEnd(const ScorePosition& origin, const ScorePosition& start,
+                                      const std::string& duration, bool atScoreEnd) const
+{
+    const auto amount = BeatFraction::parse(duration);
+    if (amount <= zero()) throw ScoreError("InvalidArgument", "duration must be positive");
+    const auto end = impl_->absolute(start) + amount;
+    if (!atScoreEnd && impl_->end < end)
+        throw ScoreError("ReadAheadLimitReached", "note end exceeds tempo snapshot");
+    const auto exact = impl_->samplePhase + impl_->samplesExact(impl_->absolute(origin), end);
+    return {roundedSamples(exact) - roundedSamples(impl_->samplePhase),
+            BeatFraction(exact.n % exact.d, exact.d).text()};
+}
 std::optional<ScorePosition> TempoTimeline::positionAtSample(const ScorePosition& from,
                                                              std::int64_t samples) const
 {
@@ -243,7 +255,8 @@ std::int64_t samplesForScoreDuration(ScoreStream& stream, const ReadAhead& first
 ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first,
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& from, const std::string& duration,
-                                   std::int64_t sampleRate, const std::string& samplePhase)
+                                   std::int64_t sampleRate, const std::string& samplePhase,
+                                   ScoreReadBudget* budget)
 {
     if (!maxMeasures) throw ScoreError("InvalidArgument", "read-ahead limit must be positive");
     auto remaining = BeatFraction::parse(duration);
@@ -267,7 +280,8 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
         const auto available = timeline.impl_->end - start;
         if (remaining <= available)
             return finish(total + timeline.impl_->samplesExact(start, start + remaining));
-        const auto next = stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
+        const auto next = budget ? stream.nextMeasure(window->measures.back().id)
+                                 : stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
         if (next.revision != first.revision || !next.position)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");
         if (next.position->measureId == window->measures.back().id)
@@ -275,7 +289,10 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
         total = total + timeline.impl_->samplesExact(start, timeline.impl_->end);
         remaining = remaining - available;
         position = *next.position;
-        owned = stream.readAhead(position.measureId, maxMeasures);
+        if (budget) budget->beginWindow();
+        owned = budget ? stream.readAhead(position.measureId, maxMeasures, budget->remainingBytes())
+                       : stream.readAhead(position.measureId, maxMeasures);
+        if (budget) budget->finishWindow(owned->bytes);
         if (owned->revision != first.revision)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");
         window = owned.get();
@@ -284,11 +301,15 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate,
-                                    const std::string& endSamplePhase)
+                                    const std::string& endSamplePhase, const std::string& originSamplePhase)
 {
     if (!maxMeasures || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw ScoreError("PlaybackLimitReached", "invalid sample duration or read-ahead limit");
-    auto remaining = remainingSamplesExact(samples, endSamplePhase);
+    const auto origin = BeatFraction::parse(originSamplePhase);
+    if (origin.n >= origin.d) throw ScoreError("InvalidArgument", "sample phase must be less than one sample");
+    const auto elapsed = remainingSamplesExact(samples, endSamplePhase) +
+        BeatFraction(Integer(static_cast<juce::int64>(roundedSamples(origin))), Integer(1));
+    auto remaining = elapsed < origin ? zero() : elapsed - origin;
     auto beats = zero();
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)

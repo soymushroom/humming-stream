@@ -2,6 +2,7 @@
 
 #include "held_notes.h"
 #include "realtime_midi.h"
+#include "score_read_budget.h"
 
 #include <memory>
 
@@ -26,7 +27,50 @@ struct PreparedScorePlan
     std::vector<PlannedVoiceEnd> voiceEnds;
     std::int64_t preRollSamples = 0;
     bool retainPreparation = false;
+    bool replacePending = false;
 };
+
+// Worker-side prototype. The immutable snapshot covers [0, safeSamples) against
+// unread notes; event ownership still requires safeSelectionCut.
+struct ContinuousScoreRead
+{
+    std::shared_ptr<const ReadAhead> snapshot;
+    std::int64_t safeSamples;
+    std::int64_t leadSamples;
+    bool atTail;
+    ScorePosition origin;
+    std::string samplePhase;
+    std::int64_t sampleRate;
+    std::size_t measuresPerWindow;
+    ScoreReadBudget budget;
+};
+ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
+                                        const ScorePosition& origin, std::size_t measuresPerWindow,
+                                        std::int64_t sampleRate, const std::string& samplePhase,
+                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget);
+
+struct ContinuousScorePlan
+{
+    std::int64_t revision;
+    std::uint64_t generation;
+    std::int64_t absoluteBegin;
+    std::int64_t absoluteEnd;
+    ScorePosition origin;
+    std::string samplePhase;
+    std::optional<ScorePosition> nextPosition;
+    std::string nextSamplePhase;
+    bool endsAtTail;
+    std::int64_t preRollSamples;
+    std::unique_ptr<const MidiSchedule> schedule;
+    std::vector<PlannedVoiceEnd> voiceEnds;
+    std::size_t windowsRead;
+    std::uint64_t bytesRead;
+    std::size_t events;
+};
+ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const ContinuousScoreRead& read,
+                                           const HummingbirdMidi& converter, std::uint64_t generation,
+                                           std::int64_t absoluteBegin, std::int64_t preRollSamples,
+                                           bool allowPreparation);
 
 // Render thread only at a host-established block fence. On failure no state is
 // changed and output must be ignored. The plan must remain alive while attached.

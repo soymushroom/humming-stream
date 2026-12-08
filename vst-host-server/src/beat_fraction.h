@@ -18,7 +18,16 @@ struct BeatFraction
 
     BeatFraction(Integer numerator, Integer denominator) : n(std::move(numerator)), d(std::move(denominator))
     {
-        const auto gcd = n.findGreatestCommonDivisor(d);
+        auto gcd = n;
+        auto divisor = d;
+        gcd.setNegative(false);
+        divisor.setNegative(false);
+        while (!divisor.isZero())
+        {
+            auto remainder = gcd % divisor;
+            gcd = std::move(divisor);
+            divisor = std::move(remainder);
+        }
         n /= gcd;
         d /= gcd;
         if (n.getHighestBit() >= 4096 || d.getHighestBit() >= 4096)
@@ -35,7 +44,7 @@ struct BeatFraction
         const bool negative = !numerator.empty() && numerator.front() == '-';
         if (negative) numerator.remove_prefix(1);
         const auto digits = [](std::string_view s) {
-            return !s.empty() && s.size() <= 1234 &&
+            return !s.empty() && s.size() <= maxPositionFractionDigits &&
                    std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
         };
         if (!digits(numerator) || !digits(denominator) ||

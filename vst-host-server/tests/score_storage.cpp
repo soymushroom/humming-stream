@@ -82,6 +82,13 @@ int main()
         auto snapshot = stream.readAhead(first, 2);
         require(snapshot->revision == 2 && snapshot->measures.size() == 2 && snapshot->bytes <= options.maxReadAheadBytes,
                 "bounded immutable snapshot");
+        const auto firstSnapshot = stream.readAhead(first, 1);
+        require(stream.readAhead(first, 1, firstSnapshot->bytes)->bytes == firstSnapshot->bytes,
+                "per-read byte budget includes archived measures");
+        expect("ReadAheadLimitReached", [&] { stream.readAhead(first, 1, firstSnapshot->bytes - 1); });
+        const auto successor = stream.nextMeasure(first);
+        require(successor.position && successor.position->measureId == second && successor.revision == 2,
+                "snapshot successor navigates by revision without reloading archive");
         stream.applyScoreBatch({ReplaceMeasureRange{second, 1, {changed}}}, 2);
         require(snapshot->measures[1].data.notes[0].duration == "1/1", "snapshot remains immutable");
         expect("ReadAheadLimitReached", [&] { stream.readAhead(first, 3); });
