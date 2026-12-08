@@ -37,6 +37,7 @@ These automated checks do not verify Kontakt sound or hardware behavior.
 
 The decision applies only to the bundled C/G, shape 1, down-strum profile. It
 does not generalize to other patches, chords, shapes, articulations, or
-unmeasured settings. Issue #94 remains open for its unresolved independent
-Hybrid-strum verification; Issue #100's original minimum-confirmation
-acceptance is not satisfied by this user-selected operating value alone.
+unmeasured settings. After the user selected 10 ms, Issue #94 was narrowed to
+that operating point rather than searching for a minimum across gaps. Its
+limited listening and GUI findings are recorded separately; they do not prove
+every Hybrid voice, trigger-time shape, or strum direction.
