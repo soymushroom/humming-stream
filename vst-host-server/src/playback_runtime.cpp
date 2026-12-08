@@ -453,6 +453,22 @@ void PlaybackRuntime::updateConfirmedPositionLocked(bool synchronizeControl)
     confirmProgressLocked(epoch, generation, samples, synchronizeControl);
 }
 
+void PlaybackRuntime::confirmBeforeFailureLocked() noexcept
+{
+    try
+    {
+        if (clockDirty_.exchange(false, std::memory_order_acq_rel))
+        {
+            if (options_.beforeFailureConfirmation) options_.beforeFailureConfirmation();
+            updateConfirmedPositionLocked(!continuousActive_);
+        }
+    }
+    catch (...)
+    {
+        // Keep the last confirmed position and publish the original failure.
+    }
+}
+
 void PlaybackRuntime::confirmProgressLocked(std::uint64_t epoch, std::uint64_t generation,
                                             std::uint64_t samples, bool synchronizeControl)
 {
@@ -632,8 +648,7 @@ void PlaybackRuntime::run() noexcept
             try
             {
                 auto lease = boundary_.acquireWorkerLease();
-                if (clockDirty_.exchange(false, std::memory_order_acq_rel))
-                    updateConfirmedPositionLocked(!continuousActive_);
+                confirmBeforeFailureLocked();
                 boundary_.failLocked(ScoreError("InternalError", "plugin processing failed; restart required"));
                 hostFailurePublished_ = true;
             }
@@ -654,7 +669,10 @@ void PlaybackRuntime::run() noexcept
             {
                 auto lease = boundary_.acquireWorkerLease();
                 if (boundary_.generation_.load(std::memory_order_acquire) == attempted)
+                {
+                    confirmBeforeFailureLocked();
                     boundary_.failLocked(publicPlaybackError(e));
+                }
                 serviced_ = attempted;
             }
             catch (const std::exception& e)
@@ -662,7 +680,10 @@ void PlaybackRuntime::run() noexcept
                 std::cerr << "playback worker failure: " << e.what() << '\n';
                 auto lease = boundary_.acquireWorkerLease();
                 if (boundary_.generation_.load(std::memory_order_acquire) == attempted)
+                {
+                    confirmBeforeFailureLocked();
                     boundary_.failLocked(ScoreError("InternalError", "playback preparation failed"));
+                }
                 serviced_ = attempted;
             }
             catch (...)
@@ -670,7 +691,10 @@ void PlaybackRuntime::run() noexcept
                 std::cerr << "playback worker failure: unknown exception\n";
                 auto lease = boundary_.acquireWorkerLease();
                 if (boundary_.generation_.load(std::memory_order_acquire) == attempted)
+                {
+                    confirmBeforeFailureLocked();
                     boundary_.failLocked(ScoreError("InternalError", "playback preparation failed"));
+                }
                 serviced_ = attempted;
             }
         }

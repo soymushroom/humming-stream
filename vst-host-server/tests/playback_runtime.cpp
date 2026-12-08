@@ -3302,6 +3302,67 @@ void stopAfterWindowFailure(const HummingbirdProfile& profile)
                "failed window can shut down cleanly");
 }
 
+void failureConfirmationKeepsOriginalError(const HummingbirdProfile& profile, int failureKind)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"4/4", {}}}}}, 0);
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+    std::atomic<bool> confirmationAttempted{false};
+    PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
+    options.beforeContinuationRead = [&] {
+        std::unique_lock lock(mutex);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+        if (failureKind == 0) throw ScoreError("StorageError", "original read failure");
+        if (failureKind == 1) throw std::runtime_error("original preparation failure");
+        throw 1;
+    };
+    options.beforeFailureConfirmation = [&] {
+        confirmationAttempted.store(true);
+        if (failureKind == 0) throw std::bad_alloc{};
+        if (failureKind == 1) throw ScoreError("InvalidTempo", "secondary arithmetic failure");
+        throw 2;
+    };
+    PlaybackRuntime runtime(stream, std::move(options));
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before double failure");
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 10s, [&] { return entered; }),
+                "read is parked before double-failure receipt");
+    }
+    const auto confirmedPosition = juce::JSON::toString(
+        commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"], true);
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    require(runtime.render(128, output, written, consumed, receipt) && consumed == 128,
+            "render before double failure");
+    runtime.acknowledgeProcessed(receipt);
+    {
+        std::lock_guard lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
+    eventually([&] { return !runtime.lastError().empty(); }, "original failure survives confirmation failure");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(confirmationAttempted.load() && status["state"] == "Stopped" &&
+            status["lastError"]["code"] == (failureKind == 0 ? "StorageError" : "InternalError") &&
+            status["lastError"]["message"] == (failureKind == 0 ? "playback storage read failed" :
+                                                               "playback preparation failed") &&
+            juce::JSON::toString(status["position"], true) == confirmedPosition,
+            "secondary failure keeps the original error and last confirmed position");
+}
+
 void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
 {
     HummingbirdMidi fullConverter(profile);
@@ -3312,10 +3373,12 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     profile.singleMaxPitch = 40;
     std::mutex readMutex;
     std::condition_variable readCv;
-    bool releaseRead = false;
+    bool enteredRead = false, releaseRead = false;
     PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
     options.beforeContinuationRead = [&] {
         std::unique_lock lock(readMutex);
+        enteredRead = true;
+        readCv.notify_all();
         readCv.wait(lock, [&] { return releaseRead; });
     };
     PlaybackRuntime runtime(stream, std::move(options));
@@ -3323,6 +3386,11 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                  batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
             "start before unsupported continuation");
+    {
+        std::unique_lock lock(readMutex);
+        require(readCv.wait_for(lock, 10s, [&] { return enteredRead; }),
+                "continuation is blocked before the active-voice receipt");
+    }
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
@@ -3504,10 +3572,12 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
     profile.singleMaxPitch = 40;
     std::mutex mutex;
     std::condition_variable cv;
-    bool release = false;
+    bool entered = false, release = false;
     PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
     options.beforeContinuationRead = [&] {
         std::unique_lock lock(mutex);
+        entered = true;
+        cv.notify_all();
         cv.wait(lock, [&] { return release; });
     };
     PlaybackRuntime runtime(stream, std::move(options));
@@ -3515,20 +3585,32 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                  measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
             "start before failing skip");
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 10s, [&] { return entered; }),
+                "prefetch is blocked before the failing-skip receipt");
+    }
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
     std::uint64_t receipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, receipt); }, "generate first note");
-    stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     if (!skipWhileInFlight)
     {
         runtime.acknowledgeProcessed(receipt);
+        // The same worker prepares successors and confirms receipts.
+        {
+            std::lock_guard lock(mutex);
+            release = true;
+        }
+        cv.notify_all();
         eventually([&] {
             return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
         }, "first position is confirmed");
     }
+    // Inject a score/profile mismatch that public writes would reject.
+    stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
             "skip request is accepted");
     if (skipWhileInFlight) runtime.acknowledgeProcessed(receipt);
@@ -3554,10 +3636,12 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
     profile.singleMaxPitch = 40;
     std::mutex mutex;
     std::condition_variable cv;
-    bool release = false;
+    bool entered = false, release = false;
     PlaybackRuntimeOptions options{profile, 48000, 96, 1, 16};
     options.beforeContinuationRead = [&] {
         std::unique_lock lock(mutex);
+        entered = true;
+        cv.notify_all();
         cv.wait(lock, [&] { return release; });
     };
     PlaybackRuntime runtime(stream, std::move(options));
@@ -3565,17 +3649,39 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                  measures.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
             "start before paused skip");
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 10s, [&] { return entered; }),
+                "prefetch is blocked before the paused-skip receipt");
+    }
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
     eventually([&] { return processedRender(runtime, 128, output, written, consumed); },
                "process first note before paused skip");
+    {
+        std::lock_guard lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
     eventually([&] {
         return commands.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/750";
     }, "position before paused skip is confirmed");
+    {
+        std::lock_guard lock(mutex);
+        entered = false;
+        release = false;
+    }
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before skip");
+    // Pause invalidates the prepared successor. Park its replacement read only
+    // after the initial receipt has been confirmed, before injecting bad data.
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 10s, [&] { return entered; }),
+                "paused successor read is blocked before skip");
+    }
     stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
         {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
-    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before skip");
     require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
             "paused skip is accepted");
     {
@@ -4347,6 +4453,24 @@ int main(int argc, char** argv) try
         pausedSkipReportsTarget(profile);
         waitingPauseKeepsPosition(profile);
         waitingRewindResumesFromSelectedPosition(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--skip-confirmation")
+    {
+        failedSkipKeepsConfirmedPosition(profile, false);
+        failedSkipKeepsConfirmedPosition(profile, true);
+        pausedSkipReportsTarget(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--continuation-failure-confirmation")
+    {
+        releaseActiveVoiceAfterFailure(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--failure-confirmation-exception")
+    {
+        for (int kind = 0; kind != 3; ++kind)
+            failureConfirmationKeepsOriginalError(profile, kind);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--initial-append")

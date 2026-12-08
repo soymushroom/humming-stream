@@ -24,6 +24,8 @@ struct PlaybackRuntimeOptions
     std::function<void()> beforeContinuationPublish;
     // Worker test seam after publication, while its reconciliation lease is held.
     std::function<void()> afterContinuationPublish;
+    // Worker test seam inside best-effort failure-time receipt confirmation.
+    std::function<void()> beforeFailureConfirmation;
 };
 enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
@@ -88,6 +90,7 @@ private:
     std::string waitingEndPhase(const VoiceRetime& voice) const;
     void updateConfirmedPosition();
     void updateConfirmedPositionLocked(bool synchronizeControl = true);
+    void confirmBeforeFailureLocked() noexcept;
     void confirmProgressLocked(std::uint64_t epoch, std::uint64_t generation, std::uint64_t samples,
                                bool synchronizeControl = true);
     void reconcileContinuous();
