@@ -2623,6 +2623,36 @@ void handoffProtectsStartedMeasure(const HummingbirdProfile& profile)
             "handoff does not protect an unstarted future measure");
 }
 
+void handoffPositionAfterExtraPreroll(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "3/2", "singleNote", "E1", "normal"}}},
+        {"1/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + measures[0].id +
+            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start with automatic preroll");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 24000, elapsed, events);
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(1, output, written, consumed, receipt) && consumed == 1; },
+               "render first sample of successor");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
+            "pause while successor receipt is unconfirmed");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Paused" &&
+            status["position"]["measureId"] == juce::String(measures[0].id) &&
+            status["position"]["beatOffset"] == "499/500",
+            "handoff confirms the actual score position without automatic preroll");
+    runtime.acknowledgeProcessed(receipt);
+}
+
 void delayedStorageRead(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -4160,6 +4190,11 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--handoff-edit-guard")
     {
         handoffProtectsStartedMeasure(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--handoff-extra-preroll")
+    {
+        handoffPositionAfterExtraPreroll(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--delayed-storage")

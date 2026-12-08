@@ -107,7 +107,7 @@ std::unique_ptr<PlaybackRuntime::ContinuousSlot> PlaybackRuntime::buildContinuou
         continuous.revision, mode, std::move(midi), {}, std::move(continuous.voiceEnds),
         continuous.preRollSamples});
     auto clock = std::make_unique<TempoTimeline>(*read.snapshot, options_.sampleRate, phase);
-    const auto rendered = continuous.absoluteEnd - preRoll;
+    const auto rendered = continuous.absoluteEnd - continuous.preRollSamples;
     auto endPosition = clock->positionAtSample(origin, rendered);
     if (!endPosition && rendered > 0) endPosition = clock->positionAtSample(origin, rendered - 1);
     const auto last = continuous.endsAtTail ? read.snapshot->measures.back().id :

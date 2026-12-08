@@ -27,6 +27,8 @@ enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
 // Host composition boundary. The caller supplies the profile; no target values
 // are inferred. ScoreStream must use the same profile's notation capabilities.
+// While this runtime exists, score and tempo writes must go through commands():
+// bypassing it would bypass edit guards and continuation generation changes.
 class PlaybackRuntime
 {
 public:
