@@ -33,6 +33,16 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         if (throwNext.exchange(false)) throw std::runtime_error("synthetic process failure");
+        if (buffer.getNumSamples() == 32)
+        {
+            ++shortCalls;
+            if (throwShort) throw std::runtime_error("synthetic partial-block failure");
+        }
+        if (buffer.getNumSamples() == 480)
+        {
+            ++remainderCalls;
+            if (throwRemainder) throw std::runtime_error("synthetic remainder failure");
+        }
         bool release = false;
         for (const auto metadata : midi)
         {
@@ -40,12 +50,21 @@ public:
             if (message.isNoteOn() && message.getNoteNumber() == 40)
             {
                 noteOn = true;
+                ++noteOnCount;
+                noteOnSample = sampleCount + metadata.samplePosition;
                 while (holdNoteOn) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (throwNoteOn) throw std::runtime_error("synthetic note-on failure");
                 noteOnReturned = true;
             }
             if (message.isNoteOn() && message.getNoteNumber() == 41) laterNoteOn = true;
-            if (message.isNoteOff() && message.getNoteNumber() == 40) release = true;
+            if (message.isNoteOff() && message.getNoteNumber() == 40)
+            {
+                release = true;
+                ++noteOffCount;
+                noteOffSample = sampleCount + metadata.samplePosition;
+                noteOffBlockSize = buffer.getNumSamples();
+                noteOffOffset = metadata.samplePosition;
+            }
         }
         if (release)
         {
@@ -59,9 +78,19 @@ public:
         if (buffer.getNumSamples() != 512) validSetup = false;
         active = true;
         while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-                buffer.setSample(channel, sample, silentOutput ? 0.0f : 0.25f);
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+        {
+            if (trackVoice)
+                for (const auto metadata : midi)
+                    if (metadata.samplePosition == sample && metadata.getMessage().getNoteNumber() == 40)
+                    {
+                        if (metadata.getMessage().isNoteOn()) voiceActive = true;
+                        if (metadata.getMessage().isNoteOff()) voiceActive = false;
+                    }
+            for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                buffer.setSample(channel, sample, silentOutput || (trackVoice && !voiceActive) ? 0.0f : 0.25f);
+        }
+        sampleCount += buffer.getNumSamples();
         active = false;
     }
     bool hasEditor() const override { return false; }
@@ -100,6 +129,11 @@ public:
     std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> hold{false}, active{false}, onRenderThread{false}, validSetup{false}, raced{false};
     std::atomic<bool> throwNext{false};
+    std::atomic<bool> throwShort{false}, throwRemainder{false};
+    std::atomic<int> shortCalls{0}, remainderCalls{0};
+    std::atomic<int> noteOnCount{0}, noteOffCount{0}, noteOffBlockSize{0}, noteOffOffset{-1};
+    std::atomic<std::int64_t> sampleCount{0}, noteOnSample{-1}, noteOffSample{-1};
+    bool trackVoice = false, voiceActive = false;
     std::atomic<bool> noteOn{false}, noteOnReturned{false}, laterNoteOn{false};
     std::atomic<bool> noteOffEntered{false}, noteOffReturned{false};
     std::atomic<bool> holdNoteOn{false}, holdNoteOff{false}, throwNoteOn{false}, throwNoteOff{false};
@@ -128,12 +162,76 @@ public:
     std::atomic<std::uint64_t> silentBlocks{0};
 };
 
+class FixedBlockObserver final : public humming::RenderObserver
+{
+public:
+    explicit FixedBlockObserver(const FakePlugin& source) : plugin(source) {}
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        if (audio.getNumSamples() != 512) invalid = true;
+        if (plugin.remainderCalls && !boundaryObserved)
+        {
+            for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                for (int sample = 0; sample < audio.getNumSamples(); ++sample)
+                    if (audio.getSample(channel, sample) != 0.25f) invalid = true;
+            boundaryObserved = true;
+        }
+        ++blocks;
+    }
+    const FakePlugin& plugin;
+    std::atomic<bool> invalid{false}, boundaryObserved{false};
+    std::atomic<int> blocks{0};
+};
+
 bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
 {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
     while (!condition() && std::chrono::steady_clock::now() < until)
         juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
     return condition();
+}
+
+bool testPartialPlaybackBlock(int failure)
+{
+    using namespace humming;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "3/1", "singleNote", "E1", "normal"}}},
+        {"1/4", {}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    FakePlugin plugin;
+    plugin.prepareToPlay(48000, 512);
+    plugin.throwShort = failure == 1;
+    plugin.throwRemainder = failure == 2;
+    plugin.trackVoice = true;
+    FixedBlockObserver observer(plugin);
+    PluginRender render(plugin, &runtime, &observer);
+    render.start();
+    const auto start = runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                          measures.inserted[0].id + R"(","beatOffset":"0/1"}})");
+    bool ok = start["error"].isVoid() && waitFor([&] { return plugin.noteOn.load(); }, 6000);
+    ok &= waitFor([&] { return plugin.shortCalls.load() > 0; }, 6000);
+    if (failure)
+    {
+        ok &= waitFor([&] { return render.failed(); }) && !runtime.shutdownReady();
+        ok &= plugin.remainderCalls == (failure == 2 ? 1 : 0) && !observer.boundaryObserved;
+    }
+    else
+    {
+        ok &= waitFor([&] { return observer.boundaryObserved.load(); });
+        ok &= waitFor([&] { return plugin.noteOffReturned.load(); }, 6000);
+        ok &= !render.failed() && !observer.invalid && observer.blocks > 0 &&
+              plugin.noteOnCount == 1 && plugin.noteOffCount == 1 &&
+              plugin.noteOffSample - plugin.noteOnSample >= 72000;
+    }
+    render.stop();
+    plugin.releaseResources();
+    if (!ok) std::cerr << "partial block: short=" << plugin.shortCalls
+                       << " remainder=" << plugin.remainderCalls << " failed=" << render.failed()
+                       << " invalid PCM=" << observer.invalid << '\n';
+    return ok;
 }
 
 bool testShutdownDuringFailedRender()
@@ -428,7 +526,8 @@ bool testPlaybackReceipt(bool failProcess)
     ok &= failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
           static_cast<int>(failed["lastError"]["revision"]) == 2 &&
           failed["lastError"]["details"][0]["measureId"] == juce::String(measures.inserted[1].id) &&
-          !plugin.noteOffReturned && !plugin.laterNoteOn;
+          !plugin.noteOffReturned && !plugin.laterNoteOn && plugin.noteOffBlockSize > 0 &&
+          plugin.noteOffBlockSize <= 512 && plugin.noteOffOffset == 0;
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
     ok &= runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"]["code"] == "UnsupportedNotation" &&
           !plugin.noteOffReturned && !runtime.shutdownReady();
@@ -1478,6 +1577,9 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--silence")
         return testPluginSilence() ? 0 : 1;
     juce::ScopedJuceInitialiser_GUI juce;
+    if (argc == 2 && std::string(argv[1]) == "--partial-block")
+        return testPartialPlaybackBlock(0) && testPartialPlaybackBlock(1) &&
+               testPartialPlaybackBlock(2) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--close-receipt")
         return testCloseReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--failure-quit-gate")
@@ -1486,7 +1588,9 @@ int main(int argc, char** argv)
         return testCloseWarning() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--receipt")
         return testPlaybackReceipt(false) && testPlaybackReceipt(true) &&
-               testStopDuringNoteOnAndSuspend(false) && testStopDuringNoteOnAndSuspend(true) ? 0 : 1;
+               testStopDuringNoteOnAndSuspend(false) && testStopDuringNoteOnAndSuspend(true) &&
+               testPartialPlaybackBlock(0) && testPartialPlaybackBlock(1) &&
+               testPartialPlaybackBlock(2) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--stop-silence")
         return testSilenceStartsAfterStopReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")

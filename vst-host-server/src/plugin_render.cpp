@@ -36,6 +36,9 @@ void PluginRender::start()
     if (thread_.joinable()) throw std::logic_error("render already started");
     if (failed() || quitGate_.quitCommitted())
         throw std::logic_error("failed or closing plugin instance cannot be restarted");
+    segment_.setSize(std::max(2, std::max(processor_.getTotalNumInputChannels(),
+                                          processor_.getTotalNumOutputChannels())), blockSize,
+                     false, false, true);
     ResetEvent(static_cast<HANDLE>(stopEvent_));
     stopping_ = false;
     state_ = 0;
@@ -72,8 +75,7 @@ void PluginRender::reportFailure() noexcept
 void PluginRender::runImpl()
 {
     const HANDLE handles[]{static_cast<HANDLE>(stopEvent_), static_cast<HANDLE>(timer_)};
-    juce::AudioBuffer<float> audio(std::max(2, std::max(processor_.getTotalNumInputChannels(),
-                                                        processor_.getTotalNumOutputChannels())), blockSize);
+    juce::AudioBuffer<float> audio(segment_.getNumChannels(), blockSize);
     juce::MidiBuffer midi;
     constexpr std::size_t maxEvents = 16 * 128 + RealtimeVoices::capacity * 4;
     std::array<RenderMidiEvent, maxEvents> events{};
@@ -99,7 +101,6 @@ void PluginRender::runImpl()
         {
             audio.clear();
             midi.clear();
-            std::uint64_t receipt = 0;
             if (!initialized)
             {
                 for (const auto& action : initialization_)
@@ -107,29 +108,51 @@ void PluginRender::runImpl()
                         throw std::runtime_error("cannot enqueue initialization MIDI");
                 initialized = true;
             }
-            if (playback_)
+            bool hadMidi = false;
+            const auto silenceToken = silence_.beginBlock();
+            int offset = 0;
+            while (offset < blockSize)
             {
-                std::size_t written = 0;
+                const int remaining = blockSize - offset;
+                std::uint64_t receipt = 0;
                 std::uint32_t consumed = 0;
-                if (playback_->render(blockSize, events, written, consumed, receipt))
+                std::size_t written = 0;
+                if (playback_ && playback_->render(remaining, events, written, consumed, receipt))
                 {
+                    if (consumed > static_cast<std::uint32_t>(remaining) || written > events.size())
+                        throw std::runtime_error("invalid playback render result");
                     for (std::size_t i = 0; i < written; ++i)
                     {
                         const auto& event = events[i];
+                        if (consumed ? event.sampleOffset >= consumed : event.sampleOffset != 0)
+                            throw std::runtime_error("invalid playback MIDI offset");
                         if (!addMidi(event.message, event.channel, event.number, event.value,
                                      static_cast<int>(event.sampleOffset)))
                             throw std::runtime_error("cannot enqueue playback MIDI");
                     }
                 }
-                else ++refused_;
-            }
-            const bool hadMidi = !midi.isEmpty();
-            const auto silenceToken = silence_.beginBlock();
-            processor_.processBlock(audio, midi);
-            if (receipt)
-            {
-                if (playback_->confirmsStop(receipt)) silence_.invalidate();
-                playback_->acknowledgeProcessed(receipt);
+                else if (playback_) ++refused_;
+                hadMidi |= !midi.isEmpty();
+                // Cleanup or refusal advances the plugin through the remainder
+                // without advancing the score clock or retrying in this block.
+                const int frames = consumed ? static_cast<int>(consumed) : remaining;
+                if (offset == 0 && frames == blockSize)
+                    processor_.processBlock(audio, midi);
+                else
+                {
+                    segment_.setSize(audio.getNumChannels(), frames, false, false, true);
+                    segment_.clear();
+                    processor_.processBlock(segment_, midi);
+                    for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                        audio.copyFrom(channel, offset, segment_, channel, 0, frames);
+                }
+                if (receipt)
+                {
+                    if (playback_->confirmsStop(receipt)) silence_.invalidate();
+                    playback_->acknowledgeProcessed(receipt);
+                }
+                midi.clear();
+                offset += frames;
             }
             silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi, silenceToken);
             if (observer_) observer_->rendered(audio);
