@@ -292,6 +292,8 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_playback_runtime_test PRIVATE
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_delayed_continuation COMMAND humming_playback_runtime_test --delayed-continuation)
+  set_tests_properties(humming_playback_delayed_continuation PROPERTIES TIMEOUT 90)
   add_test(NAME humming_playback_future_range COMMAND humming_playback_runtime_test --future-range)
   add_test(NAME humming_playback_invalid_tempo_position COMMAND humming_playback_runtime_test --invalid-tempo-position)
   add_test(NAME humming_playback_capture_stop COMMAND humming_playback_runtime_test --capture-stop)

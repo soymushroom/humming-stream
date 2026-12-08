@@ -180,8 +180,14 @@ are unsupported. The host must deliver `initialization()` before playback.
 The profile source and its hardware verification are the host's responsibility;
 no unverified values are installed by this repository.
 
-The runtime owns an automatic worker that serializes commands, read-ahead,
-revision checks and plan changes under a block fence. The render callback
+The runtime owns an automatic worker that serializes plan changes with commands
+under a block fence. At an exhausted normal window it prepares the successor
+outside the fence and control mutex, then checks the generation, revision,
+position and outstanding receipt before installation. Other preparation paths,
+and storage-backed checks during installation, can still hold the fence.
+`beforeContinuationRead` is an optional worker-side hook for deterministic
+delay and failure injection; it runs outside both locks.
+The render callback
 performs no SQLite, filesystem, network or allocation work and never waits on
 the worker. The worker temporarily owns the render state only while holding that
 exclusive fence; render calls during this work are refused. `render()` reports

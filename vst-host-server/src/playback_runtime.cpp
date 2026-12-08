@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -344,11 +345,11 @@ void PlaybackRuntime::run() noexcept
         const bool clockWork = clockDirty_.exchange(false, std::memory_order_acq_rel);
         if (majorWork || clockWork)
         {
-            const auto attempted = boundary_.generation_.load(std::memory_order_acquire);
+            auto attempted = boundary_.generation_.load(std::memory_order_acquire);
             try
             {
                 if (clockWork) updateConfirmedPosition();
-                if (majorWork && !boundary_.failureGate_.failureReported()) service();
+                if (majorWork && !boundary_.failureGate_.failureReported()) service(attempted);
             }
             catch (const ScoreError& e)
             {
@@ -378,9 +379,10 @@ void PlaybackRuntime::run() noexcept
     }
 }
 
-bool PlaybackRuntime::service()
+bool PlaybackRuntime::service(std::uint64_t& attempted)
 {
     auto lease = boundary_.acquireWorkerLease();
+    attempted = boundary_.generation_.load(std::memory_order_acquire);
     if (inFlight_.load(std::memory_order_acquire) != 0) return false;
     // The acknowledgement may have arrived after the run loop checked clockDirty_.
     if (clockDirty_.exchange(false, std::memory_order_acq_rel)) updateConfirmedPositionLocked();
@@ -434,9 +436,63 @@ bool PlaybackRuntime::service()
 
     if (state == PlaybackState::Playing && boundary_.clock_ && fence_.remaining() == 0)
     {
+        if (!active_) throw ScoreError("PlaybackUnavailable", "playback clock has no active plan");
         const auto last = boundary_.clockLastMeasure_;
-        const auto next = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
-        if (!next.position) throw ScoreError("InvalidPosition", "cannot find playback successor");
+        const auto generation = boundary_.generation_.load(std::memory_order_acquire);
+        const auto epoch = boundary_.clockEpoch_;
+        const auto position = boundary_.control_.position();
+        const auto samples = fence_.samples();
+        const auto revision = active_->revision;
+        const auto samplePhase = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
+        const auto endBpm = boundary_.clock_->bpmAtWindowEnd();
+        NavigationResult next;
+        std::shared_ptr<const ReadAhead> snapshot;
+        std::unique_ptr<PreparedScorePlan> plan;
+        std::unique_ptr<TempoTimeline> nextClock;
+        std::uint64_t nextLength = 0;
+        std::exception_ptr failure;
+        // The exhausted fence prevents score advancement while preparation is
+        // unlocked. Commands may still replace the entire transport.
+        lease.reset();
+        try
+        {
+            if (options_.beforeContinuationRead) options_.beforeContinuationRead();
+            next = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
+            if (!next.position) throw ScoreError("InvalidPosition", "cannot find playback successor");
+            if (next.revision != revision) throw ScoreError("RevisionConflict", "continuation revision changed");
+            if (next.position->measureId != last)
+            {
+                snapshot = stream_.readAhead(next.position->measureId, options_.maxMeasures);
+                plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
+                    stream_, converter_, *next.position, options_.maxMeasures, options_.sampleRate, 0,
+                    options_.maxEvents, PlanMode::continuation, samplePhase));
+                if (plan->revision != snapshot->revision || plan->revision != revision)
+                    throw ScoreError("RevisionConflict", "continuation changed while preparing");
+                nextClock = std::make_unique<TempoTimeline>(*snapshot, options_.sampleRate, samplePhase);
+                const auto length = nextClock->samplesToWindowEnd(*next.position);
+                if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
+                nextLength = static_cast<std::uint64_t>(length);
+            }
+        }
+        catch (...) { failure = std::current_exception(); }
+        lease = boundary_.acquireWorkerLease();
+        const auto currentPosition = boundary_.control_.position();
+        if (boundary_.failureGate_.failureReported() ||
+            boundary_.generation_.load(std::memory_order_acquire) != generation ||
+            boundary_.control_.state() != PlaybackState::Playing ||
+            boundary_.clockEpoch_ != epoch || !boundary_.clock_ ||
+            fence_.remaining() != 0 || fence_.samples() != samples ||
+            !position || !currentPosition || position->measureId != currentPosition->measureId ||
+            position->beatOffset != currentPosition->beatOffset ||
+            inFlight_.load(std::memory_order_acquire) != 0)
+        {
+            if (changed) boundary_.changed_.store(true, std::memory_order_release);
+            wake_.store(true, std::memory_order_release);
+            return false;
+        }
+        if (stream_.revision() != revision)
+            throw ScoreError("RevisionConflict", "continuation revision changed");
+        if (failure) std::rethrow_exception(failure);
         if (next.position->measureId != last) boundary_.confirmedPosition_ = *next.position;
         if (next.position->measureId == last)
         {
@@ -448,20 +504,13 @@ bool PlaybackRuntime::service()
             for (const auto& voice : std::span(voices).first(count))
                 waitingEndPhases_[{voice.channel, voice.note}] =
                     voiceEndPhase(active_.get(), voice, fence_.samples());
-            waitingBpm_ = boundary_.clock_->bpmAtWindowEnd();
-            waitingSamplePhase_ = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
+            waitingBpm_ = endBpm;
+            waitingSamplePhase_ = samplePhase;
             boundary_.reachedEndLocked();
             state = boundary_.control_.state();
         }
         else
         {
-            const auto samplePhase = boundary_.clock_->samplePhaseAtWindowEnd(boundary_.clockOrigin_);
-            auto snapshot = stream_.readAhead(next.position->measureId, options_.maxMeasures);
-            auto plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-                stream_, converter_, *next.position, options_.maxMeasures, options_.sampleRate, 0,
-                options_.maxEvents, PlanMode::continuation, samplePhase));
-            if (plan->revision != snapshot->revision || plan->revision != stream_.revision())
-                throw ScoreError("RevisionConflict", "continuation changed while preparing");
             std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
             std::size_t count = 0;
             if (!renderer_.snapshotVoices(voices, count))
@@ -475,7 +524,15 @@ bool PlaybackRuntime::service()
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.control_.acknowledgeRenderBoundary(*next.position, last);
-            boundary_.configureClockLocked(*snapshot, *next.position, options_.sampleRate, 0, samplePhase);
+            boundary_.clockOrigin_ = *next.position;
+            boundary_.clockLastMeasure_ = snapshot->measures.back().id;
+            boundary_.preRoll_ = 0;
+            ++boundary_.clockEpoch_;
+            boundary_.clockSyncedSamples_ = 0;
+            boundary_.clockConfirmedSamples_ = 0;
+            boundary_.clock_ = std::move(nextClock);
+            fence_.reset(nextLength);
+            fence_.resume();
         }
     }
     else if (boundary_.clock_ && state == PlaybackState::Playing)

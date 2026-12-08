@@ -5,6 +5,7 @@
 #include "capture_gate.h"
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -18,6 +19,8 @@ struct PlaybackRuntimeOptions
     std::int64_t preRollSamples;
     std::size_t maxMeasures;
     std::size_t maxEvents;
+    // Called on the worker, outside playback locks, before a continuation read.
+    std::function<void()> beforeContinuationRead;
 };
 enum class SaveReadiness { notStopped, notSettled, unavailable, ready };
 
@@ -57,7 +60,7 @@ public:
 
 private:
     void run() noexcept;
-    bool service();
+    bool service(std::uint64_t& attempted);
     void servicePendingStop();
     void captureVoiceDurations();
     std::string waitingEndPhase(const VoiceRetime& voice) const;

@@ -1704,6 +1704,121 @@ void readAheadPauseDuringSelection(const HummingbirdProfile& profile)
             "resumed selection produces one note of unchanged duration");
 }
 
+void delayedContinuation(const HummingbirdProfile& profile, bool replaceGeneration, bool failOldRead)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto batch = stream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {{"0/1", "3/2", "singleNote", "E1", "normal"}}},
+        {"1/4", {{"1/2", "1/2", "singleNote", "F1", "normal"}}}}}}, 0);
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+    PlaybackRuntimeOptions options{profile, 48000, 96, 1, 32};
+    options.beforeContinuationRead = [&] {
+        std::unique_lock lock(mutex);
+        if (entered) return;
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+        if (failOldRead) throw ScoreError("StorageError", "old continuation failed");
+    };
+    PlaybackRuntime runtime(stream, std::move(options));
+    auto& commands = runtime.commands();
+    const auto start = R"({"type":"startPlayback","position":{"measureId":")" +
+                       batch.inserted[0].id + R"(","beatOffset":"0/1"}})";
+    require(commands.executeJson(start)["error"].isVoid(), "start delayed continuation");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(24096, output, written, consumed, receipt) && consumed; },
+               "render to delayed continuation");
+    require(consumed == 24096 && written == 3 && output[2].number == 40,
+            "held note starts before continuation");
+    {
+        std::unique_lock lock(mutex);
+        require(!cv.wait_for(lock, 40ms, [&] { return entered; }),
+                "continuation waits for the last plugin receipt");
+    }
+    runtime.acknowledgeProcessed(receipt);
+    {
+        std::unique_lock lock(mutex);
+        require(cv.wait_for(lock, 10s, [&] { return entered; }), "continuation read reached test gate");
+    }
+    receipt = 0;
+    require(!runtime.render(128, output, written, consumed, receipt) && consumed == 0 && written == 0,
+            "exhausted window does not render during delayed read");
+    require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing",
+            "status remains available during delayed read");
+    if (!replaceGeneration)
+    {
+        {
+            std::lock_guard lock(mutex);
+            release = true;
+        }
+        cv.notify_all();
+        if (failOldRead)
+        {
+            juce::var status;
+            eventually([&] {
+                status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+                return !status["lastError"].isVoid();
+            }, "current continuation failure published");
+            require(status["state"] == "Stopped" && status["lastError"]["code"] == "StorageError",
+                    "current continuation failure stops playback");
+            eventually([&] { return processedRender(runtime, 128, output, written, consumed) && written; },
+                       "release held note after continuation failure");
+            require(written == 1 && output[0].role == MidiRole::trigger &&
+                    output[0].message == MidiMessage::noteOff && output[0].number == 40,
+                    "failed continuation only releases the held note");
+            return;
+        }
+        eventually([&] { return processedRender(runtime, 12001, output, written, consumed) && consumed; },
+                   "render delayed continuation");
+        bool endedOld = false, startedNew = false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            endedOld |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOff &&
+                        output[i].number == 40 && output[i].sampleOffset == 12000;
+            startedNew |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn &&
+                          output[i].number == 41 && output[i].sampleOffset == 12000;
+        }
+        require(consumed == 12001 && endedOld && startedNew && runtime.lastError().empty(),
+                "delayed continuation preserves held-note end and next onset");
+        return;
+    }
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop accepted during delayed read");
+    const auto edited = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+    require(static_cast<int>(edited["revision"]) == 2, "edit accepted during delayed read");
+    require(commands.executeJson(start)["error"].isVoid(), "restart during delayed read");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause new generation");
+    require(commands.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+            "seek new generation");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume new generation");
+    {
+        std::lock_guard lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
+    bool endedOld = false, startedNew = false;
+    eventually([&] {
+        if (!processedRender(runtime, 13000, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            endedOld |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOff &&
+                        output[i].number == 40;
+            startedNew |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn &&
+                          output[i].number == 41;
+        }
+        return startedNew || !runtime.lastError().empty();
+    }, "new generation renders after stale continuation");
+    require(endedOld && startedNew && runtime.lastError().empty(),
+            "stale continuation and its failure cannot affect new generation or held-note cleanup");
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -2968,6 +3083,14 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--pause-selection")
     {
         readAheadPauseDuringSelection(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--delayed-continuation")
+    {
+        delayedContinuation(profile, false, false);
+        delayedContinuation(profile, false, true);
+        delayedContinuation(profile, true, false);
+        delayedContinuation(profile, true, true);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")
