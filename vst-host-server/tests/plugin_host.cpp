@@ -6,6 +6,7 @@
 #include "plugin_state_lock.h"
 #include "score_types.h"
 #include "pcm_stream.h"
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -49,6 +50,12 @@ public:
         for (const auto metadata : midi)
         {
             const auto message = metadata.getMessage();
+            if (recordMidi && message.isNoteOnOrOff())
+            {
+                if (recordedCount == recorded.size()) recordingOverflow = true;
+                else recorded[recordedCount++] = {
+                    sampleCount + metadata.samplePosition, message.isNoteOn(), message.getNoteNumber()};
+            }
             if (message.isNoteOn() && message.getNoteNumber() == 40)
             {
                 noteOn = true;
@@ -140,6 +147,10 @@ public:
     std::atomic<bool> throwShort{false}, throwRemainder{false};
     std::atomic<int> shortCalls{0}, remainderCalls{0};
     bool trackPartial = false;
+    struct ObservedMidi { std::int64_t sample; bool on; int key; };
+    bool recordMidi = false, recordingOverflow = false;
+    std::array<ObservedMidi, 64> recorded{};
+    std::size_t recordedCount = 0;
     int firstPartialSize = 0;
     std::atomic<int> noteOnCount{0}, noteOffCount{0}, noteOffBlockSize{0}, noteOffOffset{-1};
     std::atomic<std::int64_t> sampleCount{0}, noteOnSample{-1}, noteOffSample{-1}, laterNoteOnSample{-1};
@@ -313,6 +324,74 @@ bool testContinuousWorkerOwnership()
                        << " ended while parked=" << endedWhileWorkerParked
                        << " refused while parked=" << refusedWhileParked
                        << " duration=" << plugin.noteOffSample - plugin.noteOnSample << '\n';
+    return ok;
+}
+
+bool testFractionalContinuousPluginTiming()
+{
+    using namespace humming;
+    FakePlugin plugin;
+    plugin.prepareToPlay(48000, 512);
+    plugin.trackVoice = plugin.trackPartial = plugin.recordMidi = true;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 64});
+    auto& commands = runtime.commands();
+    const auto stopped = commands.executeJson(R"({"type":"stopPlayback"})");
+    const auto added = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"19/4","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    const auto third = added["inserted"][2]["id"].toString().toStdString();
+    const auto tempo = commands.executeJson(
+        R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":140,"upsertPoints":[{"position":{"measureId":")" +
+        third + R"(","beatOffset":"1/2"},"bpm":105}],"deletePoints":[]})");
+    if (!stopped["error"].isVoid() || static_cast<int>(added["revision"]) != 1 ||
+        static_cast<int>(tempo["revision"]) != 2)
+    {
+        std::cerr << "fractional plugin fixture: " << juce::JSON::toString(added)
+                  << ' ' << juce::JSON::toString(tempo) << '\n';
+        return false;
+    }
+    FixedBlockObserver observer(plugin);
+    PluginRender render(plugin, &runtime, &observer);
+    plugin.observedRender = &render;
+    render.start();
+    const auto started = commands.executeJson(
+        R"({"type":"startPlayback","position":{"measureId":")" + first + R"(","beatOffset":"0/1"}})");
+    bool ok = started["error"].isVoid() &&
+        waitFor([&] {
+            return plugin.noteOnReturned.load() && plugin.sampleCount > plugin.noteOnSample + 120000;
+        }, 6000);
+    render.stop();
+    plugin.releaseResources();
+
+    // At 48 kHz: one beat is 144000/7 samples at 140 BPM, then 192000/7
+    // at 105 BPM from beat 5/2. Integrate from beat zero and round only once:
+    // F1 on = 360000/7 -> 51429, off = 456000/7 -> 65143;
+    // G1 on = 744000/7 -> 106286; held E1 off at beat 19/4 is
+    // 792000/7 -> 113143; G1 off at beat 5 is 840000/7 = 120000.
+    // A single-note selection is exactly 48 samples before its trigger.
+    const std::array<FakePlugin::ObservedMidi, 12> expected{{
+        {-48, true, 17}, {0, false, 17}, {0, true, 40},
+        {51381, true, 17}, {51429, false, 17}, {51429, true, 41}, {65143, false, 41},
+        {106238, true, 17}, {106286, false, 17}, {106286, true, 43},
+        {113143, false, 40}, {120000, false, 43}}};
+    ok &= !render.failed() && !plugin.recordingOverflow &&
+          plugin.recordedCount == expected.size() && plugin.noteOnCount == 1 && plugin.noteOffCount == 1 &&
+          plugin.noteOffSample - plugin.noteOnSample == 113143 &&
+          plugin.refusedAtNoteOn == plugin.refusedAtNoteOff &&
+          observer.boundaryObserved && !observer.invalid;
+    for (std::size_t i = 0; i < expected.size() && i < plugin.recordedCount; ++i)
+        ok &= plugin.recorded[i].sample - plugin.noteOnSample == expected[i].sample &&
+              plugin.recorded[i].on == expected[i].on && plugin.recorded[i].key == expected[i].key;
+    if (!ok)
+    {
+        std::cerr << "fractional plugin timing: duration=" << plugin.noteOffSample - plugin.noteOnSample
+                  << " refused=" << plugin.refusedAtNoteOn << "->" << plugin.refusedAtNoteOff << '\n';
+        for (const auto& event : std::span(plugin.recorded).first(plugin.recordedCount))
+            std::cerr << event.sample - plugin.noteOnSample << (event.on ? " on " : " off ") << event.key << '\n';
+    }
     return ok;
 }
 
@@ -1697,6 +1776,8 @@ int main(int argc, char** argv)
         return testPartialPlaybackBlock(0, false, true) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--continuous-worker-ownership")
         return testContinuousWorkerOwnership() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--fractional-continuous")
+        return testFractionalContinuousPluginTiming() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--stop-silence")
         return testSilenceStartsAfterStopReceipt() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")
