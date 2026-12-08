@@ -3,6 +3,7 @@
 #include "local_api.h"
 #include "hummingbird_profile.h"
 #include "score_playback_plan.h"
+#include "score_schedule_validation.h"
 #include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXNetSystem.h>
 #include <sqlite3.h>
@@ -1583,6 +1584,44 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
             "waiting continuation preserves fractional note ends");
 }
 
+void readAheadBoundaryOnset(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    UnavailablePlayback unavailable;
+    ScoreCommands scoreCommands(stream, converter.capabilities(), unavailable, nullptr, true);
+    scoreCommands.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+        validateScoreSchedule(bpm, next, converter, converter.capabilities(), 48000);
+    });
+    const auto added = scoreCommands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(added["revision"]) == 1, "append boundary-onset score");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start boundary-onset score");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24096, output, written, consumed) && consumed; },
+               "render first boundary window");
+    if (consumed != 24096 || written != 1)
+        std::cerr << "boundary first window: consumed=" << consumed << " written=" << written << '\n';
+    require(consumed == 24096 && written == 1 && output[0].role == MidiRole::selection &&
+            output[0].message == MidiMessage::noteOn && output[0].sampleOffset == 24048,
+            "next-window selection starts before the boundary");
+    eventually([&] { return processedRender(runtime, 12001, output, written, consumed) && consumed; },
+               "render next boundary window");
+    require(written == 3 && output[0].role == MidiRole::selection &&
+            output[0].message == MidiMessage::noteOff && output[0].sampleOffset == 0 &&
+            output[1].role == MidiRole::trigger && output[1].message == MidiMessage::noteOn &&
+            output[1].number == 41 && output[1].sampleOffset == 0 &&
+            output[2].role == MidiRole::trigger && output[2].message == MidiMessage::noteOff &&
+            output[2].number == 41 && output[2].sampleOffset == 12000,
+            "boundary note keeps its onset and duration");
+}
+
 void readAheadWindows(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -2834,6 +2873,11 @@ int main(int argc, char** argv) try
         invalidSavedTempoPosition(profile);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--read-ahead-boundary")
+    {
+        readAheadBoundaryOnset(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--seek-no-restore")
     {
         startWithoutPastNotes(profile);
@@ -3018,6 +3062,7 @@ int main(int argc, char** argv) try
             "unconfigured server remains unavailable");
     racesAndShutdown(profile);
     serverInjection(profile);
+    readAheadBoundaryOnset(profile);
     readAheadWindows(profile);
     stopAfterWindowFailure(profile);
     stopRequiresConfirmedBlock(profile);
