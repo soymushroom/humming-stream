@@ -240,7 +240,7 @@ int main(int argc, char** argv)
                     ++nextEvent;
                 }
                 plugin->processBlock(audio, midi);
-                if (position + block > at(quarterChords ? 60.0 : 59.0)) {
+                if (quarterChords ? position + block > at(60.0) : position >= at(59.0)) {
                     double sum = 0;
                     float peak = 0;
                     for (int c = 0; c < 2; ++c)

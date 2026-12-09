@@ -10,13 +10,13 @@ the current saved plugin settings or of successful playback.
 
 | Candidate | Default keys | Manual pages |
 | --- | --- | --- |
-| Shape / string | F7–A7: shapes 1–5; A#7: string 1 | 25 |
-| Full strum | C2 down, C#2 up | 22 |
-| Muted strum | D2 down, D#2 up | 22 |
-| Strings 4–6 strum | F#2 down, G#2 up | 22 |
-| Strings 1–3 strum | A#2 down, C#3 up | 22 |
-| Arpeggio | E2, F2, G2, A2, B2, C3: strings 6–1 | 16, 23 |
-| Play Keys | F1 finger-release/fret noise; F#1 Gliss Down; G1 fret/position-change noise; G#1 picking noise; A1 muted brush noise; A#1 repeat same note | 24 |
+| Shape / string | F7–A7 (113–117): shapes 1–5; A#7 (118): string 1 | 25 |
+| Full strum | C2 (48) down, C#2 (49) up | 22 |
+| Muted strum | D2 (50) down, D#2 (51) up | 22 |
+| Strings 4–6 strum | F#2 (54) down, G#2 (56) up | 22 |
+| Strings 1–3 strum | A#2 (58) down, C#3 (61) up | 22 |
+| Arpeggio | E2, F2, G2, A2, B2, C3 (52, 53, 55, 57, 59, 60): strings 6–1 | 16, 23 |
+| Play Keys | F1 (29) finger-release/fret noise; F#1 (30) Gliss Down; G1 (31) fret/position-change noise; G#1 (32) picking noise; A1 (33) muted brush noise; A#1 (34) repeat same note | 24 |
 
 User Chord is excluded. Which shape, string, or trigger combinations apply to
 each chord is not established by this table. The manual's chord-recognition
@@ -33,7 +33,9 @@ corresponding assigned instrument on page 18 where identifiable. Two types
 have no corresponding assigned key listed there; recognition is a separate
 selection method. `RUSH` uses a recognition pattern, not the chord's actual
 notes. The interval names do not establish which octave placement the current
-plugin accepts, nor that each candidate has been played successfully.
+plugin accepts, nor that each candidate has been played successfully. To
+convert these key labels to MIDI numbers, the manual's convention is
+`12 * (octave + 2) + semitone`, with C as semitone 0.
 
 | Type | Recognition intervals | Default instrument select | Page |
 | --- | --- | --- | --- |
