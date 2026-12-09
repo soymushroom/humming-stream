@@ -743,7 +743,9 @@ function App() {
                               {segments.map((segment, noteIndex) => {
                                 const { note } = segment;
                                 const mark =
-                                  note.kind === "chord" ? articulationMark(note.articulation ?? "") : "";
+                                  note.kind === "chord"
+                                    ? articulationMark(note.articulation ?? "")
+                                    : "";
                                 const label = segment.continuesFromPrevious
                                   ? ""
                                   : note.kind === "chord"

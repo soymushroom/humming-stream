@@ -139,8 +139,19 @@
                 "required": ["beatOffset", "duration", "kind", "notation"],
                 "oneOf": [
                   { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
-                  { "properties": { "kind": { "const": "singleNote" }, "articulation": { "const": "normal" } }, "not": { "required": ["shape"] } },
-                  { "properties": { "kind": { "const": "playKey" } }, "not": { "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }] } }
+                  {
+                    "properties": {
+                      "kind": { "const": "singleNote" },
+                      "articulation": { "const": "normal" }
+                    },
+                    "not": { "required": ["shape"] }
+                  },
+                  {
+                    "properties": { "kind": { "const": "playKey" } },
+                    "not": {
+                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                    }
+                  }
                 ]
               }
             }
@@ -312,8 +323,19 @@
                 "required": ["beatOffset", "duration", "kind", "notation"],
                 "oneOf": [
                   { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
-                  { "properties": { "kind": { "const": "singleNote" }, "articulation": { "const": "normal" } }, "not": { "required": ["shape"] } },
-                  { "properties": { "kind": { "const": "playKey" } }, "not": { "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }] } }
+                  {
+                    "properties": {
+                      "kind": { "const": "singleNote" },
+                      "articulation": { "const": "normal" }
+                    },
+                    "not": { "required": ["shape"] }
+                  },
+                  {
+                    "properties": { "kind": { "const": "playKey" } },
+                    "not": {
+                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                    }
+                  }
                 ]
               }
             }
