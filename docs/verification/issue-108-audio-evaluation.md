@@ -10,7 +10,6 @@ the current saved plugin settings or of successful playback.
 
 | Candidate | Default keys | Manual pages |
 | --- | --- | --- |
-| Chord type examples | major E0, minor D#0, 7th G0, add9 D0, sus4 F0 | 18 |
 | Shape / string | F7–A7: shapes 1–5; A#7: string 1 | 25 |
 | Full strum | C2 down, C#2 up | 22 |
 | Muted strum | D2 down, D#2 up | 22 |
@@ -19,13 +18,59 @@ the current saved plugin settings or of successful playback.
 | Arpeggio | E2, F2, G2, A2, B2, C3: strings 6–1 | 16, 23 |
 | Play Keys | F1 finger-release/fret noise; F#1 Gliss Down; G1 fret/position-change noise; G#1 picking noise; A1 muted brush noise; A#1 repeat same note | 24 |
 
-User Chord is excluded. The complete default chord-type assignments and chord
-recognition intervals require reading the manual's diagrams; the extracted
-text is incomplete. Which shape, string, or trigger combinations apply to each
-chord is also not established by this table. The manual's chord-recognition
+User Chord is excluded. Which shape, string, or trigger combinations apply to
+each chord is not established by this table. The manual's chord-recognition
 range descriptions differ; do not infer missing mappings. See
 [the detailed source review](../research/hummingbird-chord-recognition-selection.md)
 and [manual notes](../research/prominy-hummingbird.md).
+
+### Chord recognition candidates
+
+The following non-User Chord types and interval descriptions are listed on
+manual pages 110–123. Intervals are relative to the root; parentheses indicate
+tones the manual says may be omitted. The key-switch column records the
+corresponding assigned instrument on page 18 where identifiable. Two types
+have no corresponding assigned key listed there; recognition is a separate
+selection method. `RUSH` uses a recognition pattern, not the chord's actual
+notes. The interval names do not establish which octave placement the current
+plugin accepts, nor that each candidate has been played successfully.
+
+| Type | Recognition intervals | Default instrument select | Page |
+| --- | --- | --- | --- |
+| major | root, major 3rd, 5th | E0 | 110 |
+| minor | root, minor 3rd, 5th | D#0 | 110 |
+| 7th | root, major 3rd, minor 7th, (5th) | G0 | 111 |
+| m7 | root, minor 3rd, minor 7th, (5th) | F#0 | 111 |
+| maj7 | root, major 3rd, major 7th, (5th) | B-1 | 112 |
+| 9th | root, 2nd, major 3rd, minor 7th, (5th) | A#-1 | 112 |
+| m9 | root, 2nd, minor 3rd, minor 7th, (5th) | A-1 | 113 |
+| maj9 | root, 2nd, major 7th, (3rd, 5th) | G#-1 | 113 |
+| add9 | root, 2nd, 5th | D0 | 114 |
+| sus4 | root, 4th, 5th | F0 | 114 |
+| dim7 | root, minor 3rd, diminished 5th, diminished 7th | G-1 | 115 |
+| aug | root, major 3rd, augmented 5th | F#-1 | 115 |
+| RUSH | root, minor 2nd, minor 3rd, major 3rd | F-1 | 116 |
+| 7(b5) | root, major 3rd, flat 5th, (minor 7th) | E-1 | 116 |
+| m7(b5) | root, minor 3rd, flat 5th, minor 7th | D#-1 | 117 |
+| 7(#5) | root, major 3rd, sharp 5th, minor 7th | D-1 | 117 |
+| 6th | root, major 3rd, 6th, (5th) | C#-1 | 118 |
+| m6 | root, minor 3rd, 6th, (5th) | C-1 | 118 |
+| 6(9) | root, 2nd, major 3rd, 6th, (5th) | B-2 | 119 |
+| m6(9) | root, 2nd, minor 3rd, 6th, (5th) | A#-2 | 119 |
+| mMaj7 | root, minor 3rd, major 7th, (5th) | A-2 | 120 |
+| 7(b9) | root, flat 2nd, major 3rd, (5th, minor 7th) | G#-2: flat9 | 120 |
+| 7(#9) | root, sharp 2nd, major 3rd, (5th, minor 7th) | G-2: sharp9 | 121 |
+| madd9 | root, 2nd, minor 3rd, 5th | F#-2 | 121 |
+| 7sus4 | root, 4th, minor 7th, (5th) | F-2 | 122 |
+| dim | root, minor 3rd, diminished 5th | E-2 | 122 |
+| m11 | root, minor 3rd, 4th, minor 7th, (5th) | not listed | 123 |
+| 9sus4 | root, 2nd, 4th, minor 7th, (5th) | not listed | 123 |
+
+Page 18 also lists default instrument-select assignments for single-note,
+harmonics, octave, and FX instruments, and unassigned dyads. Their mapping to
+independent score events and the applicability of their combinations remain
+outside this pilot. The complete set of applicable chord/shape/trigger
+combinations and settings of the current saved state remain unconfirmed.
 
 The historical Kontakt 8 Player 8.14.1 / Hummingbird 1.26 observation used
 C/G, shape 1, full down. It does not establish that the current state has all
