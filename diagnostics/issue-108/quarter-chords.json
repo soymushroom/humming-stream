@@ -1,0 +1,9 @@
+{
+  "sampleRate": 48000,
+  "channels": 2,
+  "background": { "startFrame": 0, "frameCount": 24000 },
+  "events": [
+    { "label": "C / shape 1 / full down", "startFrame": 48000 },
+    { "label": "G / shape 1 / full down", "startFrame": 72000 }
+  ]
+}
