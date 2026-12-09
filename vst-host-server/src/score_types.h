@@ -20,6 +20,7 @@ struct ScoreNote
     std::string notation;
     std::string articulation;
     std::optional<int> velocity;
+    std::optional<std::string> shape;
 };
 
 struct MeasureData
@@ -50,6 +51,8 @@ struct NotationCapabilities
     std::map<std::string, std::set<std::string>> chords;
     std::set<std::string> singleNotes;
     std::set<std::string> singleNoteArticulations;
+    std::set<std::string> chordShapes;
+    std::set<std::string> playKeys;
 };
 
 enum class ValidationFailure { invalid, unsupportedNotation };

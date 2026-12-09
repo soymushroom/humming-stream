@@ -743,11 +743,11 @@ function App() {
                               {segments.map((segment, noteIndex) => {
                                 const { note } = segment;
                                 const mark =
-                                  note.kind === "chord" ? articulationMark(note.articulation) : "";
+                                  note.kind === "chord" ? articulationMark(note.articulation ?? "") : "";
                                 const label = segment.continuesFromPrevious
                                   ? ""
                                   : note.kind === "chord"
-                                    ? note.notation
+                                    ? `${note.notation}${note.shape ? ` ${note.shape}` : ""}`
                                     : note.notation;
                                 const lane =
                                   note.kind === "singleNote" ? pitchLane(note.notation) : 50;
@@ -762,7 +762,7 @@ function App() {
                                       width: `${segment.width}%`,
                                       top: note.kind === "singleNote" ? `${lane}%` : "46%",
                                     }}
-                                    aria-label={`${note.kind === "chord" ? "コード" : "単音"} ${note.notation}${segment.continuesFromPrevious ? " 継続" : ""}`}
+                                    aria-label={`${note.kind === "chord" ? "コード" : note.kind === "singleNote" ? "単音" : "Play Key"} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
                                   >
                                     {!segment.continuesFromPrevious && mark && (
                                       <span className="note-mark" aria-hidden="true">

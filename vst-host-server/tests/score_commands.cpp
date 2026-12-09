@@ -1,6 +1,7 @@
 #include "score_commands.h"
 #include "mcp_adapter.h"
 #include "local_api.h"
+#include "hummingbird_profile.h"
 #include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXSocket.h>
@@ -49,6 +50,90 @@ public:
 int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        ScoreStream compactStream(":memory:", capabilities);
+        FakePlayback compactPlayback;
+        ScoreCommands compactApi(compactStream, capabilities, compactPlayback, nullptr, true);
+        const auto result = compactApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4"}]}]}]})");
+        require(static_cast<int>(result["revision"]) == 1, "single notes need no redundant articulation");
+        const auto id = result["inserted"][0]["id"].toString().toStdString();
+        const auto note = compactApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"]["notes"][0];
+        require(note["notation"] == "C4" && note["articulation"].isVoid(),
+                "single-note retrieval uses the compact format");
+    }
+    {
+        std::string yaml = R"(
+schemaVersion: 2
+instrumentId: hummingbird
+midi:
+  channel: 1
+  velocity: 100
+  stageGapMs: 50
+  chordStageGapMs: 10
+  singleNoteMappings: {}
+  chordShapeKeys: {shape1: 19, shape2: 20}
+  strumKeys: {fullDown: 25}
+  controllers: {autoSustain: 54}
+  controllerValues: {autoSustainOff: 127}
+notationMappings:
+  chords: {C: major}
+logicalActions:
+  singleNote:
+    instrumentSelection: {method: instrumentSelectKey, midiNote: 17}
+  major:
+    chordSelection: {method: instrumentSelectKey, midiNotes: [18]}
+    shapeSelection: {method: keySwitch, midiNote: 19}
+articulations:
+  normal: {trigger: normalKey}
+  strumDown: {triggerKey: fullDown}
+)";
+        const auto profile = parseHummingbirdProfile(yaml);
+        HummingbirdMidi converter(profile);
+        const auto shapeCapabilities = converter.capabilities();
+        ScoreStream shapeStream(":memory:", shapeCapabilities);
+        FakePlayback shapePlayback;
+        ScoreCommands shapeApi(shapeStream, shapeCapabilities, shapePlayback, nullptr, true);
+        const auto result = shapeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown","shape":"shape2"}]}]}]})");
+        require(static_cast<int>(result["revision"]) == 1, "configured shape is accepted");
+        const auto id = result["inserted"][0]["id"].toString().toStdString();
+        const auto note = shapeApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"]["notes"][0];
+        require(note["shape"] == "shape2", "configured shape survives score storage");
+        const auto actions = converter.convert(shapeStream.getMeasure(id).data.notes[0]);
+        require(actions[2].number == 20 && actions[2].role == MidiRole::shape,
+                "configured shape selects its MIDI key");
+        auto defaultNote = shapeStream.getMeasure(id).data.notes[0];
+        defaultNote.shape.reset();
+        require(converter.convert(defaultNote)[2].number == 19,
+                "omitted shape preserves the original chord action");
+        const auto badShape = shapeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown","shape":"shape3"}]}]}]})");
+        require(badShape["error"]["code"] == "InvalidScore",
+                "unconfigured shapes are rejected");
+        const auto publicCaps = shapeApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(publicCaps["playKeys"].getArray()->isEmpty(),
+                "profile without Play Key mappings exposes none");
+        require(shapeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"}]}]}]})")["error"]["code"] == "InvalidScore",
+                "unconfigured Play Key is rejected");
+        yaml.insert(yaml.find("  chordShapeKeys:"), "  playKeyMappings: {noise: 29}\n");
+        const auto privateProfile = parseHummingbirdProfile(yaml);
+        HummingbirdMidi privateConverter(privateProfile);
+        const auto privateCapabilities = privateConverter.capabilities();
+        ScoreStream privateStream(":memory:", privateCapabilities);
+        FakePlayback privatePlayback;
+        ScoreCommands privateApi(privateStream, privateCapabilities, privatePlayback, nullptr, true);
+        const auto added = privateApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise","velocity":80}]}]}]})");
+        require(static_cast<int>(added["revision"]) == 1, "private Play Key is accepted");
+        const auto playId = added["inserted"][0]["id"].toString().toStdString();
+        const auto play = privateApi.executeJson(R"({"type":"getMeasure","measureId":")" + playId + R"("})")["measure"]["notes"][0];
+        require(play["notation"] == "noise" && play["articulation"].isVoid(),
+                "Play Key survives score storage without an articulation");
+        const auto playActions = privateConverter.convert(privateStream.getMeasure(playId).data.notes[0]);
+        require(playActions.size() == 2 && playActions[0].number == 29 &&
+                playActions[0].value == 80 && playActions[0].message == MidiMessage::noteOn &&
+                playActions[1].number == 29 && playActions[1].anchor == MidiAnchor::end,
+                "Play Key directly plays its configured MIDI key");
+        require(privateApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise","articulation":"normal"}]}]}]})")["error"]["code"] == "InvalidArgument",
+                "Play Key rejects unrelated articulation");
+    }
     {
         ScoreStream repairStream(":memory:", capabilities);
         FakePlayback repairPlayback;
@@ -248,6 +333,18 @@ int main()
     require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {
         return field == "velocity";
     }), "MCP event velocity remains optional");
+    for (const auto* tool : {&*applyTool, &*combinedTool})
+    {
+        const auto schema = (*tool)["inputSchema"]["$defs"]["measure"]["properties"]["notes"]["items"];
+        const auto kinds = schema["properties"]["kind"]["enum"].getArray();
+        const auto fields = schema["required"].getArray();
+        require(kinds && std::any_of(kinds->begin(), kinds->end(), [](const auto& item) {
+            return item == "playKey";
+        }) && fields && std::none_of(fields->begin(), fields->end(), [](const auto& item) {
+            return item == "articulation";
+        }) && schema["properties"]["shape"]["type"] == "string" && schema["oneOf"].isArray(),
+                "MCP advertises kind-specific score events");
+    }
     const auto memoSchema = (*applyTool)["inputSchema"]["properties"]["memo"];
     const auto applyRequired = (*applyTool)["inputSchema"]["required"].getArray();
     require(memoSchema["type"] == "string" &&

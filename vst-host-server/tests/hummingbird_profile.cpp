@@ -34,7 +34,9 @@ int main() try
     require(capabilities.chords == std::map<std::string, std::set<std::string>>{
                 {"C", {"strumDown"}}, {"G", {"strumDown"}}} &&
             capabilities.singleNotes.size() == 45 &&
-            capabilities.singleNoteArticulations == std::set<std::string>{"normal"},
+            capabilities.singleNoteArticulations == std::set<std::string>{"normal"} &&
+            capabilities.chordShapes == std::set<std::string>{"shape1"} &&
+            capabilities.playKeys.empty(),
             "target exposes only the verified chords, strum, and Normal Key labels");
     const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
     const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});

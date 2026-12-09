@@ -67,6 +67,40 @@ bool processedRender(PlaybackRuntime& runtime, std::uint32_t frames, std::span<R
 
 using TimedMidi = std::pair<std::uint64_t, RenderMidiEvent>;
 
+void privatePlayKey(HummingbirdProfile profile)
+{
+    profile.playKeyMappings.emplace("noise", 29);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const auto added = call("applyScoreBatch", R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise","velocity":80}]}]}]})");
+    require(static_cast<int>(added["revision"]) == 1, "MCP accepts private Play Key");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    const auto rejected = call("applyScoreBatch", R"({"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"2/1","kind":"playKey","notation":"noise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"noise"}]}]}]})");
+    require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
+            static_cast<int>(call("getTempoMap", "{}")["revision"]) == 1,
+            "overlapping Play Key MIDI is rejected atomically");
+    require(call("startPlayback", R"({"position":{"measureId":")" + id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "private Play Key start accepted");
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    bool noteOn = false;
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            noteOn |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn &&
+                      output[i].number == 29 && output[i].value == 80;
+        return noteOn;
+    }, "private Play Key renders configured MIDI");
+}
+
 void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& elapsed,
               std::vector<TimedMidi>& events)
 {
@@ -4237,6 +4271,11 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--private-play-key")
+    {
+        privatePlayKey(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--future-range")
     {
         futureRangeConflict(profile);

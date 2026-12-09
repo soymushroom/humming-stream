@@ -199,13 +199,22 @@ std::vector<ValidationError> validateMeasure(
             const auto chord = capabilities.chords.find(note.notation);
             if (!knownArticulation(note.articulation) || chord == capabilities.chords.end() || !chord->second.contains(note.articulation))
                 fail("unsupported chord or articulation", ValidationFailure::unsupportedNotation);
+            if (note.shape && !capabilities.chordShapes.contains(*note.shape))
+                fail("unsupported chord shape", ValidationFailure::unsupportedNotation);
         }
         else if (note.kind == "singleNote")
         {
+            if (note.shape) fail("shape is only valid for chords");
             if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
                 note.articulation != "normal")
                 fail("unsupported single note or articulation", ValidationFailure::unsupportedNotation);
+        }
+        else if (note.kind == "playKey")
+        {
+            if (note.shape || !note.articulation.empty()) fail("invalid Play Key fields");
+            if (!capabilities.playKeys.contains(note.notation))
+                fail("unsupported Play Key", ValidationFailure::unsupportedNotation);
         }
         else
             fail("unsupported note kind");
