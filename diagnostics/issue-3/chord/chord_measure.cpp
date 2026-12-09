@@ -2,6 +2,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #define NOMINMAX
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -45,10 +46,12 @@ int main(int argc, char** argv)
                                      juce::String(argv[4]) == "--user-chord" ||
                                      juce::String(argv[4]) == "--user-chord2" ||
                                      juce::String(argv[4]) == "--single-selection-gap" ||
+                                     juce::String(argv[4]) == "--quarter-chords" ||
                                      juce::String(argv[4]) == "--pitch-low"))) {
-        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2|--single-selection-gap]\n";
+        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2|--single-selection-gap|--quarter-chords]\n";
         return 2;
     }
+    const bool quarterChords = argc == 5 && juce::String(argv[4]) == "--quarter-chords";
     const bool selectionGap = argc == 5 && juce::String(argv[4]) == "--single-selection-gap";
     const bool lowPitch = argc == 5 && juce::String(argv[4]) == "--pitch-low";
     const bool pitchProbe = lowPitch || (argc == 5 && juce::String(argv[4]) == "--pitch96");
@@ -192,6 +195,27 @@ int main(int argc, char** argv)
         }
         events.push_back({at(85.0), juce::MidiMessage::controllerEvent(1, 120, 0)});
     }
+    if (quarterChords) {
+        events = {
+            {at(59.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
+            {at(59.0), juce::MidiMessage::controllerEvent(1, 24, 0)}
+        };
+        const int chords[][3]{{0, 4, 7}, {7, 11, 14}};
+        for (int i = 0; i < 2; ++i) {
+            const double onset = 61.0 + i * 0.5;
+            for (const int note : chords[i])
+                events.push_back({at(onset - 0.02), juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100))});
+            for (const int note : chords[i])
+                events.push_back({at(onset - 0.01), juce::MidiMessage::noteOff(1, note)});
+            events.push_back({at(onset - 0.01), juce::MidiMessage::noteOn(1, 113, static_cast<juce::uint8>(100))});
+            events.push_back({at(onset), juce::MidiMessage::noteOff(1, 113)});
+            events.push_back({at(onset), juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100))});
+            events.push_back({at(onset + 0.5), juce::MidiMessage::noteOff(1, 48)});
+        }
+        std::stable_sort(events.begin(), events.end(), [](const auto& a, const auto& b) {
+            return a.sample < b.sample;
+        });
+    }
     std::vector<Observation> observations;
     observations.reserve(2400);
     std::vector<float> pcm;
@@ -208,7 +232,7 @@ int main(int argc, char** argv)
             auto next = std::chrono::steady_clock::now();
             const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(double(block) / rate));
-            while (position < at(selectionGap ? 86.0 : 84.0)) {
+            while (position < at(quarterChords ? 62.5 : selectionGap ? 86.0 : 84.0)) {
                 audio.clear(); midi.clear();
                 while (nextEvent < events.size() && events[nextEvent].sample < position + block) {
                     if (events[nextEvent].sample >= position)
@@ -216,7 +240,7 @@ int main(int argc, char** argv)
                     ++nextEvent;
                 }
                 plugin->processBlock(audio, midi);
-                if (position >= at(59.0)) {
+                if (quarterChords ? position + block > at(60.0) : position >= at(59.0)) {
                     double sum = 0;
                     float peak = 0;
                     for (int c = 0; c < 2; ++c)
@@ -225,9 +249,11 @@ int main(int argc, char** argv)
                             sum += double(value) * value;
                             peak = std::max(peak, std::abs(value));
                         }
-                    for (int i = 0; i < block; ++i)
+                    for (int i = 0; i < block; ++i) {
+                        if (quarterChords && (position + i < at(60.0) || position + i >= at(62.5))) continue;
                         for (int c = 0; c < 2; ++c)
                             pcm.push_back(audio.getSample(c, i));
+                    }
                     observations.push_back({position, std::sqrt(sum / (2 * block)), peak});
                 }
                 position += block;
