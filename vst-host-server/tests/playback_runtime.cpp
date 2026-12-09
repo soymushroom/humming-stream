@@ -70,6 +70,10 @@ using TimedMidi = std::pair<std::uint64_t, RenderMidiEvent>;
 void privatePlayKey(HummingbirdProfile profile)
 {
     profile.playKeyMappings.emplace("noise", 29);
+    profile.playKeyMappings.emplace("otherNoise", 30);
+    profile.chordMappings.emplace("C", "major");
+    profile.chordActions.emplace("major", ChordAction{SelectionMethod::instrumentSelectKey, {18}, 19});
+    profile.strumKeys.emplace("strumDown", 25);
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
     PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
@@ -86,6 +90,20 @@ void privatePlayKey(HummingbirdProfile profile)
     require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
             static_cast<int>(call("getTempoMap", "{}")["revision"]) == 1,
             "overlapping Play Key MIDI is rejected atomically");
+    const auto simultaneous = call("applyScoreBatch", R"({"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"},{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"otherNoise"}]}]}]})");
+    require(static_cast<int>(simultaneous["revision"]) == 2,
+            "different Play Keys can start together without a selection sequence");
+    const auto simultaneousId = simultaneous["inserted"][0]["id"].toString().toStdString();
+    const auto notes = stream.getMeasure(simultaneousId).data.notes;
+    const std::array<TimedScoreNote, 2> timed{{{notes[0], 0, 24000}, {notes[1], 0, 24000}}};
+    const MidiSchedule schedule(converter, timed, 48000, 16);
+    require(schedule.events().size() == 4 && schedule.events()[0].sample == 0 &&
+            schedule.events()[1].sample == 0 && schedule.events()[0].number == 29 &&
+            schedule.events()[1].number == 30,
+            "simultaneous independent Play Keys are schedulable");
+    const auto collision = call("applyScoreBatch", R"({"expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"}]}]}]})");
+    require(collision["error"]["code"] == "PlaybackScheduleConflict",
+            "Play Key does not bypass a conflicting chord selection sequence");
     require(call("startPlayback", R"({"position":{"measureId":")" + id +
                  R"(","beatOffset":"0/1"}})")["error"].isVoid(), "private Play Key start accepted");
     std::array<RenderMidiEvent, 16> output{};

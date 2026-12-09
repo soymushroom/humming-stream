@@ -152,7 +152,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
     auto scoreBeat = zero();
     auto measureStart = zero();
     std::optional<BeatFraction> rangeOrigin;
-    struct PreviousNote { BeatFraction elapsed; ValidationError detail; };
+    struct PreviousNote { BeatFraction elapsed; ValidationError detail; bool hasSelection; };
     std::optional<PreviousNote> previous;
     struct Voice
     {
@@ -282,6 +282,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index, "",
                                    event.offset, candidate->operationIndex, candidate->measureIndex};
             std::int64_t first = 0;
+            bool hasSelection = false;
             std::optional<std::pair<std::chrono::microseconds, std::int64_t>> previousStage;
             for (const auto& action : actions)
                 if (action.anchor == MidiAnchor::onset)
@@ -291,12 +292,15 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                         throw ScoreError("PlaybackLimitReached", "sample rate cannot separate MIDI stages");
                     previousStage = std::make_pair(action.offset, offset);
                     if (action.role == MidiRole::selection || action.role == MidiRole::shape)
+                    {
+                        hasSelection = true;
                         first = std::min(first, offset);
+                    }
                 }
             const auto separation = previous ? (rangeOrigin
                 ? rounded(elapsed - *rangeOrigin) - rounded(previous->elapsed - *rangeOrigin)
                 : minimumSeparation(previous->elapsed, elapsed, previous->elapsed).samples) : 0;
-            if (previous && separation <= -first)
+            if (previous && (previous->hasSelection || hasSelection) && separation <= -first)
             {
                 auto earlier = previous->detail;
                 earlier.reason = detail.reason = "overlapping MIDI selection sequences";
@@ -401,7 +405,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             voices[(trigger->channel - 1) * 128 + trigger->number] =
                 Voice{scoreBeat + BeatFraction::parse(measure.data.notes[event.index].duration), onset, std::nullopt,
                       elapsed, std::nullopt, detail, measure.id};
-            previous = PreviousNote{elapsed, std::move(detail)};
+            previous = PreviousNote{elapsed, std::move(detail), hasSelection};
         }
         const auto end = BeatFraction::parse(measure.data.timeSignature) *
             BeatFraction(Integer(4), Integer(1));

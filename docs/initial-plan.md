@@ -5,7 +5,7 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 単音記譜の変更（#45）は、以下の科学的音高を要求する記述に優先します。新規DBは`hummingbird-key-label-v1`を記録し、単音`notation`はHummingbird Normal Keyの`E3–C7`ラベルを表します。ラベルは入力キーの識別子であり、実音高を保証しません。科学的音高・識別なし・未知規約の旧DBは読取り可能なまま単音の書込みと再生を拒否し、自動変換しません。スケジュール上のノートは重なり得ますが、音響的な同時発音は保証しません。以下の旧音高測定の要件は現行の単音リリース条件ではなく、履歴として残します。
 
-> 種類別の楽譜書式（#109）は、以下の旧 `ScoreNote` 書式より優先します。全種類は `beatOffset`、`duration`、`kind`、`notation` と任意の `velocity` を持ち、コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は不要で、従来の `normal` 付き入力も受け付けます。独立 Play Key は `kind: "playKey"` とし、`articulation` や `shape` は持ちません。`shape` 省略時は従来のコード形状を使います。利用可能な shape と Play Key は `getNotationCapabilities` の `chordShapes` と `playKeys` に示し、未評価の候補は同梱プロファイルに追加しません。既存の小節データは変換・再保存せずに読み取り、shape を持つ新データだけを新しい内部形式で保存します。単音記法の識別は変更しません。
+> 種類別の楽譜書式（#109）は、以下の旧 `ScoreNote` 書式より優先します。全種類は `beatOffset`、`duration`、`kind`、`notation` と任意の `velocity` を持ち、コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は不要で、従来の `normal` 付き入力も受け付けます。独立 Play Key は `kind: "playKey"` とし、`articulation` や `shape` は持ちません。`shape` 省略時は従来のコード形状を使います。利用可能な shape と Play Key は `getNotationCapabilities` の `chordShapes` と `playKeys` に示し、未評価の候補は同梱プロファイルに追加しません。検証専用プロファイルを明示して起動した場合の capabilities は、その非公開プロファイルの内容を返します。既存の小節データは変換・再保存せずに読み取り、shape を持つ新データだけを新しい内部形式で保存します。単音記法の識別は変更しません。
 
 > 再生準備と書込み検証に関する合意は、下記の「再生準備と演奏可能性の検証」および[ADR 0002](adr/0002-score-scheduling-validation.md)を優先します。これは実装予定の仕様であり、現行APIの動作を示すものではありません。末尾の旧実装手順にある、途中開始時の保持音の復元とコード段階の必須時間差の記述より優先します。
 
