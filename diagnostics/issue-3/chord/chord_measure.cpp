@@ -42,16 +42,18 @@ bool writeNew(const juce::String& path, const void* data, std::size_t size)
 
 int main(int argc, char** argv)
 {
-    if (argc != 4 && !(argc == 5 && (juce::String(argv[4]) == "--pitch96" ||
+    if (argc != 4 && !(argc == 6 && juce::String(argv[4]) == "--sequence") &&
+        !(argc == 5 && (juce::String(argv[4]) == "--pitch96" ||
                                      juce::String(argv[4]) == "--user-chord" ||
                                      juce::String(argv[4]) == "--user-chord2" ||
                                      juce::String(argv[4]) == "--single-selection-gap" ||
                                      juce::String(argv[4]) == "--quarter-chords" ||
                                      juce::String(argv[4]) == "--pitch-low"))) {
-        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2|--single-selection-gap|--quarter-chords]\n";
+        std::cerr << "usage: chord_measure <vst3> <state> <csv> [--pitch96|--pitch-low|--user-chord|--user-chord2|--single-selection-gap|--quarter-chords|--sequence <json>]\n";
         return 2;
     }
     const bool quarterChords = argc == 5 && juce::String(argv[4]) == "--quarter-chords";
+    const bool sequence = argc == 6;
     const bool selectionGap = argc == 5 && juce::String(argv[4]) == "--single-selection-gap";
     const bool lowPitch = argc == 5 && juce::String(argv[4]) == "--pitch-low";
     const bool pitchProbe = lowPitch || (argc == 5 && juce::String(argv[4]) == "--pitch96");
@@ -100,6 +102,7 @@ int main(int argc, char** argv)
     plugin->prepareToPlay(rate, block);
 
     const auto at = [](double seconds) { return static_cast<std::int64_t>(seconds * rate); };
+    std::int64_t sequenceFrames = 0;
     std::vector<Event> events{
             {at(60.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
             {at(60.0), juce::MidiMessage::controllerEvent(1, 24, 0)},
@@ -216,6 +219,38 @@ int main(int argc, char** argv)
             return a.sample < b.sample;
         });
     }
+    if (sequence) {
+        const auto json = juce::JSON::parse(juce::File(argv[5]));
+        const auto* midi = json["midi"].getArray();
+        const auto frames = json["frames"];
+        if (static_cast<int>(json["sampleRate"]) != rate || !midi ||
+            (!frames.isInt() && !frames.isInt64()) || static_cast<juce::int64>(frames) <= 0 ||
+            static_cast<juce::int64>(frames) > rate * 3600LL) {
+            std::cerr << "invalid sequence header\n"; return 9;
+        }
+        sequenceFrames = static_cast<juce::int64>(frames);
+        events = {
+            {at(59.0), juce::MidiMessage::controllerEvent(1, 54, 127)},
+            {at(59.0), juce::MidiMessage::controllerEvent(1, 24, 0)}
+        };
+        std::int64_t previous = -1;
+        for (const auto& item : *midi) {
+            const auto frame = item["frame"];
+            const auto key = item["key"];
+            const auto kind = item["kind"].toString();
+            if ((!frame.isInt() && !frame.isInt64()) || (!key.isInt() && !key.isInt64()) ||
+                static_cast<juce::int64>(frame) < previous || static_cast<juce::int64>(frame) > sequenceFrames ||
+                static_cast<juce::int64>(key) < 0 || static_cast<juce::int64>(key) > 127 ||
+                (kind != "on" && kind != "off")) {
+                std::cerr << "invalid sequence event\n"; return 9;
+            }
+            previous = static_cast<juce::int64>(frame);
+            const auto note = static_cast<int>(key);
+            events.push_back({at(60.0) + previous, kind == "on"
+                ? juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100))
+                : juce::MidiMessage::noteOff(1, note)});
+        }
+    }
     std::vector<Observation> observations;
     observations.reserve(2400);
     std::vector<float> pcm;
@@ -232,7 +267,9 @@ int main(int argc, char** argv)
             auto next = std::chrono::steady_clock::now();
             const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(double(block) / rate));
-            while (position < at(quarterChords ? 62.5 : selectionGap ? 86.0 : 84.0)) {
+            const auto end = sequence ? at(60.0) + sequenceFrames :
+                at(quarterChords ? 62.5 : selectionGap ? 86.0 : 84.0);
+            while (position < end) {
                 audio.clear(); midi.clear();
                 while (nextEvent < events.size() && events[nextEvent].sample < position + block) {
                     if (events[nextEvent].sample >= position)
@@ -240,7 +277,7 @@ int main(int argc, char** argv)
                     ++nextEvent;
                 }
                 plugin->processBlock(audio, midi);
-                if (quarterChords ? position + block > at(60.0) : position >= at(59.0)) {
+                if ((quarterChords || sequence) ? position + block > at(60.0) : position >= at(59.0)) {
                     double sum = 0;
                     float peak = 0;
                     for (int c = 0; c < 2; ++c)
@@ -250,7 +287,8 @@ int main(int argc, char** argv)
                             peak = std::max(peak, std::abs(value));
                         }
                     for (int i = 0; i < block; ++i) {
-                        if (quarterChords && (position + i < at(60.0) || position + i >= at(62.5))) continue;
+                        if ((quarterChords || sequence) &&
+                            (position + i < at(60.0) || position + i >= end)) continue;
                         for (int c = 0; c < 2; ++c)
                             pcm.push_back(audio.getSample(c, i));
                     }
