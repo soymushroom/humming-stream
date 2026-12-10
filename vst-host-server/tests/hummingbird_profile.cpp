@@ -116,14 +116,12 @@ articulations:
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"}); },
             "unverified arpeggio is not released");
 
-    const auto candidatePath = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH)
-        .parent_path().parent_path().parent_path() / "diagnostics" / "issue-110" / "verification.yaml";
-    const HummingbirdMidi candidates(loadHummingbirdProfile(candidatePath));
+    const HummingbirdMidi candidates(loadHummingbirdProfile(VERIFICATION_PROFILE_PATH));
     require(candidates.capabilities().singleNotes == capabilities.singleNotes,
             "verification profile preserves existing Normal Key labels");
-    const auto gm = candidates.convert({"0/1", "1/1", "chord", "Gm", "arpeggioString6", {}, "shape5"});
+    const auto gm = candidates.convert({"0/1", "1/1", "chord", "Gm", "arpeggioString5", {}, "shape2"});
     require(gm[0].number == 19 && gm[1].number == 22 && gm[2].number == 26 &&
-            gm[6].number == 117 && gm[8].number == 52,
+            gm[6].number == 114 && gm[8].number == 53,
             "documented Gm recognition, shape and arpeggio keys are mapped");
     const auto g9sus4 = candidates.convert({"0/1", "1/1", "chord", "G9sus4", "strumUp"});
     require(g9sus4[0].number == 7 && g9sus4[1].number == 9 &&
@@ -133,6 +131,14 @@ articulations:
     require(brush.size() == 2 && brush[0].number == 33, "muted brush Play Key is mapped");
     rejects([&] { candidates.convert({"0/1", "1/1", "chord", "Am", "strumDown"}); },
             "unidentified chord recognition is not guessed");
+    rejects([&] { candidates.convert({"0/1", "1/1", "chord", "Gm", "arpeggioString5", {}, "shape5"}); },
+            "an unidentified chord and shape combination is rejected");
+    rejects([&] { candidates.convert({"0/1", "1/1", "chord", "Gm", "arpeggioString6", {}, "shape2"}); },
+            "an unidentified chord and arpeggio combination is rejected");
+    rejects([&] { parseHummingbirdProfile(fixture + "\nchordAllowedShapes: {C: [shape1]}\n"); },
+            "shape restrictions require articulation restrictions");
+    rejects([&] { parseHummingbirdProfile(fixture + "\nchordAllowedShapes: {}\n"); },
+            "explicit empty restrictions cannot disable validation");
 
     // Synthetic input keys, not measurements or Hummingbird assignments.
     auto mapped = fixture;

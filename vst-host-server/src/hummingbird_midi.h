@@ -39,6 +39,8 @@ struct HummingbirdProfile
     std::chrono::microseconds chordStageGap{};
     std::map<std::string, int> chordShapeKeys;
     std::map<std::string, int> playKeyMappings;
+    std::map<std::string, std::set<std::string>> chordAllowedShapes;
+    std::map<std::string, std::set<std::string>> chordAllowedArticulations;
 };
 
 enum class MidiMessage { noteOn, noteOff, controlChange };

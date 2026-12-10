@@ -131,7 +131,7 @@ void privateCandidates()
                                              name + R"(","arguments":)" + args + "}}");
         return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
     };
-    const auto added = call("applyScoreBatch", R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"E3"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"glissDown"},{"beatOffset":"2/1","duration":"1/1","kind":"chord","notation":"Gm","articulation":"arpeggioString6","shape":"shape5"}]}]}]})");
+    const auto added = call("applyScoreBatch", R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"E3"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"glissDown"},{"beatOffset":"2/1","duration":"1/1","kind":"chord","notation":"Gm","articulation":"arpeggioString5","shape":"shape2"}]}]}]})");
     require(static_cast<int>(added["revision"]) == 1, "MCP accepts a note released while a Hold Key is down");
     const auto id = added["inserted"][0]["id"].toString().toStdString();
     require(call("startPlayback", R"({"position":{"measureId":")" + id +
@@ -148,7 +148,7 @@ void privateCandidates()
             if (event.number == 30 && event.message == MidiMessage::noteOn) hold = true;
             if (event.number == 64 && event.message == MidiMessage::noteOff && hold) releaseWhileHeld = true;
             if (event.number == 30 && event.message == MidiMessage::noteOff) hold = false;
-            if (event.number == 52 && event.message == MidiMessage::noteOn) arpeggio = true;
+            if (event.number == 53 && event.message == MidiMessage::noteOn) arpeggio = true;
         }
         return releaseWhileHeld && arpeggio;
     }, "private playback renders the Hold Key prerequisite and arpeggio");

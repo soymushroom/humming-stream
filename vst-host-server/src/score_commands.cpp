@@ -440,6 +440,25 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "chords", V(chords)); put(result, "singleNotes", V(pitches)); put(result, "articulations", V(articulations));
             put(result, "chordShapes", V(shapes));
             put(result, "playKeys", V(playKeys));
+            if (!capabilities.chordAllowedShapes.empty())
+            {
+                auto allowedShapes = object();
+                auto allowedArticulations = object();
+                for (const auto& [chord, names] : capabilities.chordAllowedShapes)
+                {
+                    A values;
+                    for (const auto& name : names) values.add(text(name));
+                    put(allowedShapes, chord.c_str(), V(values));
+                }
+                for (const auto& [chord, names] : capabilities.chords)
+                {
+                    A values;
+                    for (const auto& name : names) values.add(text(name));
+                    put(allowedArticulations, chord.c_str(), V(values));
+                }
+                put(result, "chordAllowedShapes", allowedShapes);
+                put(result, "chordAllowedArticulations", allowedArticulations);
+            }
         }
         else if (type == "getStorageMetrics")
         {

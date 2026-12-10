@@ -386,7 +386,8 @@ if(BUILD_TESTING)
   add_executable(humming_hummingbird_profile_test tests/hummingbird_profile.cpp)
   target_link_libraries(humming_hummingbird_profile_test PRIVATE humming_hummingbird_midi)
   target_compile_definitions(humming_hummingbird_profile_test PRIVATE
-    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
+    VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
   add_test(NAME humming_hummingbird_profile COMMAND humming_hummingbird_profile_test)
   add_executable(humming_stream_smoke tests/smoke.cpp)
   target_link_libraries(humming_stream_smoke PRIVATE juce::juce_core sqlite3 ixwebsocket)

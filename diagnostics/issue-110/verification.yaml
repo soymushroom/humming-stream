@@ -78,6 +78,16 @@ midi:
   controllerValues: {autoSustainOff: 127}
 notationMappings:
   chords: {C: cMajor, G: gMajor, Gm: gMinor, G9sus4: g9sus4}
+chordAllowedShapes:
+  C: [shape1]
+  G: [shape1]
+  Gm: [shape2]
+  G9sus4: [shape2]
+chordAllowedArticulations:
+  C: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp, arpeggioString1, arpeggioString2, arpeggioString3, arpeggioString4, arpeggioString5, arpeggioString6]
+  G: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp]
+  Gm: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp, arpeggioString5]
+  G9sus4: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp]
 logicalActions:
   singleNote:
     instrumentSelection: {method: instrumentSelectKey, midiNote: 40}
@@ -89,10 +99,10 @@ logicalActions:
     shapeSelection: {method: keySwitch, midiNote: 113}
   gMinor:
     chordSelection: {method: chordRecognition, midiNotes: [19, 22, 26]}
-    shapeSelection: {method: keySwitch, midiNote: 113}
+    shapeSelection: {method: keySwitch, midiNote: 114}
   g9sus4:
     chordSelection: {method: chordRecognition, midiNotes: [7, 9, 12, 17]}
-    shapeSelection: {method: keySwitch, midiNote: 113}
+    shapeSelection: {method: keySwitch, midiNote: 114}
 articulations:
   normal: {trigger: normalKey}
   strumDown: {triggerKey: fullDown}

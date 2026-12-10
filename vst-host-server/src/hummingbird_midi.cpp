@@ -61,6 +61,39 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
         check(!name.empty() && midiByte(key), "invalid Play Key mapping");
+    check(profile_.chordAllowedShapes.empty() == profile_.chordAllowedArticulations.empty(),
+          "chord shape and articulation restrictions must be supplied together");
+    if (!profile_.chordAllowedShapes.empty())
+    {
+        check(profile_.chordAllowedShapes.size() == profile_.chordMappings.size(),
+              "missing chord shape restrictions");
+        for (const auto& [symbol, shapes] : profile_.chordAllowedShapes)
+        {
+            const auto mapping = profile_.chordMappings.find(symbol);
+            check(mapping != profile_.chordMappings.end() && !shapes.empty(), "invalid chord shape restrictions");
+            bool includesDefault = false;
+            for (const auto& shape : shapes)
+            {
+                const auto key = profile_.chordShapeKeys.find(shape);
+                check(key != profile_.chordShapeKeys.end(), "undefined allowed chord shape");
+                includesDefault |= key->second == profile_.chordActions.at(mapping->second).shapeKey;
+            }
+            check(includesDefault, "default chord shape is not allowed");
+        }
+    }
+    if (!profile_.chordAllowedArticulations.empty())
+    {
+        check(profile_.chordAllowedArticulations.size() == profile_.chordMappings.size(),
+              "missing chord articulation restrictions");
+        for (const auto& [symbol, names] : profile_.chordAllowedArticulations)
+        {
+            const auto mapping = profile_.chordMappings.find(symbol);
+            check(mapping != profile_.chordMappings.end() && !names.empty(), "invalid chord articulation restrictions");
+            for (const auto& name : names)
+                check(name == "normal" ? profile_.chordActions.at(mapping->second).normalKey.has_value() :
+                      profile_.strumKeys.contains(name), "undefined allowed chord articulation");
+        }
+    }
     capabilities_ = buildCapabilities();
 }
 
@@ -69,8 +102,13 @@ NotationCapabilities HummingbirdMidi::capabilities() const { return capabilities
 NotationCapabilities HummingbirdMidi::buildCapabilities() const
 {
     NotationCapabilities result;
-    for (const auto& [name, key] : profile_.chordShapeKeys)
-        result.chordShapes.insert(name);
+    result.chordAllowedShapes = profile_.chordAllowedShapes;
+    if (result.chordAllowedShapes.empty())
+        for (const auto& [name, key] : profile_.chordShapeKeys)
+            result.chordShapes.insert(name);
+    else
+        for (const auto& [symbol, shapes] : result.chordAllowedShapes)
+            result.chordShapes.insert(shapes.begin(), shapes.end());
     for (const auto& [name, key] : profile_.playKeyMappings)
         result.playKeys.insert(name);
     result.singleNoteArticulations.insert("normal");
@@ -92,6 +130,11 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
     for (const auto& [symbol, id] : profile_.chordMappings)
     {
         auto& articulations = result.chords[symbol];
+        if (!profile_.chordAllowedArticulations.empty())
+        {
+            articulations = profile_.chordAllowedArticulations.at(symbol);
+            continue;
+        }
         if (profile_.chordActions.at(id).normalKey) articulations.insert("normal");
         for (const auto& [name, key] : profile_.strumKeys)
             articulations.insert(name);

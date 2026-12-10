@@ -203,6 +203,12 @@ std::vector<ValidationError> validateMeasure(
                 fail("unsupported chord or articulation", ValidationFailure::unsupportedNotation);
             if (note.shape && !capabilities.chordShapes.contains(*note.shape))
                 fail("unsupported chord shape", ValidationFailure::unsupportedNotation);
+            if (note.shape && !capabilities.chordAllowedShapes.empty())
+            {
+                const auto allowed = capabilities.chordAllowedShapes.find(note.notation);
+                if (allowed == capabilities.chordAllowedShapes.end() || !allowed->second.contains(*note.shape))
+                    fail("unsupported chord and shape combination", ValidationFailure::unsupportedNotation);
+            }
         }
         else if (note.kind == "singleNote")
         {
