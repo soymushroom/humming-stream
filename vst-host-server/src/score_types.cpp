@@ -118,7 +118,9 @@ bool knownArticulation(const std::string& articulation)
 {
     static const std::set<std::string> supported{
         "normal", "strumDown", "strumUp", "mutedStrumDown", "mutedStrumUp",
-        "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp"
+        "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp",
+        "arpeggioString1", "arpeggioString2", "arpeggioString3",
+        "arpeggioString4", "arpeggioString5", "arpeggioString6"
     };
     return supported.contains(articulation);
 }
@@ -201,6 +203,12 @@ std::vector<ValidationError> validateMeasure(
                 fail("unsupported chord or articulation", ValidationFailure::unsupportedNotation);
             if (note.shape && !capabilities.chordShapes.contains(*note.shape))
                 fail("unsupported chord shape", ValidationFailure::unsupportedNotation);
+            if (note.shape && !capabilities.chordAllowedShapes.empty())
+            {
+                const auto allowed = capabilities.chordAllowedShapes.find(note.notation);
+                if (allowed == capabilities.chordAllowedShapes.end() || !allowed->second.contains(*note.shape))
+                    fail("unsupported chord and shape combination", ValidationFailure::unsupportedNotation);
+            }
         }
         else if (note.kind == "singleNote")
         {

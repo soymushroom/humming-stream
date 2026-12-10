@@ -53,6 +53,7 @@ struct NotationCapabilities
     std::set<std::string> singleNoteArticulations;
     std::set<std::string> chordShapes;
     std::set<std::string> playKeys;
+    std::map<std::string, std::set<std::string>> chordAllowedShapes;
 };
 
 enum class ValidationFailure { invalid, unsupportedNotation };

@@ -44,7 +44,7 @@ void expect(const YAML::Node& node, const char* value)
 HummingbirdProfile parse(const YAML::Node& root)
 {
     keys(root, {"schemaVersion", "instrumentId", "midi", "notationMappings",
-                "logicalActions", "articulations"});
+                "logicalActions", "articulations", "chordAllowedShapes", "chordAllowedArticulations"});
     if (root["schemaVersion"].as<int>() != 2)
         throw std::invalid_argument("unsupported profile version; version 1 pitch ranges must not be migrated automatically");
     expect(root["instrumentId"], "hummingbird");
@@ -142,6 +142,34 @@ HummingbirdProfile parse(const YAML::Node& root)
             const auto value = entry.second.as<int>();
             if (value < 0 || value > 127) throw std::invalid_argument("invalid MIDI key");
         }
+    if (root["chordAllowedShapes"])
+    {
+        const auto restrictions = root["chordAllowedShapes"];
+        uniqueKeys(restrictions);
+        if (restrictions.size() == 0) throw std::invalid_argument("empty chord shape restrictions");
+        for (const auto& item : restrictions)
+        {
+            if (!item.second.IsSequence()) throw std::invalid_argument("allowed shapes must be a sequence");
+            auto& shapes = result.chordAllowedShapes[item.first.as<std::string>()];
+            for (const auto& shape : item.second)
+                if (!shapes.insert(shape.as<std::string>()).second)
+                    throw std::invalid_argument("duplicate allowed chord shape");
+        }
+    }
+    if (root["chordAllowedArticulations"])
+    {
+        const auto restrictions = root["chordAllowedArticulations"];
+        uniqueKeys(restrictions);
+        if (restrictions.size() == 0) throw std::invalid_argument("empty chord articulation restrictions");
+        for (const auto& item : restrictions)
+        {
+            if (!item.second.IsSequence()) throw std::invalid_argument("allowed articulations must be a sequence");
+            auto& names = result.chordAllowedArticulations[item.first.as<std::string>()];
+            for (const auto& name : item.second)
+                if (!names.insert(name.as<std::string>()).second)
+                    throw std::invalid_argument("duplicate allowed chord articulation");
+        }
+    }
     HummingbirdMidi validated(result);
     return result;
 }
