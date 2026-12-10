@@ -119,6 +119,41 @@ void privatePlayKey(HummingbirdProfile profile)
     }, "private Play Key renders configured MIDI");
 }
 
+void privateCandidates()
+{
+    const auto profile = loadHummingbirdProfile(VERIFICATION_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const auto added = call("applyScoreBatch", R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"E3"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"glissDown"},{"beatOffset":"2/1","duration":"1/1","kind":"chord","notation":"Gm","articulation":"arpeggioString6","shape":"shape5"}]}]}]})");
+    require(static_cast<int>(added["revision"]) == 1, "MCP accepts a note released while a Hold Key is down");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    require(call("startPlayback", R"({"position":{"measureId":")" + id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "private candidate playback starts");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    bool hold = false, releaseWhileHeld = false, arpeggio = false;
+    eventually([&] {
+        if (!processedRender(runtime, 512, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            const auto& event = output[i];
+            if (event.number == 30 && event.message == MidiMessage::noteOn) hold = true;
+            if (event.number == 64 && event.message == MidiMessage::noteOff && hold) releaseWhileHeld = true;
+            if (event.number == 30 && event.message == MidiMessage::noteOff) hold = false;
+            if (event.number == 52 && event.message == MidiMessage::noteOn) arpeggio = true;
+        }
+        return releaseWhileHeld && arpeggio;
+    }, "private playback renders the Hold Key prerequisite and arpeggio");
+}
+
 void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& elapsed,
               std::vector<TimedMidi>& events)
 {
@@ -4292,6 +4327,11 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--private-play-key")
     {
         privatePlayKey(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--private-candidates")
+    {
+        privateCandidates();
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--future-range")

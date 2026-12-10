@@ -51,6 +51,28 @@ int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
     {
+        HummingbirdMidi converter(loadHummingbirdProfile(VERIFICATION_PROFILE_PATH));
+        const auto candidateCapabilities = converter.capabilities();
+        ScoreStream candidateStream(":memory:", candidateCapabilities);
+        FakePlayback candidatePlayback;
+        ScoreCommands candidateApi(candidateStream, candidateCapabilities, candidatePlayback, nullptr, true);
+        McpAdapter candidateMcp(candidateApi);
+        const auto response = candidateMcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"Gm","articulation":"arpeggioString6","shape":"shape5"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"mutedBrushNoise"}]}]}]}}})");
+        const auto rpc = juce::JSON::parse(*response);
+        const auto result = juce::JSON::parse(rpc["result"]["content"][0]["text"].toString());
+        require(!static_cast<bool>(rpc["result"]["isError"]) && static_cast<int>(result["revision"]) == 1,
+                "MCP accepts private chord and Play Key candidates");
+        const auto id = result["inserted"][0]["id"].toString().toStdString();
+        const auto stored = candidateStream.getMeasure(id);
+        require(stored.data.notes.size() == 2 && stored.data.notes[0].shape == "shape5" &&
+                converter.convert(stored.data.notes[0])[8].number == 52 &&
+                converter.convert(stored.data.notes[1])[0].number == 33,
+                "candidate score survives storage and converts to its configured MIDI keys");
+        const auto rejected = candidateApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"Am","articulation":"strumDown"}]}]}]})");
+        require(rejected["error"]["code"] == "InvalidScore" && candidateStream.revision() == 1,
+                "unidentified chord is rejected atomically");
+    }
+    {
         ScoreStream compactStream(":memory:", capabilities);
         FakePlayback compactPlayback;
         ScoreCommands compactApi(compactStream, capabilities, compactPlayback, nullptr, true);

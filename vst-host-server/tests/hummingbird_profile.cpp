@@ -105,6 +105,35 @@ articulations:
             chord[0].offset == -40ms && chord[3].offset == -20ms,
             "chord timing is independently configured from single-note timing");
 
+    auto arpeggioFixture = fixture;
+    arpeggioFixture.replace(arpeggioFixture.find("strumKeys: {fullDown: 25}"), 25,
+                            "strumKeys: {fullDown: 25, string6: 52}");
+    arpeggioFixture += "  arpeggioString6: {triggerKey: string6}\n";
+    const HummingbirdMidi arpeggio(parseHummingbirdProfile(arpeggioFixture));
+    const auto arpeggioActions = arpeggio.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"});
+    require(arpeggioActions[8].number == 52 && arpeggioActions[8].role == MidiRole::trigger,
+            "configured arpeggio selects its string key");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"}); },
+            "unverified arpeggio is not released");
+
+    const auto candidatePath = std::filesystem::path(HUMMINGBIRD_PROFILE_PATH)
+        .parent_path().parent_path().parent_path() / "diagnostics" / "issue-110" / "verification.yaml";
+    const HummingbirdMidi candidates(loadHummingbirdProfile(candidatePath));
+    require(candidates.capabilities().singleNotes == capabilities.singleNotes,
+            "verification profile preserves existing Normal Key labels");
+    const auto gm = candidates.convert({"0/1", "1/1", "chord", "Gm", "arpeggioString6", {}, "shape5"});
+    require(gm[0].number == 19 && gm[1].number == 22 && gm[2].number == 26 &&
+            gm[6].number == 117 && gm[8].number == 52,
+            "documented Gm recognition, shape and arpeggio keys are mapped");
+    const auto g9sus4 = candidates.convert({"0/1", "1/1", "chord", "G9sus4", "strumUp"});
+    require(g9sus4[0].number == 7 && g9sus4[1].number == 9 &&
+            g9sus4[2].number == 12 && g9sus4[3].number == 17 &&
+            g9sus4[10].number == 49, "documented G9sus4 recognition and up-strum are mapped");
+    const auto brush = candidates.convert({"0/1", "1/1", "playKey", "mutedBrushNoise", ""});
+    require(brush.size() == 2 && brush[0].number == 33, "muted brush Play Key is mapped");
+    rejects([&] { candidates.convert({"0/1", "1/1", "chord", "Am", "strumDown"}); },
+            "unidentified chord recognition is not guessed");
+
     // Synthetic input keys, not measurements or Hummingbird assignments.
     auto mapped = fixture;
     mapped.replace(mapped.find("singleNoteMappings: {}"), 22, "singleNoteMappings: {C4: 11, Db4: 12}");

@@ -118,7 +118,9 @@ bool knownArticulation(const std::string& articulation)
 {
     static const std::set<std::string> supported{
         "normal", "strumDown", "strumUp", "mutedStrumDown", "mutedStrumUp",
-        "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp"
+        "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp",
+        "arpeggioString1", "arpeggioString2", "arpeggioString3",
+        "arpeggioString4", "arpeggioString5", "arpeggioString6"
     };
     return supported.contains(articulation);
 }
