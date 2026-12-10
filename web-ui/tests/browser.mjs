@@ -26,7 +26,6 @@ let measures = Array.from({ length: 12 }, (_, index) => {
               duration: "1/4",
               kind: "singleNote",
               notation: "C4",
-              articulation: "normal",
             },
             {
               beatOffset: "2/1",
@@ -34,6 +33,7 @@ let measures = Array.from({ length: 12 }, (_, index) => {
               kind: "chord",
               notation: "C",
               articulation: "strumDown",
+              shape: "shape1",
             },
             {
               beatOffset: "1/2",
@@ -41,6 +41,12 @@ let measures = Array.from({ length: 12 }, (_, index) => {
               kind: "singleNote",
               notation: "E4",
               articulation: "normal",
+            },
+            {
+              beatOffset: "1/1",
+              duration: "1/4",
+              kind: "playKey",
+              notation: "noise",
             },
           ]
         : index === 4
@@ -452,6 +458,9 @@ try {
   }
 
   assert.equal(await page.locator(".measure[data-measure-id]").count(), 12);
+  assert.equal(await page.getByLabel("単音 C4").count(), 1);
+  assert.equal(await page.getByLabel("Play Key noise").count(), 1);
+  assert.equal(await page.getByLabel("コード C shape1", { exact: true }).count(), 1);
   assert.equal(await page.locator(".score-row").count(), 1);
   assert.equal(await page.getByText("96 BPM").count(), 1);
   assert.equal(

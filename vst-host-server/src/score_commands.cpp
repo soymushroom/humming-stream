@@ -76,9 +76,17 @@ MeasureData measureData(const V& v)
     auto notes = property(v, "notes");
     for (const auto& n : array(notes))
     {
-        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation", "velocity"});
+        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation", "velocity", "shape"});
+        const auto kind = string(property(n, "kind"));
+        if (kind == "playKey" && n.getDynamicObject()->hasProperty("articulation"))
+            throw ScoreError("InvalidArgument", "Play Key does not take articulation");
         ScoreNote note{string(property(n, "beatOffset")), string(property(n, "duration")),
-            string(property(n, "kind")), string(property(n, "notation")), string(property(n, "articulation"))};
+            kind, string(property(n, "notation")),
+            kind == "playKey" ? "" :
+            kind == "singleNote" && !n.getDynamicObject()->hasProperty("articulation") ? "normal" :
+                string(property(n, "articulation"))};
+        if (n.getDynamicObject()->hasProperty("shape"))
+            note.shape = string(property(n, "shape"));
         if (n.getDynamicObject()->hasProperty("velocity"))
         {
             const auto velocity = number(property(n, "velocity"));
@@ -108,8 +116,12 @@ V measureJson(const Measure& m)
         auto item = object();
         put(item, "beatOffset", text(n.beatOffset)); put(item, "duration", text(n.duration));
         put(item, "kind", text(n.kind)); put(item, "notation", text(n.notation));
-        put(item, "articulation", text(n.articulation));
+        if ((n.kind != "singleNote" && n.kind != "playKey") ||
+            (n.kind == "singleNote" && n.articulation != "normal") ||
+            (n.kind == "playKey" && !n.articulation.empty()))
+            put(item, "articulation", text(n.articulation));
         if (n.velocity) put(item, "velocity", integer(*n.velocity));
+        if (n.shape) put(item, "shape", text(*n.shape));
         notes.add(item);
     }
     put(o, "notes", V(notes)); return o;
@@ -398,7 +410,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
         else if (type == "getNotationCapabilities")
         {
             fields(command, {"type"});
-            A chords, pitches, articulations;
+            A chords, pitches, articulations, shapes, playKeys;
             std::set<std::string> all;
             for (const auto& [name, values] : capabilities.chords)
             {
@@ -423,7 +435,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
             }
             else put(result, "singleNoteRange", V());
             for (const auto& a : all) articulations.add(text(a));
+            for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
+            for (const auto& key : capabilities.playKeys) playKeys.add(text(key));
             put(result, "chords", V(chords)); put(result, "singleNotes", V(pitches)); put(result, "articulations", V(articulations));
+            put(result, "chordShapes", V(shapes));
+            put(result, "playKeys", V(playKeys));
         }
         else if (type == "getStorageMetrics")
         {

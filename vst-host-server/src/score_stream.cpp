@@ -33,6 +33,7 @@ namespace
 using Key = std::int64_t;
 constexpr Key maxKey = std::numeric_limits<Key>::max();
 constexpr std::string_view velocityFormatMarker = "HSM2";
+constexpr std::string_view shapeFormatMarker = "HSM3";
 
 void check(int result, sqlite3* db)
 {
@@ -216,9 +217,12 @@ std::string getString(const std::string& data, std::size_t& offset)
 std::string encodeNotes(const std::vector<ScoreNote>& notes)
 {
     std::string data;
-    const bool hasVelocity = std::any_of(notes.begin(), notes.end(),
+    const bool hasShape = std::any_of(notes.begin(), notes.end(),
+        [](const ScoreNote& note) { return note.shape.has_value(); });
+    const bool hasVelocity = hasShape || std::any_of(notes.begin(), notes.end(),
         [](const ScoreNote& note) { return note.velocity.has_value(); });
-    if (hasVelocity) data += velocityFormatMarker;
+    if (hasShape) data += shapeFormatMarker;
+    else if (hasVelocity) data += velocityFormatMarker;
     for (const auto& note : notes)
     {
         putString(data, note.beatOffset);
@@ -235,6 +239,11 @@ std::string encodeNotes(const std::vector<ScoreNote>& notes)
                     static_cast<std::int32_t>(*note.velocity));
                 for (int i = 0; i < 4; ++i)
                     data.push_back(static_cast<char>(bits >> (i * 8)));
+            }
+            if (hasShape)
+            {
+                data.push_back(note.shape ? 1 : 0);
+                if (note.shape) putString(data, *note.shape);
             }
         }
     }
@@ -254,7 +263,8 @@ MeasureData decode(const std::string& data)
     std::size_t pos = 0;
     MeasureData result;
     result.timeSignature = getString(data, pos);
-    const bool hasVelocity = data.compare(pos, velocityFormatMarker.size(), velocityFormatMarker) == 0;
+    const bool hasShape = data.compare(pos, shapeFormatMarker.size(), shapeFormatMarker) == 0;
+    const bool hasVelocity = hasShape || data.compare(pos, velocityFormatMarker.size(), velocityFormatMarker) == 0;
     if (hasVelocity) pos += velocityFormatMarker.size();
     while (pos < data.size())
     {
@@ -276,6 +286,13 @@ MeasureData decode(const std::string& data)
                 for (int i = 0; i < 4; ++i)
                     bits |= std::uint32_t(static_cast<unsigned char>(data[pos++])) << (i * 8);
                 note.velocity = static_cast<int>(std::bit_cast<std::int32_t>(bits));
+            }
+            if (hasShape)
+            {
+                if (pos == data.size()) throw ScoreError("StorageError", "corrupt measure");
+                const auto present = static_cast<unsigned char>(data[pos++]);
+                if (present > 1) throw ScoreError("StorageError", "corrupt measure");
+                if (present == 1) note.shape = getString(data, pos);
             }
         }
         result.notes.push_back(std::move(note));
@@ -670,7 +687,8 @@ public:
             if (measure.memo) used += measure.memo->capacity();
             for (const auto& note : measure.data.notes)
                 used += note.beatOffset.capacity() + note.duration.capacity() +
-                        note.kind.capacity() + note.notation.capacity() + note.articulation.capacity();
+                        note.kind.capacity() + note.notation.capacity() + note.articulation.capacity() +
+                        (note.shape ? note.shape->capacity() : 0);
             if (used > limit) throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
             CandidateMeasure result{std::move(measure), {}};
             if (const auto location = inserted.find(id); location != inserted.end())
@@ -948,7 +966,8 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             if (measure.memo) bytes += measure.memo->capacity();
             for (const auto& note : measure.data.notes)
                 bytes += note.beatOffset.capacity() + note.duration.capacity() + note.kind.capacity() +
-                         note.notation.capacity() + note.articulation.capacity() + 5;
+                         note.notation.capacity() + note.articulation.capacity() +
+                         (note.shape ? note.shape->capacity() : 0) + 5;
             if (bytes > maxBytes || result->bytes > maxBytes - bytes)
                 throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
             result->bytes += bytes;

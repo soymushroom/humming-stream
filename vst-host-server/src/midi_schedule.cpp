@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace humming
@@ -88,7 +89,8 @@ MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
 {
     if (sampleRate <= 0 || maxEvents == 0)
         throw std::invalid_argument("invalid schedule limits");
-    std::vector<std::pair<std::int64_t, std::int64_t>> selections;
+    struct Selection { std::int64_t start, onset; bool hasSelection; };
+    std::vector<Selection> selections;
     for (const auto& note : notes)
     {
         if (note.onsetSample < 0 || note.endSample <= note.onsetSample)
@@ -97,6 +99,7 @@ MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
         if (actions.size() > maxEvents - events_.size())
             throw MidiScheduleCapacityError("MIDI schedule capacity exceeded");
         auto selectionStart = note.onsetSample;
+        bool hasSelection = false;
         std::optional<std::pair<std::chrono::microseconds, std::int64_t>> previousStage;
         for (const auto& action : actions)
         {
@@ -111,16 +114,22 @@ MidiSchedule::MidiSchedule(const HummingbirdMidi& converter,
                 previousStage = std::make_pair(action.offset, sample);
             }
             if (action.role == MidiRole::selection || action.role == MidiRole::shape)
+            {
+                hasSelection = true;
                 selectionStart = std::min(selectionStart, sample);
+            }
             events_.push_back({sample, action.message, action.role, action.channel,
                                action.number, action.value});
         }
-        selections.emplace_back(selectionStart, note.onsetSample);
+        selections.push_back({selectionStart, note.onsetSample, hasSelection});
     }
 
-    std::sort(selections.begin(), selections.end());
+    std::sort(selections.begin(), selections.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.start, a.onset, a.hasSelection) < std::tie(b.start, b.onset, b.hasSelection);
+    });
     for (std::size_t i = 1; i < selections.size(); ++i)
-        if (selections[i].first <= selections[i - 1].second)
+        if ((selections[i].hasSelection || selections[i - 1].hasSelection) &&
+            selections[i].start <= selections[i - 1].onset)
             throw std::invalid_argument("overlapping MIDI selection sequences");
 
     std::stable_sort(events_.begin(), events_.end(),

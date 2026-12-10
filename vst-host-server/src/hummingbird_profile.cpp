@@ -50,7 +50,7 @@ HummingbirdProfile parse(const YAML::Node& root)
     expect(root["instrumentId"], "hummingbird");
 
     const auto midi = root["midi"];
-    keys(midi, {"channel", "velocity", "stageGapMs", "chordStageGapMs", "singleNoteMappings",
+    keys(midi, {"channel", "velocity", "stageGapMs", "chordStageGapMs", "singleNoteMappings", "playKeyMappings",
                 "chordShapeKeys", "strumKeys", "controllers", "controllerValues"});
     HummingbirdProfile result;
     result.channel = midi["channel"].as<int>();
@@ -68,6 +68,12 @@ HummingbirdProfile parse(const YAML::Node& root)
     uniqueKeys(pitches);
     for (const auto& entry : pitches)
         result.singleNoteMappings.emplace(entry.first.as<std::string>(), entry.second.as<int>());
+    if (midi["playKeyMappings"])
+    {
+        uniqueKeys(midi["playKeyMappings"]);
+        for (const auto& entry : midi["playKeyMappings"])
+            result.playKeyMappings.emplace(entry.first.as<std::string>(), entry.second.as<int>());
+    }
     keys(midi["controllers"], {"autoSustain"});
     if (midi["controllers"]["autoSustain"].as<int>() != 54)
         throw std::invalid_argument("unsupported Auto Sustain controller");
@@ -76,6 +82,8 @@ HummingbirdProfile parse(const YAML::Node& root)
     if (result.autoSustainOff < 64 || result.autoSustainOff > 127)
         throw std::invalid_argument("Auto Sustain off must be 64..127");
     uniqueKeys(midi["chordShapeKeys"]);
+    for (const auto& entry : midi["chordShapeKeys"])
+        result.chordShapeKeys.emplace(entry.first.as<std::string>(), entry.second.as<int>());
     uniqueKeys(midi["strumKeys"]);
 
     const auto mappings = root["notationMappings"];

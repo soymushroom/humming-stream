@@ -18,19 +18,14 @@ std::int64_t add(std::int64_t a, std::int64_t b)
 void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std::size_t index,
                          std::int64_t revision, const NotationCapabilities& capabilities)
 {
-    const auto chord = capabilities.chords.find(note.notation);
-    const bool unsupported =
-        (note.kind == "singleNote" &&
-         (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
-          !capabilities.singleNoteArticulations.contains(note.articulation) || note.articulation != "normal")) ||
-        (note.kind == "chord" &&
-         (!knownArticulation(note.articulation) || chord == capabilities.chords.end() ||
-          !chord->second.contains(note.articulation)));
     auto candidate = note;
     candidate.beatOffset = "0/1";
     const auto errors = validateMeasure({source.measureId, "", {"1/4", {candidate}}}, capabilities);
     if (!errors.empty())
     {
+        const bool unsupported = std::any_of(errors.begin(), errors.end(), [](const auto& error) {
+            return error.failure == ValidationFailure::unsupportedNotation;
+        });
         std::vector<ValidationError> details;
         for (const auto& error : errors) details.push_back({source.measureId, index, error.reason});
         ScoreError failure(unsupported ? "UnsupportedNotation" : "InvalidScore",

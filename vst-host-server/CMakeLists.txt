@@ -297,6 +297,7 @@ if(BUILD_TESTING)
   target_compile_definitions(humming_playback_runtime_test PRIVATE
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_private_play_key COMMAND humming_playback_runtime_test --private-play-key)
   add_test(NAME humming_playback_skip_confirmation COMMAND humming_playback_runtime_test --skip-confirmation)
   add_test(NAME humming_playback_continuation_failure_confirmation COMMAND humming_playback_runtime_test --continuation-failure-confirmation)
   add_test(NAME humming_playback_failure_confirmation_exception COMMAND humming_playback_runtime_test --failure-confirmation-exception)

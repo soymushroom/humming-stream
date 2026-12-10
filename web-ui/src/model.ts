@@ -16,9 +16,10 @@ export type PlaybackError = {
 export type MeasureNote = {
   beatOffset: string;
   duration: string;
-  kind: "chord" | "singleNote";
+  kind: "chord" | "singleNote" | "playKey";
   notation: string;
-  articulation: string;
+  articulation?: string;
+  shape?: string;
   velocity?: number;
 };
 
@@ -134,9 +135,12 @@ export function normalizeMeasure(raw: unknown): Measure {
     if (
       typeof note.beatOffset !== "string" ||
       typeof note.duration !== "string" ||
-      (note.kind !== "chord" && note.kind !== "singleNote") ||
+      (note.kind !== "chord" && note.kind !== "singleNote" && note.kind !== "playKey") ||
       typeof note.notation !== "string" ||
-      typeof note.articulation !== "string" ||
+      (note.kind === "chord" && typeof note.articulation !== "string") ||
+      (note.articulation !== undefined && typeof note.articulation !== "string") ||
+      (note.shape !== undefined && (note.kind !== "chord" || typeof note.shape !== "string")) ||
+      (note.kind === "playKey" && note.articulation !== undefined) ||
       (note.velocity !== undefined &&
         (typeof note.velocity !== "number" ||
           !Number.isInteger(note.velocity) ||
@@ -155,7 +159,8 @@ export function normalizeMeasure(raw: unknown): Measure {
       duration: note.duration,
       kind: note.kind,
       notation: note.notation,
-      articulation: note.articulation,
+      ...(note.articulation === undefined ? {} : { articulation: note.articulation }),
+      ...(note.shape === undefined ? {} : { shape: note.shape }),
       ...(note.velocity === undefined ? {} : { velocity: note.velocity }),
     };
   });

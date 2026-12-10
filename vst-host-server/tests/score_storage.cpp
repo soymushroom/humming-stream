@@ -25,14 +25,74 @@ void expect(const char* code, F action)
     require(false, "expected error");
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
+    if (argc == 3 && std::string(argv[1]) == "--read-snapshot")
+    {
+        ScoreStream snapshot(argv[2], {});
+        const auto revision = snapshot.revision();
+        const auto tempo = snapshot.getTempoMap();
+        std::optional<std::string> cursor;
+        std::size_t count = 0;
+        do
+        {
+            const auto page = snapshot.listMeasures(cursor, 100);
+            for (const auto& measure : page.measures)
+            {
+                const auto loaded = snapshot.getMeasure(measure.id);
+                require(loaded.id == measure.id && loaded.orderKey == measure.orderKey &&
+                        loaded.data.notes.size() == measure.data.notes.size(),
+                        "snapshot reads measures consistently");
+                ++count;
+            }
+            cursor = page.nextCursor;
+        } while (cursor);
+        require(snapshot.revision() == revision && tempo.revision == revision,
+                "reading snapshot does not change revision");
+        std::cout << "Read " << count << " saved measures without rewriting score data\n";
+        return 0;
+    }
     const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     const auto dir = fs::path("score_storage_test_" + suffix);
     require(fs::create_directory(dir), "create isolated test directory");
     const auto db = (dir / "manifest.sqlite").string();
+    {
+        const auto mixedDb = (dir / "mixed.sqlite").string();
+        StorageOptions mixedOptions;
+        mixedOptions.archiveDirectory = (dir / "mixed-archive").string();
+        NotationCapabilities mixedCapabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+        mixedCapabilities.chordShapes.insert("shape2");
+        mixedCapabilities.playKeys.insert("noise");
+        std::string firstId, secondId, order;
+        {
+            ScoreStream mixed(mixedDb, mixedCapabilities, mixedOptions);
+            ScoreNote shaped{"1/1", "1/2", "chord", "C", "strumDown", 81};
+            shaped.shape = "shape2";
+            const auto inserted = mixed.applyScoreBatch({AppendMeasures{{
+                {"4/4", {{"0/1", "1/1", "singleNote", "C4", "normal"}, shaped,
+                          {"2/1", "1/1", "playKey", "noise", "", 80}}},
+                {"4/4", {{"0/1", "1/1", "chord", "C", "strumDown"}}}}}}, 0, {}, "saved memo").inserted;
+            firstId = inserted[0].id;
+            secondId = inserted[1].id;
+            order = inserted[0].orderKey;
+            mixed.updateTempoMap(90, {{{firstId, "1/1"}, 110}}, {}, 1);
+            mixed.archiveBefore(secondId);
+        }
+        {
+            ScoreStream reopened(mixedDb, mixedCapabilities, mixedOptions);
+            const auto first = reopened.getMeasure(firstId);
+            const auto second = reopened.getMeasure(secondId);
+            require(first.id == firstId && first.orderKey == order && first.memo == "saved memo" &&
+                    first.data.notes.size() == 3 && first.data.notes[0].notation == "C4" &&
+                    first.data.notes[1].shape == "shape2" && first.data.notes[1].velocity == 81 &&
+                    first.data.notes[2].kind == "playKey" && first.data.notes[2].velocity == 80 &&
+                    second.id == secondId && reopened.revision() == 2 &&
+                    reopened.defaultTempo() == 90 && reopened.getTempoMap().points.size() == 1,
+                    "archived mixed events, identities, memo and tempo survive reopen");
+        }
+    }
     StorageOptions options;
     options.archiveDirectory = (dir / "archive").string();
     options.maxHotBytes = 256;

@@ -125,9 +125,10 @@
                     "type": "string",
                     "description": "Positive quarter-note duration as numerator/denominator"
                   },
-                  "kind": { "enum": ["chord", "singleNote"] },
+                  "kind": { "enum": ["chord", "singleNote", "playKey"] },
                   "notation": { "type": "string" },
                   "articulation": { "type": "string" },
+                  "shape": { "type": "string" },
                   "velocity": {
                     "type": "integer",
                     "minimum": 1,
@@ -135,7 +136,23 @@
                     "description": "Optional event velocity; omitted values use the instrument profile"
                   }
                 },
-                "required": ["beatOffset", "duration", "kind", "notation", "articulation"]
+                "required": ["beatOffset", "duration", "kind", "notation"],
+                "oneOf": [
+                  { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
+                  {
+                    "properties": {
+                      "kind": { "const": "singleNote" },
+                      "articulation": { "const": "normal" }
+                    },
+                    "not": { "required": ["shape"] }
+                  },
+                  {
+                    "properties": { "kind": { "const": "playKey" } },
+                    "not": {
+                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                    }
+                  }
+                ]
               }
             }
           },
@@ -287,7 +304,7 @@
                     "description": "Positive quarter-note duration as numerator/denominator"
                   },
                   "kind": {
-                    "enum": ["chord", "singleNote"]
+                    "enum": ["chord", "singleNote", "playKey"]
                   },
                   "notation": {
                     "type": "string"
@@ -295,6 +312,7 @@
                   "articulation": {
                     "type": "string"
                   },
+                  "shape": { "type": "string" },
                   "velocity": {
                     "type": "integer",
                     "minimum": 1,
@@ -302,7 +320,23 @@
                     "description": "Optional event velocity; omitted values use the instrument profile"
                   }
                 },
-                "required": ["beatOffset", "duration", "kind", "notation", "articulation"]
+                "required": ["beatOffset", "duration", "kind", "notation"],
+                "oneOf": [
+                  { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
+                  {
+                    "properties": {
+                      "kind": { "const": "singleNote" },
+                      "articulation": { "const": "normal" }
+                    },
+                    "not": { "required": ["shape"] }
+                  },
+                  {
+                    "properties": { "kind": { "const": "playKey" } },
+                    "not": {
+                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                    }
+                  }
+                ]
               }
             }
           },

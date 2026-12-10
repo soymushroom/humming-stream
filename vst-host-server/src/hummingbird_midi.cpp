@@ -57,6 +57,10 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!symbol.empty() && profile_.chordActions.contains(id), "undefined chord action");
     for (const auto& [name, key] : profile_.strumKeys)
         check(name != "normal" && knownArticulation(name) && midiByte(key), "invalid strum key");
+    for (const auto& [name, key] : profile_.chordShapeKeys)
+        check(!name.empty() && midiByte(key), "invalid shape key");
+    for (const auto& [name, key] : profile_.playKeyMappings)
+        check(!name.empty() && midiByte(key), "invalid Play Key mapping");
     capabilities_ = buildCapabilities();
 }
 
@@ -65,6 +69,10 @@ NotationCapabilities HummingbirdMidi::capabilities() const { return capabilities
 NotationCapabilities HummingbirdMidi::buildCapabilities() const
 {
     NotationCapabilities result;
+    for (const auto& [name, key] : profile_.chordShapeKeys)
+        result.chordShapes.insert(name);
+    for (const auto& [name, key] : profile_.playKeyMappings)
+        result.playKeys.insert(name);
     result.singleNoteArticulations.insert("normal");
     for (const auto& [notation, key] : profile_.singleNoteMappings)
         result.singleNotes.insert(notation);
@@ -122,7 +130,11 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
     };
     const auto gap = note.kind == "singleNote" ? profile_.stageGap : profile_.chordStageGap;
     int trigger;
-    if (note.kind == "singleNote")
+    if (note.kind == "playKey")
+    {
+        trigger = profile_.playKeyMappings.at(note.notation);
+    }
+    else if (note.kind == "singleNote")
     {
         const auto key = profile_.singleInstrumentKey;
         emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -gap);
@@ -137,8 +149,9 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
             emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -2 * gap);
         for (const auto key : action.selectionNotes)
             emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, -gap);
-        emit(MidiMessage::noteOn, MidiRole::shape, action.shapeKey, MidiAnchor::onset, -gap);
-        emit(MidiMessage::noteOff, MidiRole::shape, action.shapeKey, MidiAnchor::onset, {});
+        const auto shapeKey = note.shape ? profile_.chordShapeKeys.at(*note.shape) : action.shapeKey;
+        emit(MidiMessage::noteOn, MidiRole::shape, shapeKey, MidiAnchor::onset, -gap);
+        emit(MidiMessage::noteOff, MidiRole::shape, shapeKey, MidiAnchor::onset, {});
         trigger = note.articulation == "normal" ? *action.normalKey : profile_.strumKeys.at(note.articulation);
     }
     emit(MidiMessage::noteOn, MidiRole::trigger, trigger, MidiAnchor::onset, {});
