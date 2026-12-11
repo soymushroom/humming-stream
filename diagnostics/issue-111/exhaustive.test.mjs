@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { makeCatalog, makeChunk } from './exhaustive.mjs';
+import { makeCatalog, makeChunk, makeFullSequence } from './exhaustive.mjs';
 
 test('catalog includes all manual-derived chords, shapes and triggers without claiming verification', () => {
   const catalog = makeCatalog();
@@ -48,6 +48,16 @@ test('play-key chunk preserves setup and rejects unsafe slice boundaries', () =>
   assert.throws(() => makeChunk(-1, 1));
   assert.throws(() => makeChunk(23525, 2));
   assert.throws(() => makeChunk(0, 601));
+});
+
+test('one continuous sequence covers every candidate without chunk backgrounds', () => {
+  const { schedule, manifest } = makeFullSequence();
+  assert.equal(manifest.events.length, 23526);
+  assert.equal(manifest.events[0].startFrame, 48000);
+  assert.equal(manifest.events[23519].startFrame, 564504000);
+  assert.equal(manifest.events[23525].startFrame, 564744000);
+  assert.equal(schedule.frames, 564768000);
+  assert.equal(manifest.setup.length, 4);
 });
 
 test('all slices cover the catalog without gaps and each play key has its own setup', () => {

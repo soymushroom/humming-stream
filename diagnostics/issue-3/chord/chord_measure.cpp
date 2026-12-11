@@ -6,10 +6,14 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -225,7 +229,7 @@ int main(int argc, char** argv)
         const auto frames = json["frames"];
         if (static_cast<int>(json["sampleRate"]) != rate || !midi ||
             (!frames.isInt() && !frames.isInt64()) || static_cast<juce::int64>(frames) <= 0 ||
-            static_cast<juce::int64>(frames) > rate * 3600LL) {
+            static_cast<juce::int64>(frames) > rate * 14400LL) {
             std::cerr << "invalid sequence header\n"; return 9;
         }
         sequenceFrames = static_cast<juce::int64>(frames);
@@ -256,6 +260,39 @@ int main(int argc, char** argv)
     std::vector<float> pcm;
     pcm.reserve((selectionGap ? 27 : 25) * rate * 2);
     std::atomic<bool> done{false}, failed{false};
+    HANDLE pcmFile = INVALID_HANDLE_VALUE;
+    std::mutex pcmMutex;
+    std::condition_variable pcmReady;
+    std::deque<std::vector<float>> pcmQueue;
+    bool renderFinished = false;
+    std::thread writer;
+    if (sequence) {
+        pcmFile = CreateFileW(pcmPath.toWideCharPointer(), GENERIC_WRITE, 0,
+                              nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (pcmFile == INVALID_HANDLE_VALUE) {
+            std::cerr << "cannot create PCM\n"; return 8;
+        }
+        writer = std::thread([&] {
+            try {
+                for (;;) {
+                    std::vector<float> chunk;
+                    {
+                        std::unique_lock lock(pcmMutex);
+                        pcmReady.wait(lock, [&] { return renderFinished || !pcmQueue.empty(); });
+                        if (pcmQueue.empty()) break;
+                        chunk = std::move(pcmQueue.front());
+                        pcmQueue.pop_front();
+                    }
+                    const auto bytes = static_cast<DWORD>(chunk.size() * sizeof(float));
+                    DWORD written = 0;
+                    if (!WriteFile(pcmFile, chunk.data(), bytes, &written, nullptr) || written != bytes) {
+                        failed = true;
+                        break;
+                    }
+                }
+            } catch (...) { failed = true; }
+        });
+    }
     std::thread render([&] {
         try {
             juce::AudioBuffer<float> audio(std::max(2, std::max(plugin->getTotalNumInputChannels(),
@@ -269,7 +306,9 @@ int main(int argc, char** argv)
                 std::chrono::duration<double>(double(block) / rate));
             const auto end = sequence ? at(60.0) + sequenceFrames :
                 at(quarterChords ? 62.5 : selectionGap ? 86.0 : 84.0);
-            while (position < end) {
+            std::vector<float> chunk;
+            if (sequence) chunk.reserve(131072);
+            while (position < end && !failed) {
                 audio.clear(); midi.clear();
                 while (nextEvent < events.size() && events[nextEvent].sample < position + block) {
                     if (events[nextEvent].sample >= position)
@@ -290,7 +329,17 @@ int main(int argc, char** argv)
                         if ((quarterChords || sequence) &&
                             (position + i < at(60.0) || position + i >= end)) continue;
                         for (int c = 0; c < 2; ++c)
-                            pcm.push_back(audio.getSample(c, i));
+                            (sequence ? chunk : pcm).push_back(audio.getSample(c, i));
+                    }
+                    if (sequence && chunk.size() >= 131072) {
+                        {
+                            std::lock_guard lock(pcmMutex);
+                            if (pcmQueue.size() >= 64) throw std::runtime_error("PCM writer fell behind");
+                            pcmQueue.push_back(std::move(chunk));
+                        }
+                        pcmReady.notify_one();
+                        chunk = {};
+                        chunk.reserve(131072);
                     }
                     observations.push_back({position, std::sqrt(sum / (2 * block)), peak});
                 }
@@ -300,11 +349,26 @@ int main(int argc, char** argv)
                 if (next < now) next = now + period;
                 std::this_thread::sleep_until(next);
             }
+            if (sequence && !chunk.empty()) {
+                std::lock_guard lock(pcmMutex);
+                pcmQueue.push_back(std::move(chunk));
+            }
         } catch (...) { failed = true; }
+        if (sequence) {
+            {
+                std::lock_guard lock(pcmMutex);
+                renderFinished = true;
+            }
+            pcmReady.notify_one();
+        }
         done = true;
     });
     while (!done) pumpMessages();
     render.join();
+    if (sequence) {
+        writer.join();
+        if (!CloseHandle(pcmFile)) failed = true;
+    }
     plugin->releaseResources();
     if (failed || observations.empty()) { std::cerr << "render failed\n"; return 6; }
     std::ostringstream out;
@@ -312,7 +376,7 @@ int main(int argc, char** argv)
     for (const auto& row : observations) out << row.sample << ',' << row.rms << ',' << row.peak << '\n';
     const auto text = out.str();
     if (!writeNew(csvPath, text.data(), text.size()) ||
-        !writeNew(pcmPath, pcm.data(), pcm.size() * sizeof(float))) {
+        (!sequence && !writeNew(pcmPath, pcm.data(), pcm.size() * sizeof(float)))) {
         std::cerr << "cannot create trace or PCM\n"; return 8;
     }
     std::cout << "captured " << observations.size() << " blocks at 48000 Hz\n";

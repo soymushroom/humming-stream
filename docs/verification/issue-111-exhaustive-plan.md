@@ -1,6 +1,6 @@
-# Issue #111: exhaustive candidate capture plan
+# Issue #111: exhaustive candidate capture
 
-This is a capture plan, not an audio result or a publication decision. The
+This describes the capture procedure, not a publication decision. The
 existing 45-event partial capture is documented separately in
 `issue-111-partial-capture.md`.
 
@@ -25,12 +25,37 @@ techniques are not part of this candidate set.
 
 Every candidate interval is 0.5 seconds at 120 BPM. Chord selections use the
 same 10 ms gap between recognition note-off and shape note-off / articulation
-note-on. Each chunk has an initial second of silence, the first half of which
+note-on. Each sequence has an initial second of silence, the first half of which
 is used as background. Four Play Keys require an extra 0.5-second setup.
 
-## Generating chunks
+## Continuous capture
 
-From the worktree root, for example:
+Generate the complete continuous schedule and corresponding manifest in new
+paths from the worktree root:
+
+```powershell
+node diagnostics\issue-111\exhaustive.mjs --all schedule.json manifest.json
+```
+
+Supply the schedule to `chord_measure` using its `--sequence` option, then pass
+its `.f32` PCM and the manifest to `diagnostics\issue-108\evaluate.mjs`. Each
+capture and evaluation must use new output paths. The manifest includes global
+indices, frame positions, candidate details, setup and background range.
+This sequence is approximately 3 hours 16 minutes 6 seconds, plus the capture
+host's 60-second warm-up. It produces approximately 4.52 GB of float PCM and
+2.26 GB of WAV. The host writes sequence PCM on a bounded background queue;
+if the writer cannot keep up, the capture fails rather than silently dropping
+samples. The evaluator processes PCM in bounded pieces.
+
+The generated WAV is one file from one invocation, not an assembly of
+independently captured chunks. Check the capture's exit status and evaluation
+report before treating it as complete. A failed or interrupted capture can
+leave partial PCM; do not treat it as a valid result. The host renders samples
+in order but does not measure real-time audio-device underruns.
+
+## Optional chunk diagnostics
+
+For shorter independent diagnostics, for example:
 
 ```powershell
 node diagnostics\issue-111\exhaustive.mjs 0 600 schedule-000.json manifest-000.json
@@ -38,21 +63,13 @@ node diagnostics\issue-111\exhaustive.mjs 0 600 schedule-000.json manifest-000.j
 
 The arguments are the zero-based start index, count (1–600), and two distinct
 new output paths. Repeat for starts 600, 1200, ..., 23400; the final count is
-126. No existing output is overwritten. Each schedule can be supplied to
-`chord_measure` using its `--sequence` option, and the corresponding manifest
-to `diagnostics\issue-108\evaluate.mjs`. Each capture and evaluation must use
-new output paths. Each manifest includes its global indices, local frame
-positions, full candidate details, setup and background range.
+126. No existing output is overwritten.
 
 The 40 chunks contain about 3 hours 16 minutes 45 seconds of captured audio
 including chunk backgrounds and setup, plus the capture host's 60-second
 warm-up per invocation. Separate invocations restart the plugin and do not
-establish uninterrupted playback across chunk boundaries. Combining their
-audio or producing a unified time-indexed report is **not implemented**. Thus
-this plan alone does not satisfy #111's one-file continuous-audio requirement.
-A suitable continuous capture/streaming evaluation or a separately justified
-assembly strategy still needs to be implemented and verified before the full
-capture.
+establish uninterrupted playback across chunk boundaries; they are not a
+substitute for the continuous capture.
 
 ## Evaluation and release boundary
 
@@ -63,6 +80,6 @@ but previous-event tails and noise can satisfy that threshold. It does not
 verify an onset, pitch, or chord tones. Do not treat a silent inapplicable
 string as a proven failure or an audible tail as proof of the intended note.
 
-No new capability is published by this plan. #111 remains open and its draft
+No new capability is published by this procedure. #111 remains open and its draft
 PR remains unmerged until the capture, all applicable evaluation, state
 verification and publication conditions are resolved.

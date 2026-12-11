@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const [pcmPath, manifestPath, wavPath, reportPath] = process.argv.slice(2);
@@ -15,18 +15,32 @@ if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || sampleRate % 2 !== 0
     !background || !Array.isArray(events) || events.length === 0) {
   throw new Error('Invalid capture manifest');
 }
-const pcm = readFileSync(pcmPath);
+const pcmFile = openSync(pcmPath, 'r');
 const frameBytes = channels * 4;
-if (pcm.length % frameBytes !== 0) throw new Error('Incomplete PCM frame');
-const frameCount = pcm.length / frameBytes;
+const pcmBytes = fstatSync(pcmFile).size;
+if (!Number.isSafeInteger(pcmBytes) || pcmBytes % frameBytes !== 0) throw new Error('Incomplete PCM frame');
+const frameCount = pcmBytes / frameBytes;
+const dataBytes = frameCount * channels * 2;
+if (dataBytes + 36 > 0xffffffff) throw new Error('Capture exceeds WAV size limit');
+
+function readExact(buffer, position) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const bytes = readSync(pcmFile, buffer, offset, buffer.length - offset, position + offset);
+    if (bytes === 0) throw new Error('Incomplete PCM frame');
+    offset += bytes;
+  }
+}
 
 function rms(startFrame, count) {
   if (!Number.isSafeInteger(startFrame) || !Number.isSafeInteger(count) ||
       startFrame < 0 || count <= 0 || startFrame + count > frameCount) {
     throw new Error('Audio interval outside capture');
   }
+  const pcm = Buffer.alloc(count * frameBytes);
+  readExact(pcm, startFrame * frameBytes);
   let sum = 0;
-  for (let i = startFrame * channels; i < (startFrame + count) * channels; i++) {
+  for (let i = 0; i < count * channels; i++) {
     const sample = pcm.readFloatLE(i * 4);
     if (!Number.isFinite(sample)) throw new Error('Non-finite PCM sample');
     sum += sample * sample;
@@ -50,24 +64,19 @@ const results = events.map((event) => {
   };
 });
 
-const wav = Buffer.alloc(44 + frameCount * channels * 2);
-wav.write('RIFF', 0);
-wav.writeUInt32LE(wav.length - 8, 4);
-wav.write('WAVEfmt ', 8);
-wav.writeUInt32LE(16, 16);
-wav.writeUInt16LE(1, 20);
-wav.writeUInt16LE(channels, 22);
-wav.writeUInt32LE(sampleRate, 24);
-wav.writeUInt32LE(sampleRate * channels * 2, 28);
-wav.writeUInt16LE(channels * 2, 32);
-wav.writeUInt16LE(16, 34);
-wav.write('data', 36);
-wav.writeUInt32LE(wav.length - 44, 40);
-for (let i = 0; i < frameCount * channels; i++) {
-  const sample = pcm.readFloatLE(i * 4);
-  if (!Number.isFinite(sample)) throw new Error('Non-finite PCM sample');
-  wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sample)) * (sample < 0 ? 32768 : 32767)), 44 + i * 2);
-}
+const header = Buffer.alloc(44);
+header.write('RIFF', 0);
+header.writeUInt32LE(dataBytes + 36, 4);
+header.write('WAVEfmt ', 8);
+header.writeUInt32LE(16, 16);
+header.writeUInt16LE(1, 20);
+header.writeUInt16LE(channels, 22);
+header.writeUInt32LE(sampleRate, 24);
+header.writeUInt32LE(sampleRate * channels * 2, 28);
+header.writeUInt16LE(channels * 2, 32);
+header.writeUInt16LE(16, 34);
+header.write('data', 36);
+header.writeUInt32LE(dataBytes, 40);
 const report = {
   sampleRate,
   channels,
@@ -79,5 +88,38 @@ const report = {
   events: results,
   limitations: 'RMS can include previous-event tails and noise; it does not verify individual onset, pitch, or chord tones.',
 };
-writeFileSync(wavPath, wav, { flag: 'wx' });
-writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' });
+let wavFile;
+let created = false;
+try {
+  wavFile = openSync(wavPath, 'wx');
+  created = true;
+  const writeAll = (buffer) => {
+    let offset = 0;
+    while (offset < buffer.length) {
+      const written = writeSync(wavFile, buffer, offset, buffer.length - offset);
+      if (written === 0) throw new Error('Could not write WAV');
+      offset += written;
+    }
+  };
+  writeAll(header);
+  for (let position = 0; position < pcmBytes; position += 1024 * 1024) {
+    const pcm = Buffer.alloc(Math.min(1024 * 1024, pcmBytes - position));
+    readExact(pcm, position);
+    const wav = Buffer.alloc(pcm.length / 2);
+    for (let i = 0; i < pcm.length / 4; i++) {
+      const sample = pcm.readFloatLE(i * 4);
+      if (!Number.isFinite(sample)) throw new Error('Non-finite PCM sample');
+      wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sample)) * (sample < 0 ? 32768 : 32767)), i * 2);
+    }
+    writeAll(wav);
+  }
+  closeSync(wavFile);
+  wavFile = undefined;
+  writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' });
+} catch (error) {
+  if (wavFile !== undefined) closeSync(wavFile);
+  if (created) unlinkSync(wavPath);
+  throw error;
+} finally {
+  closeSync(pcmFile);
+}

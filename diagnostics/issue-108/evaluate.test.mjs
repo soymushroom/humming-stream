@@ -132,3 +132,55 @@ test('rejects non-finite samples rather than reporting a misleading result', () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('evaluates a candidate spanning a processing boundary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'humming-evaluate-'));
+  try {
+    const raw = Buffer.alloc(160000 * 8);
+    for (let frame = 120000; frame < 144000; frame++) {
+      raw.writeFloatLE(0.1, frame * 8);
+      raw.writeFloatLE(0.1, frame * 8 + 4);
+    }
+    const pcm = join(dir, 'capture.f32');
+    const manifest = join(dir, 'manifest.json');
+    const wav = join(dir, 'capture.wav');
+    const report = join(dir, 'report.json');
+    writeFileSync(pcm, raw);
+    writeFileSync(manifest, JSON.stringify({
+      sampleRate: 48000, channels: 2, background: { startFrame: 0, frameCount: 24000 },
+      events: [{ label: 'boundary', startFrame: 120000 }],
+    }));
+    const run = spawnSync(process.execPath, [cli, pcm, manifest, wav, report], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const result = JSON.parse(readFileSync(report, 'utf8'));
+    assert.equal(result.events[0].passed, true);
+    assert.ok(Math.abs(result.events[0].rmsDbfs + 20) < 0.001);
+    assert.equal(readFileSync(wav).readInt16LE(44 + 120000 * 4), 3277);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('removes incomplete output if an unmeasured sample is non-finite', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'humming-evaluate-'));
+  try {
+    const raw = Buffer.alloc(80000 * 8);
+    raw.writeFloatLE(NaN, 79000 * 8);
+    const pcm = join(dir, 'capture.f32');
+    const manifest = join(dir, 'manifest.json');
+    const wav = join(dir, 'capture.wav');
+    const report = join(dir, 'report.json');
+    writeFileSync(pcm, raw);
+    writeFileSync(manifest, JSON.stringify({
+      sampleRate: 48000, channels: 2, background: { startFrame: 0, frameCount: 24000 },
+      events: [{ label: 'C', startFrame: 24000 }],
+    }));
+    const run = spawnSync(process.execPath, [cli, pcm, manifest, wav, report], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /Non-finite PCM sample/);
+    assert.equal(existsSync(wav), false);
+    assert.equal(existsSync(report), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

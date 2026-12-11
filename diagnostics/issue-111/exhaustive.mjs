@@ -45,6 +45,15 @@ export function makeChunk(start, count) {
       start < 0 || count < 1 || count > 600 || start + count > catalog.length) {
     throw new Error('Invalid candidate range; count must be between 1 and 600');
   }
+  return makeRange(catalog, start, count);
+}
+
+export function makeFullSequence() {
+  const catalog = makeCatalog();
+  return makeRange(catalog, 0, catalog.length);
+}
+
+function makeRange(catalog, start, count) {
   const midi = [];
   const events = [];
   const setup = [];
@@ -87,8 +96,18 @@ export function makeChunk(start, count) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.length === 5 && process.argv[2] === '--all') {
+    const [, , , schedulePath, manifestPath] = process.argv;
+    if (resolve(schedulePath) === resolve(manifestPath) || existsSync(schedulePath) || existsSync(manifestPath)) {
+      throw new Error('Output paths must be new and distinct');
+    }
+    const { schedule, manifest } = makeFullSequence();
+    writeFileSync(schedulePath, `${JSON.stringify(schedule)}\n`, { flag: 'wx' });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
+    process.exit(0);
+  }
   if (process.argv.length !== 6) {
-    throw new Error('Usage: node exhaustive.mjs <start-index> <count> <schedule.json> <manifest.json>');
+    throw new Error('Usage: node exhaustive.mjs --all <schedule.json> <manifest.json> OR <start-index> <count> <schedule.json> <manifest.json>');
   }
   const [, , start, count, schedulePath, manifestPath] = process.argv;
   if (!/^\d+$/.test(start) || !/^\d+$/.test(count) || resolve(schedulePath) === resolve(manifestPath) ||
