@@ -9,15 +9,15 @@ const chords = [
   ['Gm', [19, 22, 26], 2],
   ['G9sus4', [7, 9, 12, 17], 2],
 ];
-const triggers = [
+export const triggers = [
   ['strumDown', 48], ['strumUp', 49], ['mutedStrumDown', 50], ['mutedStrumUp', 51],
   ['lowerStringsDown', 54], ['lowerStringsUp', 56], ['upperStringsDown', 58], ['upperStringsUp', 61],
 ];
-const arpeggios = [
+export const arpeggios = [
   ['arpeggioString6', 52], ['arpeggioString5', 53], ['arpeggioString4', 55],
   ['arpeggioString3', 57], ['arpeggioString2', 59], ['arpeggioString1', 60],
 ];
-const playKeys = [
+export const playKeys = [
   ['fingerReleaseFretNoise', 29], ['glissDown', 30], ['fretPositionChangeNoise', 31],
   ['pickingNoise', 32], ['mutedBrushNoise', 33], ['repeatSameNote', 34],
 ];
