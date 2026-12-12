@@ -24,6 +24,11 @@
   .failed { color: #a02222; font-weight: bold; }
   .passed { color: #145a3c; }
   .pagination { display: flex; gap: .75rem; align-items: center; margin-top: .8rem; }
+  .heatmap th, .heatmap td { padding: .2rem; }
+  .heatmap button { width: 100%; min-width: 7rem; border: 1px solid #71838a; border-radius: .25rem; font-size: .8rem; color: #172533; }
+  .heatmap .heat-pass { background: rgba(37, 145, 83, var(--strength)); }
+  .heatmap .heat-fail { background: rgba(208, 65, 50, var(--strength)); }
+  .heatmap-empty { text-align: center; color: #7a8a91; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; margin: 0; }
   dt { font-weight: bold; }
   dd { margin: 0; overflow-wrap: anywhere; }
@@ -54,7 +59,7 @@
     <dl id="detail"><dt>未選択</dt><dd>一覧の「詳細」または「再生」を選択してください。</dd></dl>
   </section>
   <section class="panel">
-    <h2>区間一覧</h2>
+    <h2>絞り込み</h2>
     <div class="filters">
       <label>コード / Play Key<select id="notation"><option value="">すべて</option></select></label>
       <label>Shape<select id="shape"><option value="">すべて</option></select></label>
@@ -63,6 +68,14 @@
       <label>検索<input id="search" type="search" placeholder="名称または番号"></label>
     </div>
     <p id="match-count" role="status"></p>
+    <h2>コード × 奏法ヒートマップ</h2>
+    <p class="subtle">行はコードとShapeの組み合わせ、列は奏法です。各セルは1区間を表し、選択すると再生します。緑は閾値以上、赤は閾値未達。色の濃さはRMSの大きさ（−80〜0 dBFS）を示します。— は該当なし、または絞り込み対象外です。独立Play Keyは下の一覧に表示します。</p>
+    <div class="table"><table class="heatmap">
+      <thead><tr id="heatmap-header"></tr></thead>
+      <tbody id="heatmap-rows"></tbody>
+    </table></div>
+    <div class="pagination"><button id="heatmap-previous" type="button">前へ</button><span id="heatmap-page"></span><button id="heatmap-next" type="button">次へ</button></div>
+    <h2>区間一覧</h2>
     <div class="table"><table>
       <thead><tr><th>番号</th><th>コード / Play Key</th><th>Shape</th><th>奏法</th><th>開始</th><th>RMS dBFS</th><th>判定</th><th>操作</th></tr></thead>
       <tbody id="rows"></tbody>
@@ -90,8 +103,11 @@
     for (const value of values) byId(key).add(new Option(value, value));
   }
   let page = 0;
+  let heatmapPage = 0;
   let filtered = entries;
   const perPage = 100;
+  const heatmapPerPage = 25;
+  const articulations = [...new Set(entries.filter((entry) => entry.kind === 'chord').map((entry) => entry.articulation).filter(Boolean))];
   const time = (seconds) => {
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor(seconds / 60) % 60;
@@ -152,6 +168,64 @@
     }
   }
   audio.addEventListener('error', () => { byId('playback').textContent = '音声ファイルを開けません。WAVの場所とブラウザの対応を確認してください。'; });
+  function renderHeatmap() {
+    const header = byId('heatmap-header');
+    header.replaceChildren();
+    for (const label of ['コード / Shape', ...articulations]) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = label;
+      header.append(th);
+    }
+    const groups = new Map();
+    for (const entry of filtered) {
+      if (entry.kind !== 'chord') continue;
+      const key = JSON.stringify([entry.notation, entry.shape]);
+      if (!groups.has(key)) groups.set(key, { notation: entry.notation, shape: entry.shape, cells: new Map() });
+      const cells = groups.get(key).cells;
+      if (!cells.has(entry.articulation)) cells.set(entry.articulation, []);
+      cells.get(entry.articulation).push(entry);
+    }
+    const rows = [...groups.values()];
+    const body = byId('heatmap-rows');
+    body.replaceChildren();
+    for (const group of rows.slice(heatmapPage * heatmapPerPage, (heatmapPage + 1) * heatmapPerPage)) {
+      const tr = document.createElement('tr');
+      const heading = document.createElement('th');
+      heading.scope = 'row';
+      heading.textContent = `${group.notation} / ${group.shape}`;
+      tr.append(heading);
+      for (const articulation of articulations) {
+        const cell = document.createElement('td');
+        const values = group.cells.get(articulation) || [];
+        if (!values.length) {
+          cell.className = 'heatmap-empty';
+          cell.textContent = '—';
+        }
+        for (const entry of values) {
+          const button = document.createElement('button');
+          const value = db(entry);
+          const status = entry.passed ? '以上' : '未達';
+          const intensity = entry.rmsDbfs === null ? 0 : Math.max(0, Math.min(1, (entry.rmsDbfs + 80) / 80));
+          button.type = 'button';
+          button.className = entry.passed ? 'heat-pass' : 'heat-fail';
+          button.style.setProperty('--strength', String(0.15 + intensity * 0.3));
+          button.dataset.index = entry.index;
+          button.textContent = `${value} ${status}`;
+          button.setAttribute('aria-label', `${entry.label}、${value} dBFS、閾値${status}、再生`);
+          button.title = `${entry.label}：${value} dBFS、閾値${status}。クリックで再生`;
+          button.addEventListener('click', () => play(entry));
+          cell.append(button);
+        }
+        tr.append(cell);
+      }
+      body.append(tr);
+    }
+    const pages = Math.ceil(rows.length / heatmapPerPage);
+    byId('heatmap-page').textContent = pages ? `${heatmapPage + 1} / ${pages} ページ（${rows.length.toLocaleString()} 行）` : '該当なし';
+    byId('heatmap-previous').disabled = heatmapPage === 0;
+    byId('heatmap-next').disabled = heatmapPage + 1 >= pages;
+  }
   function filter() {
     const [notation, shape, articulation, status, search] = filters.map((element) => element.value);
     const term = search.trim().toLowerCase();
@@ -161,9 +235,11 @@
       (!status || (status === 'pass') === entry.passed) &&
       (!term || `${entry.index} ${entry.label}`.toLowerCase().includes(term)));
     page = 0;
+    heatmapPage = 0;
     render();
   }
   function render() {
+    renderHeatmap();
     const rows = byId('rows');
     rows.replaceChildren();
     for (const entry of filtered.slice(page * perPage, (page + 1) * perPage)) {
@@ -193,6 +269,8 @@
   for (const element of filters) element.addEventListener(element.tagName === 'INPUT' ? 'input' : 'change', filter);
   byId('previous').addEventListener('click', () => { page--; render(); });
   byId('next').addEventListener('click', () => { page++; render(); });
+  byId('heatmap-previous').addEventListener('click', () => { heatmapPage--; renderHeatmap(); });
+  byId('heatmap-next').addEventListener('click', () => { heatmapPage++; renderHeatmap(); });
   render();
 })();
 </script>

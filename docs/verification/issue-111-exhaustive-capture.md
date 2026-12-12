@@ -14,6 +14,10 @@ The 48 kHz stereo WAV is 3:16:06 long. The local artifacts are in
 - `report-complete.html`: local interactive report, including filters, interval
   details and playback. Open it in a browser with `candidates.wav` in the same
   directory; no web service is needed.
+- `report-heatmap.html`: the same report with a chord/shape by articulation
+  RMS heatmap. Its cells are individual intervals, not aggregates; selecting a
+  cell plays that interval. The report's filters apply to the heatmap as well.
+  Independent Play Keys remain in the interval list.
 
 To generate a new report from an existing capture without overwriting files:
 
