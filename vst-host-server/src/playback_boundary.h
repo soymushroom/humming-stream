@@ -43,6 +43,9 @@ public:
     ScorePosition nextUnrenderedPosition() override;
     void beforeScoreChange() override;
     void scoreChanged() noexcept override;
+    bool canDeleteMeasures() override;
+    void scoreMeasuresDeleted(const std::vector<std::string>& ids, std::optional<ScorePosition> position,
+                              std::optional<ScorePosition> statusPosition) noexcept override;
     void scoreAppended(ScorePosition) noexcept override;
 
     void acknowledgeNextUnrendered(const ScorePosition& position);

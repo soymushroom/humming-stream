@@ -50,6 +50,9 @@ public:
     virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;
     virtual void scoreAppended(ScorePosition) noexcept {}
+    virtual bool canDeleteMeasures() { return status().state == "Stopped"; }
+    virtual void scoreMeasuresDeleted(const std::vector<std::string>&, std::optional<ScorePosition>,
+                                      std::optional<ScorePosition>) noexcept {}
 };
 
 class ScoreCommands

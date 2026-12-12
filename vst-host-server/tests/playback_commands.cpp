@@ -4,6 +4,7 @@
 #include "realtime_voices.h"
 
 #include <array>
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -51,6 +52,12 @@ public:
         return *control.position();
     }
     void scoreChanged() noexcept override {}
+    void scoreMeasuresDeleted(const std::vector<std::string>& ids, std::optional<ScorePosition> position,
+                              std::optional<ScorePosition>) noexcept override
+    {
+        if (control.position() && std::find(ids.begin(), ids.end(), control.position()->measureId) != ids.end())
+            control.resetDeletedPosition(std::move(position));
+    }
     std::vector<VoiceEvent> render(std::span<const VoiceStart> starts = {})
     {
         std::array<VoiceEvent, 256> events{};
@@ -125,4 +132,11 @@ int main()
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]), "MCP skip");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Stopped" && status["position"]["measureId"].toString().toStdString() == id1, "MCP shares state");
+    const auto deleted = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id1 + R"(","measureCount":1}]})");
+    require(static_cast<int>(deleted["revision"]) == 3, "stopped deletion succeeds");
+    status = call(R"({"type":"getPlaybackStatus"})");
+    require(status["position"]["measureId"].toString().toStdString() == id0, "deleted stopped position resets to first survivor");
+    const auto emptied = call(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id0 + R"(","measureCount":2}]})");
+    require(static_cast<int>(emptied["revision"]) == 4 && call(R"({"type":"getPlaybackStatus"})")["position"].isVoid(),
+            "deleting all measures clears stopped position");
 }

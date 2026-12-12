@@ -21,7 +21,8 @@ struct ReplaceMeasureRange
     std::size_t measureCount;
     std::vector<MeasureData> replacementMeasures;
 };
-using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange>;
+struct DeleteMeasureRange { std::string firstMeasureId; std::size_t measureCount; };
+using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange, DeleteMeasureRange>;
 
 struct ScoreError : std::runtime_error
 {
@@ -36,6 +37,9 @@ struct BatchResult
 {
     std::int64_t revision;
     std::vector<Measure> inserted;
+    std::vector<std::string> deletedMeasureIds;
+    std::optional<ScorePosition> firstPosition;
+    std::optional<ScorePosition> firstPositionForStatus;
 };
 
 struct MeasurePage

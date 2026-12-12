@@ -1,6 +1,7 @@
 #include "playback_boundary.h"
 #include "beat_fraction.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace humming
@@ -227,6 +228,20 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
     if (fence_) fence_->suspend();
     changed_.store(true, std::memory_order_release);
     generation_.fetch_add(1, std::memory_order_release);
+}
+bool ScorePlaybackBoundary::canDeleteMeasures()
+{
+    return control_.state() == PlaybackState::Stopped;
+}
+void ScorePlaybackBoundary::scoreMeasuresDeleted(const std::vector<std::string>& ids,
+                                                  std::optional<ScorePosition> position,
+                                                  std::optional<ScorePosition> statusPosition) noexcept
+{
+    const auto deleted = [&](const std::optional<ScorePosition>& current) {
+        return current && std::find(ids.begin(), ids.end(), current->measureId) != ids.end();
+    };
+    if (deleted(control_.position())) control_.resetDeletedPosition(std::move(position));
+    if (deleted(confirmedPosition_)) confirmedPosition_ = std::move(statusPosition);
 }
 void ScorePlaybackBoundary::scoreAppended(ScorePosition first) noexcept
 {

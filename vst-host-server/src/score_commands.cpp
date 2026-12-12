@@ -1,6 +1,7 @@
 #include "score_commands.h"
 
 #include <cmath>
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <set>
@@ -168,6 +169,13 @@ std::vector<ScoreOperation> operations(const V& v)
             result.push_back(ReplaceMeasureRange{string(property(o, "firstMeasureId")), static_cast<std::size_t>(count),
                                                 measures(property(o, "replacementMeasures"))});
         }
+        else if (name == "deleteMeasureRange")
+        {
+            fields(o, {"op", "firstMeasureId", "measureCount"});
+            const auto count = numberInteger(property(o, "measureCount"));
+            if (count < 1 || count > 10000) throw ScoreError("InvalidArgument", "invalid measure count");
+            result.push_back(DeleteMeasureRange{string(property(o, "firstMeasureId")), static_cast<std::size_t>(count)});
+        }
         else throw ScoreError("InvalidArgument", "unsupported score operation");
     }
     return result;
@@ -240,6 +248,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
+            const bool hasDeletion = std::any_of(ops.begin(), ops.end(), [](const auto& operation) {
+                return std::holds_alternative<DeleteMeasureRange>(operation);
+            });
+            if (hasDeletion && !playback.canDeleteMeasures())
+                throw ScoreError("PlaybackConflict", "measure deletion requires stopped playback");
             if (tempo && lease->guard.playbackActive)
             {
                 if (tempo->defaultBpm != stream.defaultTempo())
@@ -261,10 +274,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
             playback.beforeScoreChange();
             auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo),
                                                 candidateValidator);
+            if (hasDeletion)
+                playback.scoreMeasuresDeleted(batch.deletedMeasureIds, std::move(batch.firstPosition),
+                                              std::move(batch.firstPositionForStatus));
             playback.scoreChanged();
             std::size_t insertedIndex = 0;
             for (const auto& operation : ops)
             {
+                if (hasDeletion) break;
                 if (const auto* append = std::get_if<AppendMeasures>(&operation))
                 {
                     if (!append->measures.empty())
@@ -279,6 +296,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "revision", integer(batch.revision));
             A inserted; for (const auto& m : batch.inserted) inserted.add(measureJson(m));
             put(result, "inserted", V(inserted));
+            A deleted; for (const auto& id : batch.deletedMeasureIds) deleted.add(text(id));
+            put(result, "deletedMeasureIds", V(deleted));
         }
         else if (type == "getTempoMap")
         {
