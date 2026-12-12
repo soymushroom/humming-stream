@@ -119,6 +119,7 @@ struct EditGuard
     std::optional<std::string> deletionPositionMeasureId;
     bool waitingDeletion = false;
     bool waitingContinuation = false;
+    std::optional<std::string> confirmedPositionMeasureId;
 };
 
 enum class SkipDirection { previous, next };

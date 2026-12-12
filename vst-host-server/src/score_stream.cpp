@@ -1110,12 +1110,13 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::map<std::string, std::pair<std::size_t, std::size_t>> insertedLocations;
     std::size_t operationIndex = 0;
     auto waitingAnchor = guard.waitingContinuation ? guard.currentMeasureId : std::optional<std::string>{};
+    auto startedAnchor = guard.currentMeasureId;
     const auto current = [&]() -> std::optional<Key> {
         if (!guard.playbackActive) return std::nullopt;
         if (guard.waitingContinuation)
             return waitingAnchor ? std::optional<Key>(impl->key(*waitingAnchor)) : std::nullopt;
-        if (!guard.currentMeasureId) throw ScoreError("InvalidArgument", "active playback requires a position");
-        return impl->key(*guard.currentMeasureId);
+        if (!startedAnchor) throw ScoreError("InvalidArgument", "active playback requires a position");
+        return impl->key(*startedAnchor);
     };
     const auto add = [&](Key before, const std::vector<MeasureData>& measures) {
         if (!pending.archiveBytes) pending.archiveBytes = impl->archiveBytes();
@@ -1162,14 +1163,25 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                 const auto position = guard.waitingDeletion ? std::nullopt : current();
                 const auto deletionPosition = !guard.waitingDeletion && guard.deletionPositionMeasureId
                     ? std::optional<Key>(impl->key(*guard.deletionPositionMeasureId)) : std::nullopt;
-                if ((position && first <= *position) || (deletionPosition && first <= *deletionPosition))
-                    throw ScoreError("PlaybackConflict", "cannot delete a started measure",
-                                     {{value.firstMeasureId, std::nullopt, "measure already started"}});
                 Statement q(impl->db, "SELECT id FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
                 q.integer(1, first); q.integer(2, static_cast<Key>(value.measureCount));
                 std::vector<std::string> targets;
                 while (q.step()) targets.push_back(q.text(0));
                 if (targets.size() != value.measureCount) throw ScoreError("InvalidArgument", "deletion range exceeds score");
+                const auto last = impl->key(targets.back());
+                const auto confirmedPosition = !guard.waitingDeletion && guard.confirmedPositionMeasureId
+                    ? std::optional<Key>(impl->key(*guard.confirmedPositionMeasureId)) : std::nullopt;
+                if (deletionPosition && first <= *deletionPosition && last >= *deletionPosition)
+                    throw ScoreError("PlaybackConflict", "cannot delete the current measure",
+                                     {{value.firstMeasureId, std::nullopt, "range contains playback position"}});
+                if (confirmedPosition && first <= *confirmedPosition && last >= *confirmedPosition)
+                    throw ScoreError("PlaybackConflict", "cannot delete the confirmed playback position",
+                                     {{value.firstMeasureId, std::nullopt, "range contains playback position"}});
+                if (position && (!deletionPosition || first > *deletionPosition) && first <= *position)
+                    throw ScoreError("PlaybackConflict", "cannot delete a started measure",
+                                     {{value.firstMeasureId, std::nullopt, "measure already started"}});
+                if (startedAnchor && std::find(targets.begin(), targets.end(), *startedAnchor) != targets.end())
+                    startedAnchor = guard.deletionPositionMeasureId;
                 if (waitingAnchor && std::find(targets.begin(), targets.end(), *waitingAnchor) != targets.end())
                 {
                     Statement previous(impl->db, "SELECT id FROM measures WHERE order_key<? ORDER BY order_key DESC LIMIT 1");

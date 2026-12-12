@@ -101,6 +101,8 @@ private:
     bool waitingSkipCleanup_ = false;
     std::optional<ScorePosition> pendingSeekValidation_;
     std::optional<ScorePosition> initialAppend_;
+    std::optional<std::string> deletionStartedFallback_;
+    std::optional<ScorePosition> deletionConfirmedFallback_;
     std::function<void()> beforeChange_;
     std::function<void(const std::vector<std::string>&)> afterDeletion_;
     std::function<void()> synchronizePlan_;

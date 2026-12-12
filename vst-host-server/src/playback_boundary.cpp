@@ -59,6 +59,10 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
     }
     if (lease->guard.playbackActive && control_.position())
         lease->guard.deletionPositionMeasureId = control_.position()->measureId;
+    if (lease->guard.playbackActive && confirmedPosition_ && !pausedSeekPosition_)
+        lease->guard.confirmedPositionMeasureId = confirmedPosition_->measureId;
+    deletionStartedFallback_ = lease->guard.deletionPositionMeasureId;
+    deletionConfirmedFallback_ = pausedSeekPosition_ ? control_.position() : std::nullopt;
     return lease;
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
@@ -81,7 +85,7 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireMetadataLease()
 }
 void ScorePlaybackBoundary::synchronizeClock()
 {
-    if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
+    if (fence_ && !fence_->suspended() && clock_ && control_.state() == PlaybackState::Playing)
     {
         const auto samples = fence_->samples();
         if (samples > preRoll_)
@@ -278,8 +282,13 @@ void ScorePlaybackBoundary::scoreMeasuresDeleted(const std::vector<std::string>&
             confirmedPosition_ = hasExisting ? std::move(statusPosition) : std::nullopt;
         return;
     }
+    control_.removeDeletedStartedThrough(ids, std::move(deletionStartedFallback_));
     if (deleted(control_.position())) control_.resetDeletedPosition(std::move(position));
-    if (deleted(confirmedPosition_)) confirmedPosition_ = std::move(statusPosition);
+    if (deleted(confirmedPosition_))
+    {
+        confirmedPosition_ = deletionConfirmedFallback_ ? std::move(deletionConfirmedFallback_) : std::move(statusPosition);
+        retiredClock_.reset();
+    }
 }
 void ScorePlaybackBoundary::scoreAppended(ScorePosition first) noexcept
 {

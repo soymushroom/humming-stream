@@ -11,7 +11,7 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 再生準備と書込み検証に関する合意は、下記の「再生準備と演奏可能性の検証」および[ADR 0002](adr/0002-score-scheduling-validation.md)を優先します。これは実装予定の仕様であり、現行APIの動作を示すものではありません。末尾の旧実装手順にある、途中開始時の保持音の復元とコード段階の必須時間差の記述より優先します。
 
-> #117の停止中の連続小節削除に加え、Playing・Pausedでは現在および開始済み小節を除く削除、WaitingForDataでは全小節を含む削除を受け付けます。[ADR 0003](adr/0003-delete-played-measures.md)の再生済み小節削除は未対応です。詳細な現行契約は[楽譜ストリーム契約](score-stream-contract.md)を参照してください。
+> Playing・Pausedでは現在小節を除く再生済み小節および開始前の小節を削除できます。WaitingForDataでは全小節を含む削除を受け付けます。[ADR 0003](adr/0003-delete-played-measures.md)および[楽譜ストリーム契約](score-stream-contract.md)を参照してください。
 
 ## 絶対条件
 ### 仮想MIDI・オーディオデバイスの禁止
