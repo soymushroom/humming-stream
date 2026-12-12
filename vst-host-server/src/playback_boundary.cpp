@@ -47,6 +47,18 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
     if (prepareTailEdit_) prepareTailEdit_();
     if (!failureGate_.failureReported()) synchronizeClock();
     lease->guard = control_.editGuard();
+    if (control_.state() == PlaybackState::WaitingForData)
+    {
+        lease->guard.waitingDeletion = true;
+        lease->guard.waitingContinuation = waitingTail_.has_value() || detachedWaiting_;
+        if (waitingTail_)
+        {
+            lease->guard.currentMeasureId = waitingTail_;
+            lease->guard.playbackActive = true;
+        }
+    }
+    if (lease->guard.playbackActive && control_.position())
+        lease->guard.deletionPositionMeasureId = control_.position()->measureId;
     return lease;
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
@@ -116,6 +128,7 @@ void ScorePlaybackBoundary::failLocked(const ScoreError& error)
     control_.failStop(confirmedPositionEnabled_ ? confirmedPosition_ : control_.position());
     pausedSeekPosition_ = false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -147,6 +160,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     const auto effects = control_.start(position);
     pausedSeekPosition_ = false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -179,6 +193,7 @@ void ScorePlaybackBoundary::stop()
     pausedSeekPosition_ = false;
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -231,15 +246,38 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
 }
 bool ScorePlaybackBoundary::canDeleteMeasures()
 {
-    return control_.state() == PlaybackState::Stopped;
+    return true;
 }
 void ScorePlaybackBoundary::scoreMeasuresDeleted(const std::vector<std::string>& ids,
                                                   std::optional<ScorePosition> position,
-                                                  std::optional<ScorePosition> statusPosition) noexcept
+                                                  std::optional<ScorePosition> statusPosition,
+                                                  std::optional<ScorePosition> lastExistingPosition,
+                                                  std::optional<ScorePosition> waitingNextPosition) noexcept
 {
     const auto deleted = [&](const std::optional<ScorePosition>& current) {
         return current && std::find(ids.begin(), ids.end(), current->measureId) != ids.end();
     };
+    if (afterDeletion_) afterDeletion_(ids);
+    if (control_.state() == PlaybackState::WaitingForData)
+    {
+        const bool hasExisting = lastExistingPosition.has_value();
+        if (waitingTail_ || detachedWaiting_)
+        {
+            waitingTail_ = lastExistingPosition
+                ? std::optional<std::string>(std::move(lastExistingPosition->measureId)) : std::nullopt;
+            detachedWaiting_ = !waitingTail_;
+            control_.resetStartedThrough(std::nullopt);
+            initialAppend_ = std::move(waitingNextPosition);
+        }
+        if (deleted(control_.position()))
+            control_.relocateWaiting(hasExisting ? std::move(position) : std::nullopt);
+        if (deleted(waitingResumePosition_)) waitingResumePosition_.reset();
+        if (deleted(pendingSeekValidation_)) pendingSeekValidation_.reset();
+        if (deleted(initialAppend_)) initialAppend_.reset();
+        if (deleted(confirmedPosition_))
+            confirmedPosition_ = hasExisting ? std::move(statusPosition) : std::nullopt;
+        return;
+    }
     if (deleted(control_.position())) control_.resetDeletedPosition(std::move(position));
     if (deleted(confirmedPosition_)) confirmedPosition_ = std::move(statusPosition);
 }
@@ -358,8 +396,10 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
                                                     std::int64_t sampleRate, std::uint64_t preRollSamples,
                                                     const std::string& samplePhase)
 {
-    if (!fence_ || !waitingTail_) return false;
-    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (!fence_ || (!waitingTail_ && !detachedWaiting_)) return false;
+    const auto next = waitingTail_
+        ? stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1)
+        : NavigationResult{initialAppend_, stream_.revision()};
     const auto resumePosition = waitingResumePosition_ ? waitingResumePosition_ : next.position;
     if (next.revision != snapshot.revision || !next.position || !resumePosition ||
         resumePosition->measureId != first.measureId || resumePosition->beatOffset != first.beatOffset ||
@@ -374,6 +414,8 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
         throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
     if (!control_.appended(first)) return false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
+    initialAppend_.reset();
     waitingResumePosition_.reset();
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;

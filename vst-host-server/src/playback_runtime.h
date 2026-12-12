@@ -99,7 +99,7 @@ private:
     bool serviceContinuous(std::uint64_t& attempted);
     void discardContinuousSlot();
     void configureContinuousRender(std::uint64_t length);
-    struct CapturedVoice { int channel; int note; std::string beats; };
+    struct CapturedVoice { int channel; int note; std::string beats; std::optional<std::string> sourceMeasureId; };
 
     ScoreStream& stream_;
     HummingbirdMidi converter_;
@@ -136,9 +136,12 @@ private:
     std::map<std::pair<int, int>, std::string> waitingEndPhases_;
     std::string waitingPendingEndPhase_;
     std::optional<std::pair<int, int>> waitingPendingKey_;
+    std::optional<std::string> waitingPendingSource_;
+    bool cancelWaitingPending_ = false;
     bool captured_ = false;
     std::int64_t capturedRevision_ = 0;
     std::vector<CapturedVoice> capturedVoices_;
+    std::vector<CapturedVoice> capturedWaitingVoices_;
     std::optional<CapturedVoice> capturedPending_;
     std::uint64_t serviced_ = 0;
     std::uint64_t nextReceipt_ = 1;

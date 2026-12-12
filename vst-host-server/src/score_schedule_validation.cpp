@@ -143,7 +143,8 @@ SampleInterval maximumSeparation(const BeatFraction& first, const BeatFraction& 
 void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                            const HummingbirdMidi& converter, const NotationCapabilities& capabilities,
                            std::int64_t sampleRate, const std::optional<ScorePosition>& start,
-                           const std::string& samplePhase)
+                           const std::string& samplePhase,
+                           const std::vector<SoundingValidationVoice>& sounding)
 {
     if (sampleRate <= 0) throw ScoreError("PlaybackLimitReached", "invalid sample rate");
     auto bpm = defaultBpm;
@@ -163,6 +164,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         std::optional<BeatFraction> endExact;
         ValidationError detail;
         std::string sourceMeasureId;
+        bool sounding = false;
     };
     std::vector<std::optional<Voice>> voices(16 * 128);
     const auto rejectKey = [&](const Voice& voice, const ValidationError& other,
@@ -171,6 +173,8 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         auto earlier = voice.detail;
         auto later = other;
         earlier.reason = later.reason = "overlapping MIDI keys";
+        if (voice.sounding)
+            throw ScoreError("PlaybackScheduleConflict", "note conflicts with a sounding voice", {later});
         const auto onsetSample = rounded(voice.onsetExact - origin);
         earlier.requiredIntervalSamples = later.requiredIntervalSamples = rounded(*voice.endExact - origin) - onsetSample;
         earlier.actualIntervalSamples = later.actualIntervalSamples = rounded(onsetExact - origin) - onsetSample + offset;
@@ -195,7 +199,7 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             for (auto& voice : voices)
                 if (voice && !voice->endSample && voice->endBeat <= *earliest)
                 {
-                    if (end <= voice->onset)
+                    if (!voice->sounding && end <= voice->onset)
                         throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
                     voice->endSample = end;
                     voice->endExact = elapsed;
@@ -269,6 +273,14 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             if (event.boundary)
             {
                 rangeOrigin = elapsed - BeatFraction::parse(samplePhase);
+                for (const auto& voice : sounding)
+                {
+                    const auto duration = BeatFraction::parse(voice.remainingBeats);
+                    if (duration <= zero()) continue;
+                    voices[(voice.channel - 1) * 128 + voice.note] =
+                        Voice{scoreBeat + duration, rounded(elapsed - *rangeOrigin), std::nullopt,
+                              elapsed, std::nullopt, {}, {}, true};
+                }
                 continue;
             }
             if (event.tempo)

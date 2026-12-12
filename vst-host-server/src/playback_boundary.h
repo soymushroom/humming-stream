@@ -45,7 +45,9 @@ public:
     void scoreChanged() noexcept override;
     bool canDeleteMeasures() override;
     void scoreMeasuresDeleted(const std::vector<std::string>& ids, std::optional<ScorePosition> position,
-                              std::optional<ScorePosition> statusPosition) noexcept override;
+                              std::optional<ScorePosition> statusPosition,
+                              std::optional<ScorePosition> lastExistingPosition,
+                              std::optional<ScorePosition> waitingNextPosition) noexcept override;
     void scoreAppended(ScorePosition) noexcept override;
 
     void acknowledgeNextUnrendered(const ScorePosition& position);
@@ -94,11 +96,13 @@ private:
     ScorePosition retiredClockOrigin_;
     std::string clockLastMeasure_;
     std::optional<std::string> waitingTail_;
+    bool detachedWaiting_ = false;
     std::optional<ScorePosition> waitingResumePosition_;
     bool waitingSkipCleanup_ = false;
     std::optional<ScorePosition> pendingSeekValidation_;
     std::optional<ScorePosition> initialAppend_;
     std::function<void()> beforeChange_;
+    std::function<void(const std::vector<std::string>&)> afterDeletion_;
     std::function<void()> synchronizePlan_;
     std::function<void()> prepareTailEdit_;
     std::function<void()> enqueueStop_;

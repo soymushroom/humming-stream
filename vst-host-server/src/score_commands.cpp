@@ -252,7 +252,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 return std::holds_alternative<DeleteMeasureRange>(operation);
             });
             if (hasDeletion && !playback.canDeleteMeasures())
-                throw ScoreError("PlaybackConflict", "measure deletion requires stopped playback");
+                throw ScoreError("PlaybackConflict", "measure deletion is unavailable in this playback state");
             if (tempo && lease->guard.playbackActive)
             {
                 if (tempo->defaultBpm != stream.defaultTempo())
@@ -276,23 +276,12 @@ juce::var ScoreCommands::execute(const juce::var& command)
                                                 candidateValidator);
             if (hasDeletion)
                 playback.scoreMeasuresDeleted(batch.deletedMeasureIds, std::move(batch.firstPosition),
-                                              std::move(batch.firstPositionForStatus));
+                                              std::move(batch.firstPositionForStatus),
+                                              std::move(batch.lastExistingPosition),
+                                              std::move(batch.waitingNextPosition));
             playback.scoreChanged();
-            std::size_t insertedIndex = 0;
-            for (const auto& operation : ops)
-            {
-                if (hasDeletion) break;
-                if (const auto* append = std::get_if<AppendMeasures>(&operation))
-                {
-                    if (!append->measures.empty())
-                    {
-                        playback.scoreAppended({batch.inserted[insertedIndex].id, "0/1"});
-                        break;
-                    }
-                }
-                else if (const auto* insert = std::get_if<InsertMeasuresBefore>(&operation))
-                    insertedIndex += insert->measures.size();
-            }
+            if (batch.firstAppendedPosition)
+                playback.scoreAppended(std::move(*batch.firstAppendedPosition));
             put(result, "revision", integer(batch.revision));
             A inserted; for (const auto& m : batch.inserted) inserted.add(measureJson(m));
             put(result, "inserted", V(inserted));

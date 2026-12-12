@@ -37,12 +37,12 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 追加・挿入・置換、テンポ変更、両者の同時編集は、現在のプロファイルを使い、同一トランザクション内で候補の譜面全体を検証します。小節と先読み窓をまたぐ選択シーケンスと同一MIDIキーの競合を拒否し、ノートや選択時間を自動変更しません。既存譜面は読取り可能なまま保持し、現在のプロファイルで競合がなくなる修復だけを確定します。読取りは一小節ずつ有界に行い、読取り失敗や容量超過も書込み全体を拒否します。プロファイルがないscore-onlyサーバーは書込みを `PlaybackUnavailable` で拒否します。
 
-競合時は `PlaybackScheduleConflict` の `details` に両ノートの `noteIndex`、`beatOffset`、`reason`、`requiredIntervalSamples`、`actualIntervalSamples`、`sampleRate` を返します。保存済み小節は `measureId`、未保存小節は要求内の0始まり `operationIndex` と `measureIndex` で示します。間隔は指定された `sampleRate` におけるサンプル数です。端数がある場合は、競合が生じる開始位置での値を示します。
+競合時は `PlaybackScheduleConflict` の `details` に両ノートの `noteIndex`、`beatOffset`、`reason`、`requiredIntervalSamples`、`actualIntervalSamples`、`sampleRate` を返します。保存済み小節は `measureId`、未保存小節は要求内の0始まり `operationIndex` と `measureIndex` で示します。間隔は指定された `sampleRate` におけるサンプル数です。端数がある場合は、競合が生じる開始位置での値を示します。待機中に削除済み小節の保持音と候補ノートのトリガー・選択・shapeキーが競合するときは、候補ノートの位置を返します。
 
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。
 - `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は連続範囲の小節全体を置換します。件数は一致し、IDと相対順序は維持します。単一小節の編集は `measureCount: 1` を使います。ノート単位の編集や拍子だけの編集コマンドは設けません。
-- `deleteMeasureRange(firstMeasureId, measureCount)` は停止中だけ、先頭IDから正の件数（最大10000）の連続小節を削除します。アーカイブ済み小節や全小節も対象にでき、残る小節のIDと相対順序は維持します。削除小節に始まるノートとその小節のテンポ点は消え、前に始まるノートの長さと残るテンポ点の小節への結び付きは変わりません。削除後の候補に演奏競合があれば全体を拒否します。停止位置が削除されたら残る先頭小節に移り、空なら位置は `null` です。Playing、Paused、WaitingForData は拒否します。削除済みIDは取得できず再利用されません。削除履歴や即時の物理的完全消去は保証しません。人への削除確認はクライアント側の責任です。
+- `deleteMeasureRange(firstMeasureId, measureCount)` は先頭IDから正の件数（最大10000）の連続小節を削除します。Stoppedではアーカイブ済み小節や全小節も対象にでき、停止位置が削除されたら残る先頭小節に移り、空なら位置は `null` です。Playing・Pausedでは現在または開始済みの小節を含む削除を拒否します。WaitingForDataでは全小節を削除しても待機を続け、後の追記または同じバッチの追記から自動再開します。残る小節のIDと相対順序は維持します。削除小節に始まる未レンダーのノートとその小節のテンポ点は消え、すでに鳴っているノートの長さと残るテンポ点の小節への結び付きは変わりません。テンポ変更は次の未レンダー位置から適用され、レンダー済みの音声は一時的に残ることがあります。削除後の候補に演奏競合があれば全体を拒否します。削除済みIDは取得できず再利用されません。削除履歴や即時の物理的完全消去は保証しません。人への削除確認はクライアント側の責任です。
 - 再生中の編集は未再生小節に限り、開始済み小節を含む要求は全体拒否します。拍子変更では新しい小節長に対してノート開始位置を再検証し、自動短縮・移動はしません。
 - `expectedRevision` はすべての譜面/テンポ書込みで必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
 - 両バッチコマンドの任意のcommand-level `memo` はMarkdown文字列です。追加・挿入・置換で影響を受ける小節のうち、再生順で最初の小節だけに保存します。非空文字列は現在のメモを置き換え、省略は保持、空文字列は消去します。メモの追加・変更・消去は対象小節の `updatedAt` と同じトランザクション/revisionで確定し、過去メモの履歴は作りません。保存対象の小節がない要求は `MemoTargetUnavailable` で拒否します。生成メモには元プロンプトと簡潔な結果・判断理由を含められますが、逐語的な内部思考過程は保存しません。
