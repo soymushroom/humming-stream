@@ -2,6 +2,7 @@
 #include "mcp_adapter.h"
 #include "local_api.h"
 #include "hummingbird_profile.h"
+#include "score_schedule_validation.h"
 #include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXSocket.h>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -30,7 +32,7 @@ public:
         lease->guard = guard;
         return lease;
     }
-    PlaybackStatus status() override { return {"WaitingForData", std::nullopt}; }
+    PlaybackStatus status() override { return {state, std::nullopt}; }
     void start(const ScorePosition& p) override { started = p; }
     void pause() override { ++pauses; }
     void resume() override { ++resumes; }
@@ -39,6 +41,7 @@ public:
     ScorePosition nextUnrenderedPosition() override { return next; }
     void scoreChanged() noexcept override { ++changes; }
     EditGuard guard;
+    std::string state = "WaitingForData";
     ScorePosition next;
     ScorePosition started;
     int changes = 0;
@@ -50,6 +53,121 @@ public:
 int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        ScoreStream stream(":memory:", capabilities);
+        FakePlayback playback;
+        playback.state = "Stopped";
+        ScoreCommands api(stream, capabilities, playback, nullptr, true);
+        const auto added = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto first = added["inserted"][0]["id"].toString().toStdString();
+        const auto deleted = added["inserted"][1]["id"].toString().toStdString();
+        const auto last = added["inserted"][2]["id"].toString().toStdString();
+        const auto result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + deleted + R"(","measureCount":1}]})");
+        require(static_cast<int>(result["revision"]) == 2 && result["deletedMeasureIds"][0] == juce::String(deleted),
+                "deleting a measure returns its ID and a new revision");
+        require(api.executeJson(R"({"type":"getMeasure","measureId":")" + deleted + R"("})")["error"]["code"] == "MeasureNotFound",
+                "deleted measure cannot be fetched");
+        const auto page = api.executeJson(R"({"type":"listMeasures","limit":10})");
+        require(page["measures"].getArray()->size() == 2 &&
+                page["measures"][0]["id"] == juce::String(first) &&
+                page["measures"][1]["id"] == juce::String(last),
+                "surviving measure IDs retain playback order");
+    }
+    {
+        HummingbirdMidi converter(loadHummingbirdProfile(VERIFICATION_PROFILE_PATH));
+        const auto caps = converter.capabilities();
+        const auto directory = std::filesystem::path("score-delete-test-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(directory);
+        const auto db = (directory / "score.db").string();
+        std::string first, middle, last;
+        {
+            ScoreStream stream(db, caps);
+            FakePlayback playback;
+            playback.state = "Stopped";
+            ScoreCommands api(stream, caps, playback, nullptr, true);
+            api.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+                validateScoreSchedule(bpm, next, converter, caps, 48000);
+            });
+            auto call = [&](const std::string& command) { return api.executeJson(command); };
+            const auto added = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"C4"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"C4"}]}]}]})");
+            require(static_cast<int>(added["revision"]) == 1, "create non-conflicting sustained score");
+            first = added["inserted"][0]["id"].toString().toStdString();
+            middle = added["inserted"][1]["id"].toString().toStdString();
+            last = added["inserted"][2]["id"].toString().toStdString();
+            const auto tempo = call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" + middle + R"(","beatOffset":"0/1"},"bpm":100},{"position":{"measureId":")" + last + R"(","beatOffset":"0/1"},"bpm":110}],"deletePoints":[]})");
+            require(static_cast<int>(tempo["revision"]) == 2, "set tempo points before deletion");
+            stream.archiveBefore(last);
+            const auto deletion = R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})";
+            require(call(deletion)["error"]["code"] == "PlaybackScheduleConflict", "deletion rejects new cross-boundary conflict");
+            require(static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 2 &&
+                    call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
+                    "conflicting deletion rolls back archive and tempo");
+            const auto badTempo = call(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}],"tempo":{"defaultBpm":99,"upsertPoints":[{"position":{"measureId":")" + middle + R"(","beatOffset":"0/1"},"bpm":90}],"deletePoints":[]}})");
+            require(!badTempo["error"].isVoid(), "cannot reference deleted measure in new tempo point");
+            for (const auto& state : {"Playing", "Paused", "WaitingForData"})
+            {
+                playback.state = state;
+                require(call(deletion)["error"]["code"] == "PlaybackConflict", "non-stopped deletion is rejected");
+            }
+            playback.state = "Stopped";
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "RevisionConflict",
+                    "stale delete rejected");
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + last + R"(","measureCount":2}]})")["error"]["code"] == "InvalidArgument",
+                    "out-of-range delete rejected");
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":0}]})")["error"]["code"] == "InvalidArgument",
+                    "zero count rejected");
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"memo":"no target","operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "MemoTargetUnavailable",
+                    "deletion alone cannot receive a generation memo");
+            const auto invalidCandidate = call(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4"}]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})");
+            require(!invalidCandidate["error"].isVoid() &&
+                    static_cast<int>(call(R"({"type":"getTempoMap"})")["defaultBpm"]) == 120 &&
+                    call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
+                    "invalid final score rolls back deleted archive and tempo update");
+            const auto invalidOrder = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}]})");
+            require(invalidOrder["error"]["code"] == "MeasureNotFound" &&
+                    call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
+                    "operations resolve against preceding deletions and roll back on failure");
+            McpAdapter mcp(api);
+            const auto rpc = mcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}],"tempo":{"defaultBpm":99,"upsertPoints":[],"deletePoints":[]}}}})");
+            const auto rpcResult = juce::JSON::parse(*rpc)["result"];
+            const auto result = juce::JSON::parse(rpcResult["content"][0]["text"].toString());
+            require(!static_cast<bool>(rpcResult["isError"]) && static_cast<int>(result["revision"]) == 3 &&
+                    result["deletedMeasureIds"][0] == juce::String(middle), "MCP atomically deletes archived measure and repairs conflict");
+            const auto remainingTempo = call(R"({"type":"getTempoMap"})");
+            require(static_cast<int>(remainingTempo["defaultBpm"]) == 99 &&
+                    remainingTempo["points"].getArray()->size() == 1 &&
+                    remainingTempo["points"][0]["position"]["measureId"] == juce::String(last),
+                    "tempo points follow surviving measures");
+            require(call(R"({"type":"getMeasure","measureId":")" + first + R"("})")["measure"]["notes"][0]["duration"] == "3/2",
+                    "note crossing deleted measures keeps its duration");
+        }
+        {
+            ScoreStream reopened(db, caps);
+            FakePlayback playback;
+            playback.state = "Stopped";
+            ScoreCommands api(reopened, caps, playback, nullptr, true);
+            api.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+                validateScoreSchedule(bpm, next, converter, caps, 48000);
+            });
+            const auto list = api.executeJson(R"({"type":"listMeasures","limit":10})");
+            require(list["measures"].getArray()->size() == 2 &&
+                    list["measures"][0]["id"] == juce::String(first) &&
+                    list["measures"][1]["id"] == juce::String(last) &&
+                    api.executeJson(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["error"]["code"] == "MeasureNotFound",
+                    "deleted archived measure stays deleted after reload");
+            const auto added = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+            require(static_cast<int>(added["revision"]) == 4 &&
+                    added["inserted"][0]["id"] != juce::String(middle),
+                    "new measures do not reuse a deleted ID after reload");
+            const auto empty = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":3}]})");
+            require(static_cast<int>(empty["revision"]) == 5 && empty["deletedMeasureIds"].getArray()->size() == 3 &&
+                    api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
+                    api.executeJson(R"({"type":"getTempoMap"})")["points"].getArray()->isEmpty(),
+                    "all remaining archived and hot measures and tempo points can be deleted");
+        }
+        std::filesystem::remove_all(directory);
+    }
     {
         HummingbirdMidi converter(loadHummingbirdProfile(VERIFICATION_PROFILE_PATH));
         const auto candidateCapabilities = converter.capabilities();
@@ -480,6 +598,7 @@ articulations:
     {
         ScoreStream wsStream(":memory:", capabilities);
         FakePlayback wsPlayback;
+        wsPlayback.state = "Stopped";
         ScoreCommands wsApi(wsStream, capabilities, wsPlayback, nullptr, true);
         const auto port = ix::getFreePort();
         LocalApi server(wsApi, port);
@@ -511,6 +630,20 @@ articulations:
         require(static_cast<int>(response["revision"]) == 1 && response["inserted"].getArray()->size() == 2 &&
                 static_cast<int>(wsApi.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 88,
                 "websocket commits multiple measures and tempo atomically");
+        const auto firstId = response["inserted"][0]["id"].toString().toStdString();
+        {
+            std::lock_guard lock(mutex);
+            received = false;
+        }
+        client.sendText(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + firstId + R"(","measureCount":1}]})");
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }), "websocket deletion response");
+        }
+        const auto deletion = juce::JSON::parse(reply);
+        require(static_cast<int>(deletion["revision"]) == 2 && deletion["deletedMeasureIds"][0] == juce::String(firstId) &&
+                wsApi.executeJson(R"({"type":"getMeasure","measureId":")" + firstId + R"("})")["error"]["code"] == "MeasureNotFound",
+                "websocket deletes a measure through the shared command");
         client.stop();
     }
     {

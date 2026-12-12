@@ -90,6 +90,16 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "op": { "const": "deleteMeasureRange" },
+                  "firstMeasureId": { "type": "string" },
+                  "measureCount": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                },
+                "required": ["op", "firstMeasureId", "measureCount"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
                   "op": { "const": "replaceMeasureRange" },
                   "firstMeasureId": { "type": "string" },
                   "measureCount": { "type": "integer", "minimum": 1 },
@@ -217,6 +227,16 @@
                   }
                 },
                 "required": ["op", "beforeMeasureId", "measures"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "const": "deleteMeasureRange" },
+                  "firstMeasureId": { "type": "string" },
+                  "measureCount": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                },
+                "required": ["op", "firstMeasureId", "measureCount"]
               },
               {
                 "type": "object",

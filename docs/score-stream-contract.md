@@ -33,7 +33,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` または `applyScoreTempoBatch(operations, tempo, expectedRevision, memo?)` を使います。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
 
-`applyScoreTempoBatch` の `tempo` は `{ defaultBpm, upsertPoints, deletePoints }` です。既存の `updateTempoMap` と同じ形式で、譜面操作とテンポ変更を同一revisionで確定します。削除、追加後のテンポ点を新しい拍子に対して検証するので、拍子変更と旧テンポ点の削除を同時に行えます。テンポ点は既存小節IDを指定し、同じ要求で新規生成されるIDは指定できません。応答は `applyScoreBatch` と同じ `revision` と `inserted` です。再生中のテンポ変更には `updateTempoMap` と同じ制約が適用されます。譜面・テンポ・メモのいずれかが拒否されると全変更が取り消されます。
+`applyScoreTempoBatch` の `tempo` は `{ defaultBpm, upsertPoints, deletePoints }` です。既存の `updateTempoMap` と同じ形式で、譜面操作とテンポ変更を同一revisionで確定します。削除、追加後のテンポ点を新しい拍子に対して検証するので、拍子変更と旧テンポ点の削除を同時に行えます。テンポ点は変更後に存在する小節IDを指定し、同じ要求で新規生成されるIDや削除済みIDは指定できません。両バッチの応答は `revision`、`inserted`、削除順の `deletedMeasureIds` です。再生中のテンポ変更には `updateTempoMap` と同じ制約が適用されます。譜面・テンポ・メモのいずれかが拒否されると全変更が取り消されます。
 
 追加・挿入・置換、テンポ変更、両者の同時編集は、現在のプロファイルを使い、同一トランザクション内で候補の譜面全体を検証します。小節と先読み窓をまたぐ選択シーケンスと同一MIDIキーの競合を拒否し、ノートや選択時間を自動変更しません。既存譜面は読取り可能なまま保持し、現在のプロファイルで競合がなくなる修復だけを確定します。読取りは一小節ずつ有界に行い、読取り失敗や容量超過も書込み全体を拒否します。プロファイルがないscore-onlyサーバーは書込みを `PlaybackUnavailable` で拒否します。
 
@@ -42,6 +42,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。
 - `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は連続範囲の小節全体を置換します。件数は一致し、IDと相対順序は維持します。単一小節の編集は `measureCount: 1` を使います。ノート単位の編集や拍子だけの編集コマンドは設けません。
+- `deleteMeasureRange(firstMeasureId, measureCount)` は停止中だけ、先頭IDから正の件数（最大10000）の連続小節を削除します。アーカイブ済み小節や全小節も対象にでき、残る小節のIDと相対順序は維持します。削除小節に始まるノートとその小節のテンポ点は消え、前に始まるノートの長さと残るテンポ点の小節への結び付きは変わりません。削除後の候補に演奏競合があれば全体を拒否します。停止位置が削除されたら残る先頭小節に移り、空なら位置は `null` です。Playing、Paused、WaitingForData は拒否します。削除済みIDは取得できず再利用されません。削除履歴や即時の物理的完全消去は保証しません。人への削除確認はクライアント側の責任です。
 - 再生中の編集は未再生小節に限り、開始済み小節を含む要求は全体拒否します。拍子変更では新しい小節長に対してノート開始位置を再検証し、自動短縮・移動はしません。
 - `expectedRevision` はすべての譜面/テンポ書込みで必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
 - 両バッチコマンドの任意のcommand-level `memo` はMarkdown文字列です。追加・挿入・置換で影響を受ける小節のうち、再生順で最初の小節だけに保存します。非空文字列は現在のメモを置き換え、省略は保持、空文字列は消去します。メモの追加・変更・消去は対象小節の `updatedAt` と同じトランザクション/revisionで確定し、過去メモの履歴は作りません。保存対象の小節がない要求は `MemoTargetUnavailable` で拒否します。生成メモには元プロンプトと簡潔な結果・判断理由を含められますが、逐語的な内部思考過程は保存しません。
@@ -86,6 +87,12 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 ```
 
 MCPではWebSocketの `type` を除いた同じ引数を使います。
+
+停止中の連続小節を削除する例です。
+
+```json
+{"type":"applyScoreBatch","expectedRevision":42,"operations":[{"op":"deleteMeasureRange","firstMeasureId":"<measureId>","measureCount":2}]}
+```
 
 拍子と、その小節のテンポ点を同時に変更する例です。
 

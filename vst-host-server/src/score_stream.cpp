@@ -336,6 +336,7 @@ public:
             exec(db, "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, single_note_notation TEXT);"
                      "INSERT OR IGNORE INTO metadata(id,revision) VALUES(1,0);"
                      "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT, created_at TEXT, updated_at TEXT, memo TEXT);"
+                     "CREATE TABLE IF NOT EXISTS retired_measure_ids (id TEXT PRIMARY KEY);"
                      "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
                      "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
                      "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
@@ -1092,7 +1093,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                 hasTargetCandidate = hasTargetCandidate || !append->measures.empty();
             else if (const auto* insert = std::get_if<InsertMeasuresBefore>(&operation))
                 hasTargetCandidate = hasTargetCandidate || !insert->measures.empty();
-            else
+            else if (std::holds_alternative<ReplaceMeasureRange>(operation))
                 hasTargetCandidate = true;
         }
         if (!hasTargetCandidate)
@@ -1102,6 +1103,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     metadataColumnGuard.added = impl->ensureMeasureMetadataColumns();
     std::set<std::string> changed;
     std::vector<std::string> inserted;
+    std::vector<std::string> deleted;
     std::map<std::string, std::pair<std::size_t, std::size_t>> insertedLocations;
     std::size_t operationIndex = 0;
     const auto current = [&]() -> std::optional<Key> {
@@ -1116,7 +1118,14 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         const auto keys = impl->allocate(before, measures.size());
         for (std::size_t i = 0; i < measures.size(); ++i)
         {
-            const auto id = uuid7();
+            auto id = uuid7();
+            for (;;)
+            {
+                Statement existing(impl->db, "SELECT 1 FROM measures WHERE id=? UNION ALL SELECT 1 FROM retired_measure_ids WHERE id=?");
+                existing.text(1, id); existing.text(2, id);
+                if (!existing.step()) break;
+                id = uuid7();
+            }
             const auto timestamp = timestampFromUuid7(id);
             Statement q(impl->db, "INSERT INTO measures(id,order_key,data,created_at,updated_at,memo) VALUES(?,?,?,?,?,NULL)");
             q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i]));
@@ -1138,6 +1147,30 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                     throw ScoreError("PlaybackConflict", "cannot insert at or before started measure",
                                      {{value.beforeMeasureId, std::nullopt, "insertion before playback position"}});
                 add(before, value.measures);
+            }
+            else if constexpr (std::is_same_v<T, DeleteMeasureRange>)
+            {
+                if (guard.playbackActive) throw ScoreError("PlaybackConflict", "cannot delete while playback is active");
+                if (value.measureCount == 0 || value.measureCount > 10000)
+                    throw ScoreError("InvalidArgument", "invalid measure count");
+                const auto first = impl->key(value.firstMeasureId);
+                Statement q(impl->db, "SELECT id FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
+                q.integer(1, first); q.integer(2, static_cast<Key>(value.measureCount));
+                std::vector<std::string> targets;
+                while (q.step()) targets.push_back(q.text(0));
+                if (targets.size() != value.measureCount) throw ScoreError("InvalidArgument", "deletion range exceeds score");
+                for (const auto& id : targets)
+                {
+                    Statement retire(impl->db, "INSERT INTO retired_measure_ids(id) VALUES(?)");
+                    retire.text(1, id); retire.step();
+                    Statement points(impl->db, "DELETE FROM tempo_points WHERE measure_id=?");
+                    points.text(1, id); points.step();
+                    Statement remove(impl->db, "DELETE FROM measures WHERE id=?");
+                    remove.text(1, id); remove.step();
+                    changed.erase(id);
+                    insertedLocations.erase(id);
+                    deleted.push_back(id);
+                }
             }
             else
             {
@@ -1301,9 +1334,19 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     if (impl->hotBytes() > impl->options.maxHotBytes)
         throw ScoreError("StorageLimitReached", "hot storage capacity reached");
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
-    BatchResult result{expectedRevision + 1, {}};
+    BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt};
     for (const auto& id : inserted)
-        result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+        if (std::find(result.deletedMeasureIds.begin(), result.deletedMeasureIds.end(), id) == result.deletedMeasureIds.end())
+            result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+    if (!result.deletedMeasureIds.empty())
+    {
+        Statement first(impl->db, "SELECT id FROM measures ORDER BY order_key LIMIT 1");
+        if (first.step())
+        {
+            result.firstPosition = ScorePosition{first.text(0), "0/1"};
+            result.firstPositionForStatus = result.firstPosition;
+        }
+    }
     transaction.commit();
     pending.committed = true;
     metadataColumnGuard.added = false;

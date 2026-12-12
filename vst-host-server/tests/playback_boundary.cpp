@@ -95,6 +95,25 @@ int main()
     result = call(R"({"type":"getPlaybackStatus"})");
     require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 2, "status visible");
 
+    {
+        ScoreStream deletionStream(":memory:", converter.capabilities());
+        const auto batch = deletionStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}}}}, 0);
+        const auto first = batch.inserted[0].id;
+        const auto second = batch.inserted[1].id;
+        ScorePlaybackBoundary deletionBoundary(deletionStream);
+        ScoreCommands deletionApi(deletionStream, converter.capabilities(), deletionBoundary, nullptr, true);
+        require(deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1}]})")["error"]["code"] == "PlaybackConflict",
+                "initial waiting playback cannot delete");
+        deletionApi.executeJson(R"({"type":"stopPlayback"})");
+        deletionApi.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})");
+        require(deletionApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"] == juce::String(second),
+                "stopped seek selects second measure");
+        const auto deleted = deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + second + R"(","measureCount":1}]})");
+        require(static_cast<int>(deleted["revision"]) == 2 &&
+                deletionApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"] == juce::String(first),
+                "production playback boundary resets a deleted position");
+    }
+
     ScorePlaybackBoundary bounded(stream);
     ScoreCommands other(stream, converter.capabilities(), bounded, nullptr, true);
     for (int i = 0; i < 32; ++i)
