@@ -16,14 +16,14 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 - `Measure { id: MeasureId, orderKey, timeSignature, notes, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
 - 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
-- `ScoreNote { beatOffset, duration, kind, notation, articulation }`。`kind` は `chord` または `singleNote`。`notation` はコード記号、または現行HummingbirdプロファイルのNormal Keyラベルです。単音ラベルは入力キー識別であり、実音の周波数や発音オクターブではありません。
+- `ScoreNote { beatOffset, duration, kind, notation, velocity? }`。`kind` は `chord`、`singleNote` または `playKey`。コードは `articulation` と任意の `shape` を持ちます。単音ラベルはNormal Keyの入力キー識別であり、実音の周波数や発音オクターブではありません。
 - 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。未対応の記譜・奏法・アクションは推測せず拒否します。
 
-現在の同梱Hummingbird profileは単音ラベル `E3–C7` と `normal` に加え、コード `C` / `G` の `strumDown` のみを公開します。両コードはshape 1を選び、コードMIDI段階間隔は `chordStageGapMs: 10`、単音の段階間隔は `stageGapMs: 50` です。10 msは今回の聴取でgapごとの音声差を確認できなかったことを踏まえた運用上の選択であり、全条件で確認された最短値や実音のshape・ストラム方向の保証ではありません。他のコード、shape、ストラム奏法は未公開です。根拠と制限は[Issue #100の判断記録](verification/issue-100-chord-stage-gap-decision.md)にあります。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。送信前に接続先のcapabilitiesを確認してください。
+同梱Hummingbird profileは単音ラベル `E3–C7` に加え、中央区間のRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開します。`chordAllowedShapeArticulations[コード][shape]` の配列が許可される奏法の正確な集合です。`chordAllowedShapes` と `chordAllowedArticulations` はそれぞれの集合であり、その直積が許可されるとは限りません。shape省略時は `chordDefaultShapes[コード]` を適用します。これらの追加フィールドがない既存profileは従来どおりです。RMS達成は意図した発音や音高の証明ではありません。詳細は[収録記録](verification/issue-111-exhaustive-capture.md)を参照してください。コード段階間隔は10 ms、単音は50 msです。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。
 
 ### DB記法識別と旧DB
 

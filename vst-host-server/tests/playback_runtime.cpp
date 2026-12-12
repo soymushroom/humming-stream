@@ -154,6 +154,44 @@ void privateCandidates()
     }, "private playback renders the Hold Key prerequisite and arpeggio");
 }
 
+void releasedChordPlayback(bool minimal = false)
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 64, 4096});
+    McpAdapter mcp(runtime.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const std::string first = R"({"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown","shape":"shape1"}]})";
+    const std::string rest = R"json(,{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"Gm","articulation":"arpeggioString5","shape":"shape2"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"F#maj7","articulation":"strumUp","shape":"shape3"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"A7","articulation":"mutedStrumDown","shape":"shape4"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"D9","articulation":"lowerStringsUp","shape":"shape5"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"Bdim7","articulation":"upperStringsDown","shape":"shape2"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"C RUSH","articulation":"arpeggioString4","shape":"shape4"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"E7(#5)","articulation":"arpeggioString4","shape":"shape3"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"A#m11","articulation":"arpeggioString2","shape":"shape5"}]},{"timeSignature":"8/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"chord","notation":"G9sus4","articulation":"arpeggioString3","shape":"shape1"}]})json";
+    const auto added = call("applyScoreBatch",
+        R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[)" + first +
+        (minimal ? "" : rest) + "]}]}");
+    require(static_cast<int>(added["revision"]) == 1, "released chord score is accepted");
+    if (!minimal)
+        require(static_cast<int>(call("updateTempoMap", R"({"expectedRevision":1,"defaultBpm":120,"upsertPoints":[],"deletePoints":[]})")["revision"]) == 2,
+                "released chord score tempo is accepted");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    require(call("startPlayback", R"({"position":{"measureId":")" + id +
+                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "released chord start is accepted");
+    std::array<RenderMidiEvent, 4096> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    bool trigger = false;
+    eventually([&] {
+        if (processedRender(runtime, 512, output, written, consumed))
+            for (std::size_t i = 0; i < written; ++i)
+                trigger |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn;
+        const auto status = call("getPlaybackStatus", "{}");
+        require(status["lastError"].isVoid(), "released chord playback preparation must not fail");
+        return trigger;
+    }, "released chord renders a trigger");
+}
+
 void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& elapsed,
               std::vector<TimedMidi>& events)
 {
@@ -4324,6 +4362,16 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--released-chord")
+    {
+        releasedChordPlayback();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--released-chord-minimal")
+    {
+        releasedChordPlayback(true);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--private-play-key")
     {
         privatePlayKey(profile);

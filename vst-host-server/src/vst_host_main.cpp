@@ -134,6 +134,18 @@ public:
         }
         if (controlledShutdown && (!serve || mcp || gui))
         { fail("--controlled-shutdown requires --serve and cannot be combined with --gui or --mcp"); return; }
+        if (mcp && !prepareMcpOutput()) { fail("cannot isolate MCP output"); return; }
+#ifdef HUMMING_HOST_TESTING
+        wchar_t stdoutProbe[2]{};
+        if (mcp && GetEnvironmentVariableW(L"HUMMING_TEST_MCP_STDOUT_PROBE", stdoutProbe, 2))
+        {
+            std::fputs("mcp-stdout-probe-crt\n", stdout);
+            std::fflush(stdout);
+            static constexpr char message[] = "mcp-stdout-probe-win32\n";
+            DWORD written = 0;
+            WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, sizeof(message) - 1, &written, nullptr);
+        }
+#endif
         if (path.isEmpty())
         {
 #ifdef HUMMING_TEST_DEFAULT_PLUGIN
@@ -378,6 +390,7 @@ public:
         if (prepared_) plugin_->releaseResources();
         plugin_.reset();
         stateLock_.reset();
+        if (mcpOutput_) { CloseHandle(mcpOutput_); mcpOutput_ = nullptr; }
         if (netReady_) ix::uninitNetSystem();
         if (controlledShutdownSucceeded_)
         {
@@ -827,11 +840,36 @@ private:
                     "No new save will be started; an existing save may still finish.");
         }
     }
+    bool prepareMcpOutput()
+    {
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        const int stdoutFd = _fileno(stdout), stderrFd = _fileno(stderr);
+        if (!output || output == INVALID_HANDLE_VALUE || stdoutFd < 0 ||
+            !DuplicateHandle(GetCurrentProcess(), output, GetCurrentProcess(), &mcpOutput_,
+                             0, FALSE, DUPLICATE_SAME_ACCESS))
+            return false;
+        const auto errorHandle = stderrFd >= 0
+            ? reinterpret_cast<HANDLE>(_get_osfhandle(stderrFd)) : INVALID_HANDLE_VALUE;
+        using CompareHandles = BOOL (WINAPI*)(HANDLE, HANDLE);
+        const auto compare = reinterpret_cast<CompareHandles>(
+            GetProcAddress(GetModuleHandleW(L"KernelBase.dll"), "CompareObjectHandles"));
+        const bool same = errorHandle == output ||
+            (compare && errorHandle != INVALID_HANDLE_VALUE && compare(output, errorHandle));
+        const bool needSink = !compare || same || stderrFd < 0 || !errorHandle || errorHandle == INVALID_HANDLE_VALUE;
+        const int sink = needSink ? _open("NUL", _O_WRONLY | _O_BINARY) : -1;
+        const int destination = needSink ? sink : stderrFd;
+        std::fflush(stdout);
+        const bool ok = destination >= 0 && _dup2(destination, stdoutFd) == 0 &&
+            SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(stdoutFd)));
+        if (sink >= 0) _close(sink);
+        return ok;
+    }
+
     void startMcp()
     {
         mcpThread_ = std::thread([this] {
             bool failed = false;
-            const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+            const HANDLE output = mcpOutput_;
 #ifdef HUMMING_HOST_TESTING
             wchar_t recoveryProbe[256]{};
             const bool probeRecovery = GetEnvironmentVariableW(L"HUMMING_TEST_MCP_RECOVERY_PROBE", recoveryProbe, 256) > 0;
@@ -899,15 +937,13 @@ private:
             if (failed && output && output != INVALID_HANDLE_VALUE)
             {
                 const int stdoutFd = _fileno(stdout), stderrFd = _fileno(stderr);
-                const bool stdoutOwns = stdoutFd >= 0 &&
-                    reinterpret_cast<HANDLE>(_get_osfhandle(stdoutFd)) == output;
                 const auto stderrHandle = stderrFd >= 0
                     ? reinterpret_cast<HANDLE>(_get_osfhandle(stderrFd)) : INVALID_HANDLE_VALUE;
                 using CompareHandles = BOOL (WINAPI*)(HANDLE, HANDLE);
                 const auto compare = reinterpret_cast<CompareHandles>(
                     GetProcAddress(GetModuleHandleW(L"KernelBase.dll"), "CompareObjectHandles"));
-                const bool stderrShares = stderrHandle == output ||
-                    (compare && stderrHandle != INVALID_HANDLE_VALUE && compare(output, stderrHandle));
+                const bool stderrShares = stderrFd >= 0 && (!compare || stderrHandle == output ||
+                    (stderrHandle != INVALID_HANDLE_VALUE && compare(output, stderrHandle)));
                 const int sink = _open("NUL", _O_WRONLY | _O_BINARY);
                 if (sink >= 0)
                 {
@@ -918,13 +954,15 @@ private:
                         safe = _dup2(sink, stderrFd) == 0;
                         if (safe) SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(stderrFd)));
                     }
-                    if (safe && stdoutOwns)
+                    if (safe && stdoutFd >= 0)
                     {
                         safe = _dup2(sink, stdoutFd) == 0;
                         if (safe) SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(stdoutFd)));
                     }
                     _close(sink);
                 }
+                CloseHandle(output);
+                mcpOutput_ = nullptr;
             }
 #ifdef HUMMING_HOST_TESTING
             wchar_t streamEvent[256]{};
@@ -978,6 +1016,7 @@ private:
     std::atomic<bool> statusStopping_{false};
     std::thread statusThread_;
     int port_ = 8765;
+    HANDLE mcpOutput_ = nullptr;
     std::atomic<bool> stoppingMcp_{false}, mcpDone_{false};
     std::thread mcpThread_;
     juce::File stateFile_;

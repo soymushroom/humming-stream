@@ -44,7 +44,8 @@ void expect(const YAML::Node& node, const char* value)
 HummingbirdProfile parse(const YAML::Node& root)
 {
     keys(root, {"schemaVersion", "instrumentId", "midi", "notationMappings",
-                "logicalActions", "articulations", "chordAllowedShapes", "chordAllowedArticulations"});
+                "logicalActions", "articulations", "chordAllowedShapes", "chordAllowedArticulations",
+                "chordAllowedShapeArticulations"});
     if (root["schemaVersion"].as<int>() != 2)
         throw std::invalid_argument("unsupported profile version; version 1 pitch ranges must not be migrated automatically");
     expect(root["instrumentId"], "hummingbird");
@@ -168,6 +169,25 @@ HummingbirdProfile parse(const YAML::Node& root)
             for (const auto& name : item.second)
                 if (!names.insert(name.as<std::string>()).second)
                     throw std::invalid_argument("duplicate allowed chord articulation");
+        }
+    }
+    if (root["chordAllowedShapeArticulations"])
+    {
+        const auto restrictions = root["chordAllowedShapeArticulations"];
+        uniqueKeys(restrictions);
+        if (restrictions.size() == 0) throw std::invalid_argument("empty chord shape articulation restrictions");
+        for (const auto& chord : restrictions)
+        {
+            uniqueKeys(chord.second);
+            auto& shapes = result.chordAllowedShapeArticulations[chord.first.as<std::string>()];
+            for (const auto& shape : chord.second)
+            {
+                if (!shape.second.IsSequence()) throw std::invalid_argument("allowed articulations must be a sequence");
+                auto& names = shapes[shape.first.as<std::string>()];
+                for (const auto& name : shape.second)
+                    if (!names.insert(name.as<std::string>()).second)
+                        throw std::invalid_argument("duplicate allowed chord shape articulation");
+            }
         }
     }
     HummingbirdMidi validated(result);

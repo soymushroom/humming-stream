@@ -24,7 +24,7 @@
 
 [後続のproduction比較](issue-3-production-comparison.md)は、最初のコードで不足したhost pre-rollを[PR #41](https://github.com/soymushroom/humming-stream/pull/41)で修正した後、同じ状態・同じプロセスでC/Gストラム、候補C3、E2、User Chord1/2を観測しました。E2は左右・2窓とも許容差内でしたが、C3候補には+18.13 centがあり不採用でした。GUI名と有音フレット配置を対応付けても任意ルート変更方式は未確定で、混在の整合確認には至りませんでした。
 
-[Issue #80の公開判定](issue-80-code-strum-publication.md)では、このC/G・shape 1・down-strumの過去記録を現行profileと区別しています。記録は100 ms stage gap、現行profileは50 msのため、コード・形状・ストラムmapは引き続き公開していません。
+[Issue #80の公開判定](issue-80-code-strum-publication.md)は当時のprofileと100 msの過去記録を区別した履歴です。その後の公開範囲と限界は[Issue #111の収録記録](issue-111-exhaustive-capture.md)を参照してください。
 
 実音測定は旧profileのE2一鍵・同一保存構成に限ります。現行profileの全音域、別キー、コード・単音の混在、別奏法、別パッチの成功を示しません。先行ブラウザー試行では2回の復旧があり、接続境界と古い出力の扱いにあった計測ハーネスの誤りも修正されています。成功runのゼロ値を、常に復旧も欠落もない保証に一般化しません。
 
