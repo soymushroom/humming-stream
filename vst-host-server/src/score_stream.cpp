@@ -1109,11 +1109,11 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::vector<std::string> deleted;
     std::map<std::string, std::pair<std::size_t, std::size_t>> insertedLocations;
     std::size_t operationIndex = 0;
-    auto waitingAnchor = guard.waitingContinuation ? guard.currentMeasureId : std::optional<std::string>{};
+    auto waitingAnchor = guard.waitingContinuation ? guard.waitingAnchorMeasureId : std::optional<std::string>{};
     auto startedAnchor = guard.currentMeasureId;
     const auto current = [&]() -> std::optional<Key> {
         if (!guard.playbackActive) return std::nullopt;
-        if (guard.waitingContinuation)
+        if (guard.waitingDeletion && guard.waitingContinuation)
             return waitingAnchor ? std::optional<Key>(impl->key(*waitingAnchor)) : std::nullopt;
         if (!startedAnchor) throw ScoreError("InvalidArgument", "active playback requires a position");
         return impl->key(*startedAnchor);

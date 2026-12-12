@@ -47,10 +47,15 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
     if (prepareTailEdit_) prepareTailEdit_();
     if (!failureGate_.failureReported()) synchronizeClock();
     lease->guard = control_.editGuard();
+    if ((control_.state() == PlaybackState::WaitingForData || control_.state() == PlaybackState::Paused) &&
+        (waitingTail_ || detachedWaiting_))
+    {
+        lease->guard.waitingContinuation = true;
+        lease->guard.waitingAnchorMeasureId = waitingTail_;
+    }
     if (control_.state() == PlaybackState::WaitingForData)
     {
         lease->guard.waitingDeletion = true;
-        lease->guard.waitingContinuation = waitingTail_.has_value() || detachedWaiting_;
         if (waitingTail_)
         {
             lease->guard.currentMeasureId = waitingTail_;
@@ -270,7 +275,7 @@ void ScorePlaybackBoundary::scoreMeasuresDeleted(const std::vector<std::string>&
             waitingTail_ = lastExistingPosition
                 ? std::optional<std::string>(std::move(lastExistingPosition->measureId)) : std::nullopt;
             detachedWaiting_ = !waitingTail_;
-            control_.resetStartedThrough(std::nullopt);
+            control_.resetStartedThrough(waitingTail_);
             initialAppend_ = std::move(waitingNextPosition);
         }
         if (deleted(control_.position()))
