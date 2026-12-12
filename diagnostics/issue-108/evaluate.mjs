@@ -1,17 +1,19 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const [pcmPath, manifestPath, wavPath, reportPath] = process.argv.slice(2);
-if (!pcmPath || !manifestPath || !wavPath || !reportPath || process.argv.length !== 6) {
-  throw new Error('Usage: node evaluate.mjs <capture.f32> <manifest.json> <output.wav> <report.json>');
+const [pcmPath, manifestPath, wavPath, reportPath, option] = process.argv.slice(2);
+if (!pcmPath || !manifestPath || !wavPath || !reportPath ||
+    (process.argv.length !== 6 && (process.argv.length !== 7 || option !== '--middle-half'))) {
+  throw new Error('Usage: node evaluate.mjs <capture.f32> <manifest.json> <output.wav> <report.json> [--middle-half]');
 }
+const middleHalf = option === '--middle-half';
 if (resolve(wavPath) === resolve(reportPath) || existsSync(wavPath) || existsSync(reportPath)) {
   throw new Error('Output paths must be different and must not already exist');
 }
 
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 const { sampleRate, channels, background, events } = manifest;
-if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || sampleRate % 2 !== 0 || channels !== 2 ||
+if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || sampleRate % (middleHalf ? 8 : 2) !== 0 || channels !== 2 ||
     !background || !Array.isArray(events) || events.length === 0) {
   throw new Error('Invalid capture manifest');
 }
@@ -52,12 +54,19 @@ const backgroundRms = rms(background.startFrame, background.frameCount);
 const threshold = Math.max(backgroundRms * 10 ** (6 / 20), 10 ** (-80 / 20));
 const results = events.map((event) => {
   if (typeof event.label !== 'string' || !event.label) throw new Error('Invalid event label');
-  const value = rms(event.startFrame, sampleRate / 2);
+  const intervalFrames = sampleRate / 2;
+  if (!Number.isSafeInteger(event.startFrame) || event.startFrame < 0 ||
+      event.startFrame + intervalFrames > frameCount) throw new Error('Audio interval outside capture');
+  const rmsStartFrame = event.startFrame + (middleHalf ? sampleRate / 8 : 0);
+  const rmsFrameCount = middleHalf ? sampleRate / 4 : intervalFrames;
+  const value = rms(rmsStartFrame, rmsFrameCount);
   return {
     label: event.label,
     startFrame: event.startFrame,
     startSeconds: event.startFrame / sampleRate,
     durationSeconds: 0.5,
+    rmsStartFrame,
+    rmsFrameCount,
     rms: value,
     rmsDbfs: value === 0 ? null : 20 * Math.log10(value),
     passed: value >= threshold,
@@ -86,7 +95,9 @@ const report = {
   threshold,
   thresholdDbfs: 20 * Math.log10(threshold),
   events: results,
-  limitations: 'RMS can include previous-event tails and noise; it does not verify individual onset, pitch, or chord tones.',
+  limitations: middleHalf
+    ? 'RMS uses the middle half of each candidate interval. Previous-event tails and noise can still be present, and short transients may be missed; RMS does not verify onset, pitch, or chord tones.'
+    : 'RMS can include previous-event tails and noise; it does not verify individual onset, pitch, or chord tones.',
 };
 let wavFile;
 let created = false;

@@ -38,8 +38,15 @@ node diagnostics\issue-111\exhaustive.mjs --all schedule.json manifest.json
 ```
 
 Supply the schedule to `chord_measure` using its `--sequence` option, then pass
-its `.f32` PCM and the manifest to `diagnostics\issue-108\evaluate.mjs`. Each
-capture and evaluation must use new output paths. The manifest includes global
+its `.f32` PCM and the manifest to `diagnostics\issue-108\evaluate.mjs` with
+`--middle-half`. This evaluates the middle half of each quarter-note interval
+(0.125–0.375 seconds after onset), while retaining the complete WAV:
+
+```powershell
+node diagnostics\issue-108\evaluate.mjs capture.f32 manifest.json candidates.wav report.json --middle-half
+```
+
+Each capture and evaluation must use new output paths. The manifest includes global
 indices, frame positions, candidate details, setup and background range.
 This sequence is approximately 3 hours 16 minutes 6 seconds, plus the capture
 host's 60-second warm-up. It produces approximately 4.52 GB of float PCM and
@@ -75,8 +82,10 @@ substitute for the continuous capture.
 
 Retain the original settings and record the plugin version and capture state;
 factory-default equivalence remains unconfirmed. The existing evaluator reports
-RMS against the greater of background +6 dB and -80 dBFS for each candidate,
-but previous-event tails and noise can satisfy that threshold. It does not
+RMS against the greater of background +6 dB and -80 dBFS for each candidate.
+The middle-half window reduces but does not eliminate previous-event tails or
+noise, and may miss short transients. The HTML report can play the RMS window,
+the complete candidate interval, or surrounding context. RMS does not
 verify an onset, pitch, or chord tones. Do not treat a silent inapplicable
 string as a proven failure or an audible tail as proof of the intended note.
 

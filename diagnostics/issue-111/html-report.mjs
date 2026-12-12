@@ -21,10 +21,14 @@ if (!Number.isSafeInteger(manifest.sampleRate) || manifest.sampleRate <= 0 ||
 for (let i = 0; i < manifest.events.length; i++) {
   const m = manifest.events[i];
   const r = report.events[i];
+  const hasRmsWindow = r.rmsStartFrame !== undefined || r.rmsFrameCount !== undefined;
   if (typeof m.label !== 'string' || m.label !== r.label ||
       !Number.isSafeInteger(m.startFrame) || m.startFrame < 0 || m.startFrame !== r.startFrame ||
       r.startSeconds !== m.startFrame / manifest.sampleRate ||
       !Number.isFinite(r.durationSeconds) || r.durationSeconds <= 0 ||
+      (hasRmsWindow && (!Number.isSafeInteger(r.rmsStartFrame) || !Number.isSafeInteger(r.rmsFrameCount) ||
+        r.rmsFrameCount <= 0 || r.rmsStartFrame < m.startFrame ||
+        r.rmsStartFrame + r.rmsFrameCount > m.startFrame + r.durationSeconds * manifest.sampleRate)) ||
       !Number.isFinite(r.rms) || r.rms < 0 ||
       !(r.rmsDbfs === null || Number.isFinite(r.rmsDbfs)) || typeof r.passed !== 'boolean') {
     throw new Error(`Invalid or mismatched interval at index ${i}`);

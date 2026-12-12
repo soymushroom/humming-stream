@@ -53,7 +53,7 @@
     <h2>音声と選択区間</h2>
     <audio id="audio" controls preload="metadata"></audio>
     <p id="playback" role="status">一覧から再生する区間を選択してください。</p>
-    <label><span>再生範囲</span><select id="play-mode"><option value="interval">判定区間のみ（0.5秒）</option><option value="context">前後0.5秒を含む</option></select></label>
+    <label><span>再生範囲</span><select id="play-mode"><option value="analysis">RMS計算区間</option><option value="interval">音符の全区間</option><option value="context">前後0.5秒を含む</option></select></label>
     <p class="subtle">音が出ない場合は音量とブラウザの音声設定を確認してください。WAVはこのHTMLと同じフォルダーに置いてください。</p>
     <h3>選択区間の詳細</h3>
     <dl id="detail"><dt>未選択</dt><dd>一覧の「詳細」または「再生」を選択してください。</dd></dl>
@@ -123,7 +123,9 @@
       ['奏法 / MIDI', `${entry.articulation || entry.notation || '—'} / ${entry.triggerMidi ?? '—'}`],
       ['コード認識MIDI', entry.recognitionMidi ? entry.recognitionMidi.join(', ') : '—'],
       ['開始', `${time(entry.startSeconds)} (${entry.startSeconds} 秒 / ${entry.startFrame} frame)`],
-      ['長さ', `${entry.durationSeconds} 秒`], ['RMS', `${entry.rms} (${db(entry)} dBFS)`],
+      ['長さ', `${entry.durationSeconds} 秒`],
+      ['RMS計算区間', `${time((entry.rmsStartFrame ?? entry.startFrame) / report.sampleRate)} から ${time(((entry.rmsStartFrame ?? entry.startFrame) + (entry.rmsFrameCount ?? entry.durationSeconds * report.sampleRate)) / report.sampleRate)} まで`],
+      ['RMS', `${entry.rms} (${db(entry)} dBFS)`],
       ['判定', entry.passed ? '閾値以上' : '閾値未達'],
       ['先行演奏', setupEvent ? `${setupEvent.label} (${time(setupEvent.startFrame / manifest.sampleRate)})` : 'なし'],
       ['根拠', entry.evidence || '—'],
@@ -151,9 +153,13 @@
   async function play(entry) {
     showDetail(entry);
     const token = ++playbackToken;
-    const context = byId('play-mode').value === 'context' ? 0.5 : 0;
-    const start = Math.max(0, entry.startSeconds - context);
-    const end = entry.startSeconds + entry.durationSeconds + context;
+    const mode = byId('play-mode').value;
+    const context = mode === 'context' ? 0.5 : 0;
+    const start = mode === 'analysis' ? (entry.rmsStartFrame ?? entry.startFrame) / report.sampleRate
+      : Math.max(0, entry.startSeconds - context);
+    const end = mode === 'analysis'
+      ? ((entry.rmsStartFrame ?? entry.startFrame) + (entry.rmsFrameCount ?? entry.durationSeconds * report.sampleRate)) / report.sampleRate
+      : entry.startSeconds + entry.durationSeconds + context;
     stopAt = null;
     audio.pause();
     byId('playback').textContent = `${entry.label}：${time(start)} から ${time(end)} まで`;
