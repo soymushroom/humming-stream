@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hummingbird 検証レポート</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172533; background: #f3f6f7; }
+  body { margin: 0; }
+  main { max-width: 1280px; margin: auto; padding: 1.5rem; }
+  h1 { margin-bottom: .3rem; }
+  .panel { background: white; border: 1px solid #d5dfe2; border-radius: .6rem; padding: 1rem; margin: 1rem 0; }
+  .warning { border-left: .35rem solid #c17a08; background: #fffaef; }
+  .filters { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; }
+  label { display: grid; gap: .25rem; font-size: .9rem; }
+  select, input, button { font: inherit; padding: .4rem; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  audio { width: 100%; }
+  .table { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { padding: .5rem; text-align: left; border-bottom: 1px solid #e4ebed; white-space: nowrap; }
+  th { background: #eef4f5; }
+  .failed { color: #a02222; font-weight: bold; }
+  .passed { color: #145a3c; }
+  .pagination { display: flex; gap: .75rem; align-items: center; margin-top: .8rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; margin: 0; }
+  dt { font-weight: bold; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .subtle { color: #4a606b; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hummingbird 検証レポート</h1>
+  <p class="subtle">サービスとは独立したローカル検証用データです。</p>
+  <section class="panel warning">
+    <strong>判定はRMS閾値のみです。</strong>
+    音の余韻やノイズでも合格し、適用外の弦では無音になりえます。音高・構成音・意図した発音を保証せず、公開可否を決定するものではありません。音源設定の既定値との一致は未確認です。
+  </section>
+  <section class="panel">
+    <h2>全体結果</h2>
+    <p id="summary"></p>
+    <p id="background" class="subtle"></p>
+    <p id="limitations" class="subtle"></p>
+  </section>
+  <section class="panel">
+    <h2>音声と選択区間</h2>
+    <audio id="audio" controls preload="metadata"></audio>
+    <p id="playback" role="status">一覧から再生する区間を選択してください。</p>
+    <label><span>再生範囲</span><select id="play-mode"><option value="interval">判定区間のみ（0.5秒）</option><option value="context">前後0.5秒を含む</option></select></label>
+    <p class="subtle">音が出ない場合は音量とブラウザの音声設定を確認してください。WAVはこのHTMLと同じフォルダーに置いてください。</p>
+    <h3>選択区間の詳細</h3>
+    <dl id="detail"><dt>未選択</dt><dd>一覧の「詳細」または「再生」を選択してください。</dd></dl>
+  </section>
+  <section class="panel">
+    <h2>区間一覧</h2>
+    <div class="filters">
+      <label>コード / Play Key<select id="notation"><option value="">すべて</option></select></label>
+      <label>Shape<select id="shape"><option value="">すべて</option></select></label>
+      <label>奏法<select id="articulation"><option value="">すべて</option></select></label>
+      <label>判定<select id="status"><option value="">すべて</option><option value="pass">閾値以上</option><option value="fail">閾値未達</option></select></label>
+      <label>検索<input id="search" type="search" placeholder="名称または番号"></label>
+    </div>
+    <p id="match-count" role="status"></p>
+    <div class="table"><table>
+      <thead><tr><th>番号</th><th>コード / Play Key</th><th>Shape</th><th>奏法</th><th>開始</th><th>RMS dBFS</th><th>判定</th><th>操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <div class="pagination"><button id="previous" type="button">前へ</button><span id="page"></span><button id="next" type="button">次へ</button></div>
+  </section>
+</main>
+<script id="report-data" type="application/json"><!--REPORT_DATA--></script>
+<script>
+(() => {
+  'use strict';
+  const { manifest, report, audio: audioName } = JSON.parse(document.getElementById('report-data').textContent);
+  const byId = (id) => document.getElementById(id);
+  const audio = byId('audio');
+  audio.src = audioName;
+  const entries = manifest.events.map((event, i) => ({ ...event, ...report.events[i] }));
+  const setup = new Map((manifest.setup || []).map((item) => [item.candidateIndex, item]));
+  const count = entries.filter((entry) => entry.passed).length;
+  byId('summary').textContent = `全 ${entries.length.toLocaleString()} 区間：閾値以上 ${count.toLocaleString()}、閾値未達 ${(entries.length - count).toLocaleString()}。閾値 ${report.thresholdDbfs.toFixed(2)} dBFS。`;
+  byId('background').textContent = `背景RMS: ${report.backgroundRmsDbfs == null ? '無音（−∞）' : report.backgroundRmsDbfs.toFixed(2) + ' dBFS'}。サンプルレート: ${report.sampleRate} Hz。`;
+  byId('limitations').textContent = [manifest.limitations, report.limitations].filter(Boolean).join(' ');
+  const filters = ['notation', 'shape', 'articulation', 'status', 'search'].map(byId);
+  for (const key of ['notation', 'shape', 'articulation']) {
+    const values = [...new Set(entries.map((entry) => key === 'articulation' && entry.kind === 'playKey' ? 'Play Key' : entry[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    for (const value of values) byId(key).add(new Option(value, value));
+  }
+  let page = 0;
+  let filtered = entries;
+  const perPage = 100;
+  const time = (seconds) => {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const remainder = (seconds % 60).toFixed(3).padStart(6, '0');
+    return `${hours}:${String(minutes).padStart(2, '0')}:${remainder}`;
+  };
+  const db = (entry) => entry.rmsDbfs == null ? '−∞' : entry.rmsDbfs.toFixed(2);
+  function showDetail(entry) {
+    const setupEvent = setup.get(entry.index);
+    const fields = [
+      ['番号', entry.index ?? entries.indexOf(entry)], ['対象', entry.label],
+      ['コード / Play Key', entry.notation ?? '—'], ['Shape / MIDI', entry.shape ? `${entry.shape} / ${entry.shapeMidi}` : '—'],
+      ['奏法 / MIDI', `${entry.articulation || entry.notation || '—'} / ${entry.triggerMidi ?? '—'}`],
+      ['コード認識MIDI', entry.recognitionMidi ? entry.recognitionMidi.join(', ') : '—'],
+      ['開始', `${time(entry.startSeconds)} (${entry.startSeconds} 秒 / ${entry.startFrame} frame)`],
+      ['長さ', `${entry.durationSeconds} 秒`], ['RMS', `${entry.rms} (${db(entry)} dBFS)`],
+      ['判定', entry.passed ? '閾値以上' : '閾値未達'],
+      ['先行演奏', setupEvent ? `${setupEvent.label} (${time(setupEvent.startFrame / manifest.sampleRate)})` : 'なし'],
+      ['根拠', entry.evidence || '—'],
+    ];
+    const detail = byId('detail');
+    detail.replaceChildren();
+    for (const [label, value] of fields) {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = label;
+      dd.textContent = String(value);
+      detail.append(dt, dd);
+    }
+  }
+  let stopAt = null;
+  let playbackToken = 0;
+  function checkEnd() {
+    if (stopAt !== null && !audio.paused) {
+      if (audio.currentTime >= stopAt) {
+        audio.pause();
+        stopAt = null;
+        byId('playback').textContent += '（再生終了）';
+      } else requestAnimationFrame(checkEnd);
+    }
+  }
+  async function play(entry) {
+    showDetail(entry);
+    const token = ++playbackToken;
+    const context = byId('play-mode').value === 'context' ? 0.5 : 0;
+    const start = Math.max(0, entry.startSeconds - context);
+    const end = entry.startSeconds + entry.durationSeconds + context;
+    stopAt = null;
+    audio.pause();
+    byId('playback').textContent = `${entry.label}：${time(start)} から ${time(end)} まで`;
+    try {
+      audio.currentTime = start;
+      await audio.play();
+      if (token !== playbackToken) return;
+      stopAt = end;
+      requestAnimationFrame(checkEnd);
+    } catch (error) {
+      if (token === playbackToken) byId('playback').textContent = `再生できません: ${error.message}`;
+    }
+  }
+  audio.addEventListener('error', () => { byId('playback').textContent = '音声ファイルを開けません。WAVの場所とブラウザの対応を確認してください。'; });
+  function filter() {
+    const [notation, shape, articulation, status, search] = filters.map((element) => element.value);
+    const term = search.trim().toLowerCase();
+    filtered = entries.filter((entry) =>
+      (!notation || entry.notation === notation) && (!shape || entry.shape === shape) &&
+      (!articulation || (entry.kind === 'playKey' ? 'Play Key' : entry.articulation) === articulation) &&
+      (!status || (status === 'pass') === entry.passed) &&
+      (!term || `${entry.index} ${entry.label}`.toLowerCase().includes(term)));
+    page = 0;
+    render();
+  }
+  function render() {
+    const rows = byId('rows');
+    rows.replaceChildren();
+    for (const entry of filtered.slice(page * perPage, (page + 1) * perPage)) {
+      const tr = document.createElement('tr');
+      const values = [entry.index, entry.notation, entry.shape || '—', entry.articulation || 'Play Key', time(entry.startSeconds), db(entry), entry.passed ? '閾値以上' : '閾値未達'];
+      values.forEach((value, i) => {
+        const td = document.createElement('td');
+        td.textContent = String(value ?? '—');
+        if (i === 6) td.className = entry.passed ? 'passed' : 'failed';
+        tr.append(td);
+      });
+      const actions = document.createElement('td');
+      for (const [label, action] of [['詳細', () => showDetail(entry)], ['再生', () => play(entry)]]) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.textContent = label; button.addEventListener('click', action);
+        actions.append(button, ' ');
+      }
+      tr.append(actions);
+      rows.append(tr);
+    }
+    const pages = Math.ceil(filtered.length / perPage);
+    byId('match-count').textContent = `${filtered.length.toLocaleString()} 区間が該当`;
+    byId('page').textContent = pages ? `${page + 1} / ${pages} ページ` : '該当なし';
+    byId('previous').disabled = page === 0;
+    byId('next').disabled = page + 1 >= pages;
+  }
+  for (const element of filters) element.addEventListener(element.tagName === 'INPUT' ? 'input' : 'change', filter);
+  byId('previous').addEventListener('click', () => { page--; render(); });
+  byId('next').addEventListener('click', () => { page++; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

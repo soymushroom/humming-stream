@@ -11,6 +11,20 @@ The 48 kHz stereo WAV is 3:16:06 long. The local artifacts are in
 - `capture.csv.f32`, `capture.csv`, `schedule.json`, and `capture.log`: source
   PCM, block trace, MIDI schedule and diagnostic log.
 - `completion.json`: capture/evaluation completion and saved-state hash.
+- `report-complete.html`: local interactive report, including filters, interval
+  details and playback. Open it in a browser with `candidates.wav` in the same
+  directory; no web service is needed.
+
+To generate a new report from an existing capture without overwriting files:
+
+```powershell
+node diagnostics\issue-111\html-report.mjs C:\path\manifest.json C:\path\report.json C:\path\candidates.wav C:\path\report.html
+```
+
+The HTML embeds the result data and links to the WAV by relative filename.
+Use a new HTML path in the WAV's directory. The generator rejects mismatched
+manifest/report intervals. The **前後0.5秒を含む** playback option includes the
+preceding setup for Play Keys that need one.
 
 The manifest and report each contain 23,526 entries and their labels and start
 frames match. Background RMS was zero, so the threshold was -80 dBFS.
