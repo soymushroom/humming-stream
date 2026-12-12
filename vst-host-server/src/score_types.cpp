@@ -209,6 +209,17 @@ std::vector<ValidationError> validateMeasure(
                 if (allowed == capabilities.chordAllowedShapes.end() || !allowed->second.contains(*note.shape))
                     fail("unsupported chord and shape combination", ValidationFailure::unsupportedNotation);
             }
+            if (!capabilities.chordAllowedShapeArticulations.empty())
+            {
+                const auto matrix = capabilities.chordAllowedShapeArticulations.find(note.notation);
+                const auto defaultShape = capabilities.chordDefaultShapes.find(note.notation);
+                const auto selectedShape = note.shape ? *note.shape :
+                    (defaultShape == capabilities.chordDefaultShapes.end() ? "" : defaultShape->second);
+                if (matrix == capabilities.chordAllowedShapeArticulations.end() ||
+                    !matrix->second.contains(selectedShape) ||
+                    !matrix->second.at(selectedShape).contains(note.articulation))
+                    fail("unsupported chord, shape and articulation combination", ValidationFailure::unsupportedNotation);
+            }
         }
         else if (note.kind == "singleNote")
         {

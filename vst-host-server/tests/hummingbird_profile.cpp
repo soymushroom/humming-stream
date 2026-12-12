@@ -31,13 +31,17 @@ int main() try
     const auto init = target.initialization();
     require(init.size() == 2 && init[1].number == 54 && init[1].value == 127, "target initialization");
     const auto capabilities = target.capabilities();
-    require(capabilities.chords == std::map<std::string, std::set<std::string>>{
-                {"C", {"strumDown"}}, {"G", {"strumDown"}}} &&
+    std::size_t chordCombinations = 0;
+    for (const auto& [chordName, shapes] : capabilities.chordAllowedShapeArticulations)
+        for (const auto& [shape, names] : shapes)
+            chordCombinations += names.size();
+    require(capabilities.chords.size() == 336 && chordCombinations == 20832 &&
             capabilities.singleNotes.size() == 45 &&
             capabilities.singleNoteArticulations == std::set<std::string>{"normal"} &&
-            capabilities.chordShapes == std::set<std::string>{"shape1"} &&
-            capabilities.playKeys.empty(),
-            "target exposes only the verified chords, strum, and Normal Key labels");
+            capabilities.chordShapes == std::set<std::string>{"shape1", "shape2", "shape3", "shape4", "shape5"} &&
+            capabilities.playKeys == std::set<std::string>{"fingerReleaseFretNoise", "glissDown",
+                                                          "fretPositionChangeNoise"},
+            "target exposes 20832 chord combinations and three Play Keys");
     const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
     const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});
     require(firstSingle.size() == 4 && firstSingle[0].number == 40 &&
@@ -63,10 +67,19 @@ int main() try
             "label below supported range");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "C#7", "normal"}); },
             "label above supported range");
-    rejects([&] { target.convert({"0/1", "1/1", "chord", "Am", "strumDown"}); },
-            "unverified chord is not released");
-    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "strumUp"}); },
-            "unverified strum is not released");
+    require(target.convert({"0/1", "1/1", "chord", "Am", "strumDown"})[8].number == 48 &&
+            target.convert({"0/1", "1/1", "chord", "C", "strumUp"})[8].number == 49,
+            "new chord and strum use the documented MIDI triggers");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "Cm", "arpeggioString5", {}, "shape3"}); },
+            "failed chord-shape-arpeggio combination is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "C RUSH", "arpeggioString1"}); },
+            "an excluded default-shape articulation is not released when shape is omitted");
+    rejects([&] { target.convert({"0/1", "1/1", "chord", "C RUSH", "arpeggioString6", {}, "shape4"}); },
+            "an arpeggio failing the middle-window measurement is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "playKey", "pickingNoise", ""}); },
+            "failed independent Play Key is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "playKey", "repeatSameNote", ""}); },
+            "a Play Key failing the middle-window measurement is not released");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "normal"}); },
             "unconfigured normal chord key");
     rejects([&] { target.convert({"0/1", "1/1", "singleNote", "E3", "strumDown"}); },
@@ -113,8 +126,8 @@ articulations:
     const auto arpeggioActions = arpeggio.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"});
     require(arpeggioActions[8].number == 52 && arpeggioActions[8].role == MidiRole::trigger,
             "configured arpeggio selects its string key");
-    rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"}); },
-            "unverified arpeggio is not released");
+    require(target.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"})[8].number == 52,
+            "released arpeggio uses its string key");
 
     const HummingbirdMidi candidates(loadHummingbirdProfile(VERIFICATION_PROFILE_PATH));
     require(candidates.capabilities().singleNotes == capabilities.singleNotes,
@@ -139,6 +152,28 @@ articulations:
             "shape restrictions require articulation restrictions");
     rejects([&] { parseHummingbirdProfile(fixture + "\nchordAllowedShapes: {}\n"); },
             "explicit empty restrictions cannot disable validation");
+
+    auto shapeSpecific = fixture;
+    shapeSpecific.replace(shapeSpecific.find("chordShapeKeys: {shape1: 19}"), 28,
+                          "chordShapeKeys: {shape1: 19, shape2: 20}");
+    shapeSpecific.replace(shapeSpecific.find("strumKeys: {fullDown: 25}"), 25,
+                          "strumKeys: {fullDown: 25, string5: 53}");
+    shapeSpecific += "  arpeggioString5: {triggerKey: string5}\n"
+                     "chordAllowedShapeArticulations:\n"
+                     "  C:\n"
+                     "    shape1: [strumDown, arpeggioString5]\n"
+                     "    shape2: [strumDown]\n";
+    const HummingbirdMidi matrix(parseHummingbirdProfile(shapeSpecific));
+    require(matrix.convert({"0/1", "1/1", "chord", "C", "arpeggioString5"})[8].number == 53 &&
+            matrix.convert({"0/1", "1/1", "chord", "C", "strumDown", {}, "shape2"})[6].number == 20,
+            "shape-specific restrictions preserve allowed articulations and default shape");
+    rejects([&] { matrix.convert({"0/1", "1/1", "chord", "C", "arpeggioString5", {}, "shape2"}); },
+            "an articulation excluded only for this shape must be rejected");
+    auto invalidMatrix = shapeSpecific;
+    invalidMatrix.replace(invalidMatrix.find("shape2: [strumDown]"), 19, "shape2: []");
+    rejects([&] { parseHummingbirdProfile(invalidMatrix); }, "empty shape articulation list");
+    rejects([&] { parseHummingbirdProfile(shapeSpecific + "chordAllowedShapes: {C: [shape1, shape2]}\n"); },
+            "conflicting restriction formats are rejected");
 
     // Synthetic input keys, not measurements or Hummingbird assignments.
     auto mapped = fixture;

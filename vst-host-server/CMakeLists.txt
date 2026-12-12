@@ -230,6 +230,10 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
     "$<TARGET_FILE:humming_vst_test_host>")
+  add_test(NAME humming_vst_mcp_output COMMAND humming_vst_process_test
+    "$<TARGET_FILE:humming_vst_host>"
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    "$<TARGET_FILE:humming_vst_test_host>" --mcp-output)
   add_test(NAME humming_vst_safe_process COMMAND humming_vst_process_test
     "$<TARGET_FILE:humming_vst_host>"
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
@@ -300,6 +304,8 @@ if(BUILD_TESTING)
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
   add_test(NAME humming_playback_private_play_key COMMAND humming_playback_runtime_test --private-play-key)
   add_test(NAME humming_playback_private_candidates COMMAND humming_playback_runtime_test --private-candidates)
+  add_test(NAME humming_playback_released_chord COMMAND humming_playback_runtime_test --released-chord)
+  add_test(NAME humming_playback_released_chord_minimal COMMAND humming_playback_runtime_test --released-chord-minimal)
   add_test(NAME humming_playback_skip_confirmation COMMAND humming_playback_runtime_test --skip-confirmation)
   add_test(NAME humming_playback_continuation_failure_confirmation COMMAND humming_playback_runtime_test --continuation-failure-confirmation)
   add_test(NAME humming_playback_failure_confirmation_exception COMMAND humming_playback_runtime_test --failure-confirmation-exception)

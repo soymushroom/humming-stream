@@ -459,6 +459,26 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 put(result, "chordAllowedShapes", allowedShapes);
                 put(result, "chordAllowedArticulations", allowedArticulations);
             }
+            if (!capabilities.chordAllowedShapeArticulations.empty())
+            {
+                auto matrix = object();
+                auto defaults = object();
+                for (const auto& [chord, shapesForChord] : capabilities.chordAllowedShapeArticulations)
+                {
+                    auto shapeMap = object();
+                    for (const auto& [shape, names] : shapesForChord)
+                    {
+                        A values;
+                        for (const auto& name : names) values.add(text(name));
+                        put(shapeMap, shape.c_str(), V(values));
+                    }
+                    put(matrix, chord.c_str(), shapeMap);
+                }
+                for (const auto& [chord, shape] : capabilities.chordDefaultShapes)
+                    put(defaults, chord.c_str(), text(shape));
+                put(result, "chordAllowedShapeArticulations", matrix);
+                put(result, "chordDefaultShapes", defaults);
+            }
         }
         else if (type == "getStorageMetrics")
         {

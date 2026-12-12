@@ -140,6 +140,29 @@ articulations:
         const auto publicCaps = shapeApi.executeJson(R"({"type":"getNotationCapabilities"})");
         require(publicCaps["playKeys"].getArray()->isEmpty(),
                 "profile without Play Key mappings exposes none");
+        auto restrictedYaml = yaml;
+        restrictedYaml.replace(restrictedYaml.find("strumKeys: {fullDown: 25}"), 25,
+                               "strumKeys: {fullDown: 25, fullUp: 26}");
+        restrictedYaml += "  strumUp: {triggerKey: fullUp}\n"
+                          "chordAllowedShapeArticulations:\n"
+                          "  C:\n"
+                          "    shape1: [strumDown, strumUp]\n"
+                          "    shape2: [strumDown]\n";
+        HummingbirdMidi restrictedConverter(parseHummingbirdProfile(restrictedYaml));
+        const auto restrictedCapabilities = restrictedConverter.capabilities();
+        ScoreStream restrictedStream(":memory:", restrictedCapabilities);
+        FakePlayback restrictedPlayback;
+        ScoreCommands restrictedApi(restrictedStream, restrictedCapabilities, restrictedPlayback, nullptr, true);
+        McpAdapter restrictedMcp(restrictedApi);
+        const auto info = restrictedApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        const auto shape2Articulations = info["chordAllowedShapeArticulations"]["C"]["shape2"];
+        require(info["chordDefaultShapes"]["C"] == "shape1" &&
+                shape2Articulations.getArray() && shape2Articulations.getArray()->size() == 1,
+                "capabilities expose the default and exact shape-specific articulations");
+        const auto refused = restrictedMcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumUp","shape":"shape2"}]}]}]}}})");
+        require(static_cast<bool>(juce::JSON::parse(*refused)["result"]["isError"]) &&
+                restrictedStream.revision() == 0,
+                "MCP rejects an excluded shape and articulation combination atomically");
         require(shapeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"}]}]}]})")["error"]["code"] == "InvalidScore",
                 "unconfigured Play Key is rejected");
         yaml.insert(yaml.find("  chordShapeKeys:"), "  playKeyMappings: {noise: 29}\n");

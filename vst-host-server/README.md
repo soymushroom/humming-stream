@@ -217,8 +217,9 @@ audio or general hardware validation: scheduling conflicts are rejected rather
 than silently retimed, and render fences may produce gaps. Most automated tests
 use synthetic profiles. The profile-level runtime test checks single-note MIDI
 ordering and duration without loading a plugin. The bundled profile exposes
-Normal Key labels `E3–C7` as input-key identifiers and C/G shape 1 down-strums;
-the labels do not establish sounding pitch. The issue #3, #4, #6, #7, #9 and
+Normal Key labels `E3–C7` as input-key identifiers and the chord/shape/articulation
+and Play Key combinations described in the current score/API contract;
+RMS thresholds do not establish the intended sound or sounding pitch. The issue #3, #4, #6, #7, #9 and
 #10 records document bounded milestones, not blanket validation of every
 feature, patch, key or output device. See [verification records](../docs/verification/README.md)
 and the [current score/API contract](../docs/score-stream-contract.md).

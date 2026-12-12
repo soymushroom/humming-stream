@@ -61,6 +61,26 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
         check(!name.empty() && midiByte(key), "invalid Play Key mapping");
+    if (!profile_.chordAllowedShapeArticulations.empty())
+    {
+        check(profile_.chordAllowedShapes.empty() && profile_.chordAllowedArticulations.empty(),
+              "cannot combine chord restriction formats");
+        check(profile_.chordAllowedShapeArticulations.size() == profile_.chordMappings.size(),
+              "missing chord shape articulation restrictions");
+        for (const auto& [symbol, shapes] : profile_.chordAllowedShapeArticulations)
+        {
+            check(profile_.chordMappings.contains(symbol) && !shapes.empty(),
+                  "invalid chord shape articulation restrictions");
+            auto& allowedShapes = profile_.chordAllowedShapes[symbol];
+            auto& allowedArticulations = profile_.chordAllowedArticulations[symbol];
+            for (const auto& [shape, names] : shapes)
+            {
+                check(!names.empty(), "empty chord shape articulations");
+                allowedShapes.insert(shape);
+                allowedArticulations.insert(names.begin(), names.end());
+            }
+        }
+    }
     check(profile_.chordAllowedShapes.empty() == profile_.chordAllowedArticulations.empty(),
           "chord shape and articulation restrictions must be supplied together");
     if (!profile_.chordAllowedShapes.empty())
@@ -103,6 +123,19 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
 {
     NotationCapabilities result;
     result.chordAllowedShapes = profile_.chordAllowedShapes;
+    result.chordAllowedShapeArticulations = profile_.chordAllowedShapeArticulations;
+    if (!result.chordAllowedShapeArticulations.empty())
+        for (const auto& [symbol, id] : profile_.chordMappings)
+        {
+            const auto key = profile_.chordActions.at(id).shapeKey;
+            for (const auto& [shape, names] : result.chordAllowedShapeArticulations.at(symbol))
+                if (profile_.chordShapeKeys.at(shape) == key)
+                {
+                    check(!result.chordDefaultShapes.contains(symbol), "ambiguous default chord shape");
+                    result.chordDefaultShapes.emplace(symbol, shape);
+                }
+            check(result.chordDefaultShapes.contains(symbol), "missing default chord shape");
+        }
     if (result.chordAllowedShapes.empty())
         for (const auto& [name, key] : profile_.chordShapeKeys)
             result.chordShapes.insert(name);

@@ -29,7 +29,7 @@
   },
   {
     "name": "getNotationCapabilities",
-    "description": "Get supported notation and articulations",
+    "description": "Get supported notation and articulations; when present, chordAllowedShapeArticulations gives the allowed articulations for each chord and shape, and chordDefaultShapes gives the shape used when omitted",
     "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
   },
   {

@@ -743,12 +743,14 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     if (writes) SetEnvironmentVariableW(L"HUMMING_TEST_MCP_WRITER_SEMAPHORE", semaphoreName.c_str());
     if (recovery) SetEnvironmentVariableW(L"HUMMING_TEST_MCP_RECOVERY", L"1");
     if (errorMode == 2) SetEnvironmentVariableW(L"HUMMING_TEST_MCP_SEPARATE_ERROR", L"1");
+    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STDOUT_PROBE", L"1");
     if (prepareViaStopHook)
         SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", stopReadyName.c_str());
     const bool started = process.prepareEnvironment(gui) &&
         CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
                        nullptr, cwd.c_str(), &startup, &process.info) != FALSE;
     Process::clearEnvironment();
+    SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STDOUT_PROBE", nullptr);
     if (prepareViaStopHook) SetEnvironmentVariableW(L"HUMMING_TEST_MCP_STOP_READY_EVENT", nullptr);
     if (failProcessing) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
     if (exitEvent) SetEnvironmentVariableW(L"HUMMING_TEST_EXIT_EVENT", nullptr);
@@ -813,7 +815,8 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
             const auto stopped = sent ? readMcpResponse(process, parentOut, 8) : std::string{};
             ok &= sent && stopped.find("\"id\": 8") != std::string::npos &&
                   stopped.find("\"result\"") != std::string::npos &&
-                  stopped.find("\"isError\"") == std::string::npos;
+                  stopped.find("\"isError\"") == std::string::npos &&
+                  stopped.find("mcp-stdout-probe") == std::string::npos;
         }
     }
     ok &= WriteFile(parentIn, request.data(), static_cast<DWORD>(request.size()), &written, nullptr) &&
@@ -890,6 +893,7 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
         return ok;
     }
     response = readMcpResponse(process, parentOut, 9);
+    ok &= response.find("mcp-stdout-probe") == std::string::npos;
     if (!failProcessing)
         for (int i = 0; i < 150 &&
              (response.find("PluginStateNotSilent") != std::string::npos ||
@@ -944,6 +948,16 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
         ok &= WaitForSingleObject(writes, 0) == WAIT_OBJECT_0 &&
               WaitForSingleObject(writes, 0) == WAIT_TIMEOUT;
         CloseHandle(writes);
+    }
+    if (parentError)
+    {
+        std::string errorOutput;
+        char buffer[1024];
+        DWORD count = 0;
+        while (ReadFile(parentError, buffer, sizeof(buffer), &count, nullptr) && count)
+            errorOutput.append(buffer, count);
+        ok &= errorOutput.find("mcp-stdout-probe-crt") != std::string::npos &&
+              errorOutput.find("mcp-stdout-probe-win32") != std::string::npos;
     }
     if (!ok) std::cerr << "MCP process response: " << response << '\n';
     if (exitEvent) CloseHandle(exitEvent);
@@ -1224,13 +1238,22 @@ int wmain(int argc, wchar_t** argv)
     const bool recoveryOnly = argc == 5 && std::wstring(argv[4]) == L"--safe-gui-recovery";
     const bool mcpGuiOnly = argc == 5 && std::wstring(argv[4]) == L"--mcp-gui";
     const bool responseFailuresOnly = argc == 5 && std::wstring(argv[4]) == L"--response-failures";
+    const bool mcpOutputOnly = argc == 5 && std::wstring(argv[4]) == L"--mcp-output";
     const bool editorResizeOnly = argc == 5 && std::wstring(argv[4]) == L"--editor-resize";
     const bool chordPrerollOnly = argc == 5 && std::wstring(argv[4]) == L"--chord-preroll";
     if (argc != 4 && !guiFailureOnly && !safeHostOnly && !safeGuiOnly && !reentrantOnly &&
         !recoveryOnly && !responseFailuresOnly && !mcpGuiOnly && !editorResizeOnly &&
-        !chordPrerollOnly) return 1;
+        !chordPrerollOnly && !mcpOutputOnly) return 1;
     const auto cwd = std::filesystem::current_path() / (L"synthetic-host-" + std::to_wstring(GetCurrentProcessId()));
     if (!std::filesystem::create_directory(cwd)) return 1;
+    if (mcpOutputOnly)
+    {
+        bool ok = true;
+        for (int errorMode = 0; errorMode != 3; ++errorMode)
+            ok &= mcpRun(argv[3], argv[2], cwd.wstring(), false, 0, errorMode);
+        std::filesystem::remove_all(cwd);
+        return ok ? 0 : 1;
+    }
     const auto state = cwd / L"hummingbird_state.bin";
     if (editorResizeOnly)
     {

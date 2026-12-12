@@ -63,7 +63,18 @@ std::int64_t maximumMidiLeadSamples(const HummingbirdMidi& converter, std::int64
             inspect({"0/1", "1/1", "singleNote", notation, articulation});
     for (const auto& [notation, articulations] : capabilities.chords)
         for (const auto& articulation : articulations)
-            inspect({"0/1", "1/1", "chord", notation, articulation});
+        {
+            ScoreNote note{"0/1", "1/1", "chord", notation, articulation};
+            if (!capabilities.chordAllowedShapeArticulations.empty())
+            {
+                const auto& shapes = capabilities.chordAllowedShapeArticulations.at(notation);
+                const auto shape = std::find_if(shapes.begin(), shapes.end(),
+                    [&](const auto& entry) { return entry.second.contains(articulation); });
+                if (shape == shapes.end()) throw std::invalid_argument("missing allowed chord shape");
+                note.shape = shape->first;
+            }
+            inspect(note);
+        }
     if (minimum == std::numeric_limits<std::int64_t>::min())
         throw std::invalid_argument("MIDI lead exceeds sample range");
     return -minimum;
