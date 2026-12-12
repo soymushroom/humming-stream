@@ -185,6 +185,21 @@ public:
     std::atomic<std::uint64_t> silentBlocks{0};
 };
 
+class VoiceOutputObserver final : public humming::RenderObserver
+{
+public:
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        bool audible = false;
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            for (int sample = 0; sample < audio.getNumSamples(); ++sample)
+                audible |= audio.getSample(channel, sample) != 0.0f;
+        if (audible) ++audibleBlocks;
+        else ++silentBlocks;
+    }
+    std::atomic<std::uint64_t> audibleBlocks{0}, silentBlocks{0};
+};
+
 class FixedBlockObserver final : public humming::RenderObserver
 {
 public:
@@ -212,6 +227,50 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds = 2000)
     while (!condition() && std::chrono::steady_clock::now() < until)
         juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
     return condition();
+}
+
+bool testWaitingDeletionAudio()
+{
+    using namespace humming;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/16", {
+        {"0/1", "2/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    FakePlugin plugin;
+    plugin.trackVoice = true;
+    plugin.prepareToPlay(48000, 512);
+    VoiceOutputObserver observer;
+    PluginRender render(plugin, &runtime, &observer);
+    plugin.observedRender = &render;
+    render.start();
+    auto& commands = runtime.commands();
+    bool ok = commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                   R"(","beatOffset":"0/1"}})")["error"].isVoid();
+    ok &= waitFor([&] { return plugin.noteOn.load(); }, 6000);
+    ok &= waitFor([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; }, 6000);
+    const auto audibleBefore = observer.audibleBlocks.load();
+    const auto edited = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+    ok &= static_cast<int>(edited["revision"]) == 2;
+    ok &= waitFor([&] { return observer.audibleBlocks.load() > audibleBefore; }, 6000);
+    ok &= waitFor([&] { return plugin.noteOffReturned.load(); }, 6000);
+    const auto silentBefore = observer.silentBlocks.load();
+    ok &= waitFor([&] { return observer.silentBlocks.load() > silentBefore; }, 6000);
+    ok &= !render.failed() && runtime.lastError().empty() && plugin.noteOnCount == 1 &&
+          plugin.noteOffCount == 1 && plugin.noteOffSample - plugin.noteOnSample >= 48000 &&
+          (plugin.refusedAtNoteOn != plugin.refusedAtNoteOff ||
+           plugin.noteOffSample - plugin.noteOnSample == 48000);
+    render.stop();
+    plugin.releaseResources();
+    if (!ok) std::cerr << "waiting deletion PCM/voice continuity failed: edit="
+                       << juce::JSON::toString(edited) << " audible=" << audibleBefore << "->"
+                       << observer.audibleBlocks << " silent=" << silentBefore << "->" << observer.silentBlocks
+                       << " note-on=" << plugin.noteOnSample << " note-off=" << plugin.noteOffSample
+                       << " on-count=" << plugin.noteOnCount << " off-count=" << plugin.noteOffCount
+                       << " render-failed=" << render.failed() << " runtime-error=" << runtime.lastError() << '\n';
+    return ok;
 }
 
 bool testPartialPlaybackBlock(int failure, bool endsWhileHeld = false, bool pollStatus = false)
@@ -1735,6 +1794,11 @@ bool testCloseWarning()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--waiting-delete-audio")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        return testWaitingDeletionAudio() ? 0 : 1;
+    }
     if (argc == 3 && std::string(argv[1]) == "--try-state-lock")
     {
         try { humming::PluginStateLock lock{juce::File(argv[2])}; return 0; }

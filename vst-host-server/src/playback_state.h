@@ -3,6 +3,7 @@
 #include "score_types.h"
 
 #include <optional>
+#include <utility>
 
 namespace humming
 {
@@ -27,6 +28,11 @@ public:
     bool pause() noexcept;
     bool resume(PlaybackEffects& effects) noexcept;
     PlaybackEffects stop(std::optional<ScorePosition> firstPosition);
+    void relocate(std::optional<ScorePosition> position) noexcept
+    {
+        position_ = std::move(position);
+        waitingSeek_ = false;
+    }
     PlaybackEffects skip(ScorePosition destination);
     void advance(ScorePosition position);
     void reachedEnd() noexcept;

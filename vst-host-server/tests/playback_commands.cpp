@@ -53,6 +53,7 @@ public:
     }
     void scoreChanged() noexcept override {}
     void scoreMeasuresDeleted(const std::vector<std::string>& ids, std::optional<ScorePosition> position,
+                              std::optional<ScorePosition>, std::optional<ScorePosition>,
                               std::optional<ScorePosition>) noexcept override
     {
         if (control.position() && std::find(ids.begin(), ids.end(), control.position()->measureId) != ids.end())

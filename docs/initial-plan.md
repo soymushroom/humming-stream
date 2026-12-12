@@ -11,7 +11,7 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 再生準備と書込み検証に関する合意は、下記の「再生準備と演奏可能性の検証」および[ADR 0002](adr/0002-score-scheduling-validation.md)を優先します。これは実装予定の仕様であり、現行APIの動作を示すものではありません。末尾の旧実装手順にある、途中開始時の保持音の復元とコード段階の必須時間差の記述より優先します。
 
-> #117では停止中の連続小節削除を実装します。Playing・Paused・WaitingForData中は拒否し、再生中削除は[ADR 0003](adr/0003-delete-played-measures.md)の将来仕様です。詳細な現行契約は[楽譜ストリーム契約](score-stream-contract.md)を参照してください。
+> #117の停止中の連続小節削除に加え、Playing・Pausedでは現在および開始済み小節を除く削除、WaitingForDataでは全小節を含む削除を受け付けます。[ADR 0003](adr/0003-delete-played-measures.md)の再生済み小節削除は未対応です。詳細な現行契約は[楽譜ストリーム契約](score-stream-contract.md)を参照してください。
 
 ## 絶対条件
 ### 仮想MIDI・オーディオデバイスの禁止
@@ -172,7 +172,7 @@ MCPとローカルAPIは同じ型付きコマンドを公開し、`ScoreStream` 
 - `insertMeasuresBefore` は `expectedRevision` で保護する。要求の応答を受信できずに再送する場合も、クライアントが状態を取得してから新しいリビジョンで要求を作ること。
 - `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は指定範囲の小節全体を置換する。`firstMeasureId` を再生順で解決し、その小節から連続する既存小節を選ぶ。各置換データは `{timeSignature, notes}` とし、配列の長さは `measureCount` と一致させる。`measureCount` は正の整数とする。小節が存在しない場合や件数が合わない場合は全体を拒否する。
 - 範囲置換では各小節のIDと順序キーを維持する。範囲の挿入、削除、並べ替えには使わない。
-- `deleteMeasureRange(firstMeasureId, measureCount)` はStopped時に連続範囲を削除し、削除IDと新revisionを返す。削除小節に始まるノートとテンポ点を除き、残るID・順序・テンポ点の結び付きと先行ノートの長さを維持する。アーカイブや全小節も削除できる。削除後の候補検証、譜面とテンポの原子性、停止位置の修正を行い、削除確認はクライアントに委ねる。
+- `deleteMeasureRange(firstMeasureId, measureCount)` は連続範囲を削除し、削除IDと新revisionを返す。現行の対応状態は冒頭の注記を参照する。削除小節に始まるノートとテンポ点を除き、残るID・順序・テンポ点の結び付きと先行ノートの長さを維持する。Stoppedではアーカイブや全小節も削除できる。削除後の候補検証、譜面とテンポの原子性、停止位置の修正を行い、削除確認はクライアントに委ねる。
 - 単一小節の編集にも `replaceMeasureRange` を `measureCount: 1` で使う。ノート単位の取得・追加・更新・削除コマンドや、拍子だけを変更するコマンドは設けない。
 - バッチ内の操作を記載順に候補状態へ適用する。全操作の完了後、影響を受ける全小節のノート開始位置と正の長さを最終状態で検証する。ノート終端は小節境界を越えてよい。中間状態だけが不正で最終状態が妥当な場合は拒否しない。
 - 最終状態が不正な場合、再生を開始した小節を置換する場合、または再生済み位置より前に挿入する場合は、バッチ全体を拒否する。問題の小節ID、ノート配列の0始まりの位置、理由を返す。

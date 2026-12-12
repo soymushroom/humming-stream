@@ -66,6 +66,538 @@ bool processedRender(PlaybackRuntime& runtime, std::uint32_t frames, std::span<R
 }
 
 using TimedMidi = std::pair<std::uint64_t, RenderMidiEvent>;
+void renderTo(PlaybackRuntime&, std::uint64_t, std::uint64_t&, std::vector<TimedMidi>&);
+
+void deleteFutureMeasure(HummingbirdProfile profile, bool paused)
+{
+    profile.playKeyMappings.emplace("noise", 29);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    const auto added = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"}]},{"timeSignature":"1/4","notes":[]}]}]})");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    const auto future = added["inserted"][1]["id"].toString().toStdString();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start deletion test");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 128, output, written, consumed) && consumed == 128; },
+               "render before future deletion");
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["position"]["measureId"] == juce::String(first) &&
+               status["position"]["beatOffset"] == "2/375";
+    }, "confirm rendered position before deletion");
+    if (paused)
+        require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause before deletion");
+    const auto before = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    McpAdapter mcp(commands);
+    const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + future + R"(","measureCount":1}]}}})");
+    const auto deleted = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    require(static_cast<int>(deleted["revision"]) == 2 && deleted["deletedMeasureIds"][0] == juce::String(future),
+            "delete future measure during playback");
+    const auto after = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(after["state"] == before["state"] &&
+            juce::JSON::toString(after["position"]) == juce::JSON::toString(before["position"]),
+            "deletion preserves state and position");
+    if (paused)
+        require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume after deletion");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 48000, elapsed, events);
+    for (const auto& event : events)
+        require(!(event.second.number == 29 && event.second.message == MidiMessage::noteOn),
+                "deleted prefetched note is not rendered");
+}
+
+void deleteWaitingMeasures(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto added = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0);
+    const auto first = added.inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start waiting deletion test");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render to waiting deletion");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before deleting all");
+    const auto removed = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1}]})");
+    require(static_cast<int>(removed["revision"]) == 2, "delete all while waiting");
+    require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData",
+            "deleting all preserves waiting");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 3, "append after waiting deletion");
+    bool noteOn = false;
+    eventually([&] {
+        if (!processedRender(runtime, 2400, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            noteOn |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
+                      output[i].role == MidiRole::trigger;
+        return noteOn;
+    }, "automatically play append after waiting deletion");
+}
+
+void deleteWaitingAndAppendHeld(HummingbirdProfile profile, bool separate)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    stream.updateTempoMap(120, {{{first, "0/1"}, 60}}, {}, 1);
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start held waiting deletion");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 48048, output, written, consumed) && consumed == 48048; },
+               "render held note to waiting");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with held note before deletion");
+    const auto append = R"({"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]})";
+    const auto batch = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1})" + (separate ? "" : "," + std::string(append)) + "]}");
+    require(static_cast<int>(batch["revision"]) == 3 && batch["deletedMeasureIds"][0] == juce::String(first),
+            "delete and append atomically while waiting");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    if (separate)
+    {
+        renderTo(runtime, 12000, elapsed, events);
+        require(events.empty(), "held voice continues after deleting all measures");
+        const auto added = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[)" +
+                                                std::string(append) + "]}");
+        require(static_cast<int>(added["revision"]) == 4, "append after deleting all");
+    }
+    renderTo(runtime, 48049, elapsed, events);
+    bool nextStarted = false, heldEnded = false;
+    for (const auto& [sample, event] : events)
+    {
+        require(!(event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn),
+                "held note is not retriggered after deletion");
+        if (event.number == 41 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+            nextStarted = sample == (separate ? 12048 : 48);
+        if (event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOff)
+            heldEnded = sample == 48048;
+    }
+    require(nextStarted && heldEnded && runtime.lastError().empty(),
+            "same-batch append preserves held voice and applies deleted tempo from the boundary");
+}
+
+void protectCurrentBoundary(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto added = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[0].id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start boundary deletion test");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render to measure boundary");
+    const auto result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + added.inserted[1].id + R"(","measureCount":1}]})");
+    require(result["error"]["code"] == "PlaybackConflict", "current measure at boundary cannot be deleted");
+}
+
+void deleteWaitingPending(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/96000", {
+        {"1/48000", "1/12000", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start pending deletion");
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 97, output, written, consumed) && consumed == 97; },
+               "render selection before pending trigger");
+    require(written == 1 && output[0].role == MidiRole::selection &&
+            output[0].message == MidiMessage::noteOn, "selection was already rendered");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "reach waiting with pending trigger");
+    const auto batch = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+    require(static_cast<int>(batch["revision"]) == 2, "delete pending source and append");
+    bool released = false;
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            const auto& event = output[i];
+            require(!(event.role == MidiRole::trigger && event.message == MidiMessage::noteOn && event.number == 40),
+                    "deleted pending trigger is not reinserted");
+            released |= event.role == MidiRole::selection && event.message == MidiMessage::noteOff;
+        }
+        return consumed != 0;
+    }, "render after deleting pending preparation");
+    require(released && runtime.lastError().empty(), "deleted preparation is released");
+}
+
+void deleteWaitingPart(HummingbirdProfile profile, bool deleteTail)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto added = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0);
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[0].id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start partial waiting deletion");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 48000, output, written, consumed) && consumed == 48000; },
+               "render before partial waiting deletion");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before partial deletion");
+    const auto deleted = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+        added.inserted[deleteTail ? 1 : 0].id + R"(","measureCount":1}]})");
+    require(static_cast<int>(deleted["revision"]) == 2, "delete a waiting measure");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "WaitingForData" &&
+            status["position"]["measureId"] == juce::String(added.inserted[deleteTail ? 0 : 1].id),
+            "waiting position references a surviving measure");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 3, "append after partial waiting deletion");
+    bool noteOn = false;
+    eventually([&] {
+        if (!processedRender(runtime, 512, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            noteOn |= output[i].number == 41 && output[i].role == MidiRole::trigger &&
+                      output[i].message == MidiMessage::noteOn;
+        return noteOn;
+    }, "resume after partial waiting deletion");
+    require(runtime.lastError().empty(), "partial deletion leaves a valid waiting anchor");
+}
+
+void deleteFutureWithCarriedPending(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/96000", {
+        {"1/48000", "1/12000", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start carried pending deletion");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 97, output, written, consumed) && consumed == 97; },
+               "render selection before carried pending");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before carrying pending onset");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause waiting pending onset");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]}]})");
+    const auto future = appended["inserted"][1]["id"].toString().toStdString();
+    require(static_cast<int>(appended["revision"]) == 2, "append pending continuation");
+    eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed == 1; },
+               "install pending continuation while paused");
+    const auto removed = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + future + R"(","measureCount":1}]})");
+    require(static_cast<int>(removed["revision"]) == 3, "delete prefetched future while pending is carried");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume carried pending");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 24001, elapsed, events);
+    bool carried = false;
+    for (const auto& [sample, event] : events)
+    {
+        if (event.role != MidiRole::trigger || event.message != MidiMessage::noteOn) continue;
+        carried |= event.number == 40;
+        require(event.number != 41, "deleted future trigger is not restored with carried pending");
+    }
+    require(carried && runtime.lastError().empty(), "surviving pending trigger is preserved");
+}
+
+void deleteOtherWaitingMeasureKeepsPending(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{
+        {"1/96000", {{"1/24001", "1/12000", "singleNote", "E1", "normal"}}},
+        {"1/1000000", {}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + measures[0].id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start neighboring pending note");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 97, output, written, consumed) && consumed == 97; },
+               "render selection before neighboring pending note");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with pending note from preceding measure");
+    const auto deleted = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+        measures[1].id + R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+    require(static_cast<int>(deleted["revision"]) == 2, "delete a different waiting measure");
+    bool started = false;
+    eventually([&] {
+        if (!processedRender(runtime, 128, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            started |= output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn &&
+                       output[i].number == 40;
+        return started;
+    }, "surviving pending trigger plays after neighboring deletion");
+}
+
+void deleteWaitingTailWithQueuedAppend(HummingbirdProfile profile, bool replaceQueued)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start queued append deletion");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render to queued append");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before queued append");
+    std::uint64_t receipt = 0;
+    eventually([&] { return runtime.render(1, output, written, consumed, receipt) && consumed == 1; },
+               "hold waiting render receipt");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "queue append while waiting");
+    const auto deleted = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1}]})");
+    require(static_cast<int>(deleted["revision"]) == 3, "delete old tail before queued append installs");
+    if (replaceQueued)
+    {
+        const auto queued = appended["inserted"][0]["id"].toString().toStdString();
+        const auto replaced = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + queued +
+            R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"G1"}]}]}]})");
+        require(static_cast<int>(replaced["revision"]) == 4, "replace uninstalled queued append");
+    }
+    runtime.acknowledgeProcessed(receipt);
+    bool started = false;
+    eventually([&] {
+        if (!processedRender(runtime, 512, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+        {
+            if (output[i].role == MidiRole::trigger && output[i].message == MidiMessage::noteOn)
+            {
+                require(!replaceQueued || output[i].number != 41, "deleted queued note does not start");
+                started |= output[i].number == (replaceQueued ? 43 : 41);
+            }
+        }
+        return started;
+    }, "queued append resumes after deleting its previous tail");
+}
+
+void waitingDeletionAtomicMcp(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start MCP waiting rollback");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render before MCP waiting rollback");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before MCP rollback");
+    McpAdapter mcp(commands);
+    const auto call = [&](const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const auto stale = call(R"({"expectedRevision":0,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+                            R"(","measureCount":1}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+    require(stale["error"]["code"] == "RevisionConflict", "MCP rejects stale waiting deletion");
+    const auto invalid = call(R"({"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"F1"}]}]}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+    require(!invalid["error"].isVoid() &&
+            commands.executeJson(R"({"type":"getMeasure","measureId":")" + first + R"("})")["measure"]["id"] == juce::String(first) &&
+            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            "invalid combined deletion rolls back score and tempo");
+    const auto valid = call(R"({"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+    require(static_cast<int>(valid["revision"]) == 2 && valid["deletedMeasureIds"][0] == juce::String(first),
+            "MCP commits waiting deletion and append together");
+    eventually([&] { return processedRender(runtime, 512, output, written, consumed) && consumed; },
+               "render after MCP combined deletion");
+    require(runtime.lastError().empty(), "MCP combined deletion resumes without error");
+}
+
+void waitingDeletesTransientAppendMcp(HummingbirdProfile profile, bool mixed)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start transient append test");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24000, output, written, consumed) && consumed == 24000; },
+               "render before transient append deletion");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait before transient append deletion");
+    McpAdapter mcp(commands);
+    const auto call = [&](const std::string& operations, int revision) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":)" +
+            std::to_string(revision) + R"(,"operations":)" + operations + "}}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    auto target = first;
+    std::uint64_t receipt = 0;
+    if (mixed)
+    {
+        eventually([&] { return runtime.render(1, output, written, consumed, receipt) && consumed == 1; },
+                   "hold waiting receipt during mixed edits");
+        const auto queued = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}])", 1);
+        require(static_cast<int>(queued["revision"]) == 2, "queue existing future measure");
+        target = queued["inserted"][0]["id"].toString().toStdString();
+    }
+    const std::string append = R"({"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]})";
+    const auto removed = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]},)" +
+        (mixed ? R"({"op":"insertMeasuresBefore","beforeMeasureId":")" + target +
+                 R"(","measures":[{"timeSignature":"1/4","notes":[]}]},)" : "") +
+        R"({"op":"deleteMeasureRange","firstMeasureId":")" + target + R"(","measureCount":2})" +
+        (mixed ? "," + append : "") + "]", mixed ? 2 : 1);
+    require(static_cast<int>(removed["revision"]) == (mixed ? 3 : 2) &&
+            removed["inserted"].getArray()->size() == (mixed ? 2 : 0) &&
+            removed["deletedMeasureIds"].getArray()->size() == 2 &&
+            (mixed || commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"),
+            "MCP deletes the existing tail and transient append without notifying it");
+    if (mixed) runtime.acknowledgeProcessed(receipt);
+    if (!mixed)
+        require(static_cast<int>(call("[" + append + "]", 2)["revision"]) == 3,
+                "MCP accepts append after transient deletion");
+    bool noteOn = false;
+    eventually([&] {
+        if (!processedRender(runtime, 512, output, written, consumed)) return false;
+        for (std::size_t i = 0; i < written; ++i)
+            noteOn |= output[i].number == 41 && output[i].message == MidiMessage::noteOn &&
+                      output[i].role == MidiRole::trigger;
+        return noteOn;
+    }, "surviving append resumes after transient deletion");
+}
+
+void waitingDeletionRejectsHeldConflict(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start held conflict");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24048, output, written, consumed) && consumed == 24048; },
+               "render held note before conflict");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with held conflict");
+    const auto result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1"}]}]}]})");
+    require(result["error"]["code"] == "PlaybackScheduleConflict" &&
+            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            "deletion cannot commit a retrigger conflicting with the sounding note");
+    const auto valid = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"2/1","duration":"1/1","kind":"singleNote","notation":"E1"}]}]}]})");
+    require(static_cast<int>(valid["revision"]) == 2, "same key is allowed after the held note ends");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 48049, elapsed, events);
+    bool ended = false, restarted = false;
+    for (const auto& [sample, event] : events)
+    {
+        if (event.role != MidiRole::trigger || event.number != 40) continue;
+        if (event.message == MidiMessage::noteOff) ended = sample == 48000;
+        if (event.message == MidiMessage::noteOn) restarted = sample == 48000;
+    }
+    require(ended && restarted && runtime.lastError().empty(),
+            "same-key onset at held end preserves both MIDI events");
+}
+
+void waitingDeletionRejectsHeldPreparationConflict(HummingbirdProfile profile, bool shape, bool separate)
+{
+    if (shape)
+    {
+        profile.chordMappings.emplace("C", "major");
+        profile.chordActions.emplace("major", ChordAction{SelectionMethod::instrumentSelectKey, {18}, 40});
+        profile.strumKeys.emplace("strumDown", 25);
+    }
+    else profile.singleInstrumentKey = 40;
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+        {"0/1", "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start preparation collision");
+    std::array<RenderMidiEvent, 64> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] { return processedRender(runtime, 24048, output, written, consumed) && consumed == 24048; },
+               "render held note before preparation collision");
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait with held preparation collision");
+    const auto deletion = R"({"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1})";
+    if (separate)
+        require(static_cast<int>(commands.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[)" + deletion + "]}")["revision"]) == 2,
+            "delete before conflicting append");
+    const std::string note = shape
+        ? R"("kind":"chord","notation":"C","articulation":"strumDown")"
+        : R"("kind":"singleNote","notation":"F1")";
+    const auto attempt = [&](const char* offset) {
+        return commands.executeJson(std::string(shape ? R"({"type":"applyScoreTempoBatch","expectedRevision":)" :
+                                                       R"({"type":"applyScoreBatch","expectedRevision":)") +
+            std::string(separate ? "2" : "1") + R"(,"operations":[)" + (separate ? "" : deletion + ",") +
+            R"({"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":")" +
+            offset + R"(","duration":"1/1",)" + note + R"(}]}]}])" +
+            (shape ? R"(,"tempo":{"defaultBpm":60,"upsertPoints":[],"deletePoints":[]}})" : "}"));
+    };
+    const auto rejected = attempt(shape ? "4001/2000" : "4801/2400");
+    require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
+            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == (separate ? 2 : 1) &&
+            (!shape || static_cast<double>(commands.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 120),
+            "held trigger rejects overlapping selection or shape before its end");
+    const auto valid = attempt(shape ? "2001/1000" : "1001/500");
+    require(static_cast<int>(valid["revision"]) == (separate ? 3 : 2),
+            "selection or shape at the held end is accepted");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    const std::uint64_t heldEnd = shape ? 96000 : 48000;
+    renderTo(runtime, heldEnd + 49, elapsed, events);
+    bool ended = false, prepared = false;
+    for (const auto& [sample, event] : events)
+    {
+        if (sample == heldEnd && event.number == 40 && event.message == MidiMessage::noteOff &&
+            event.role == MidiRole::trigger) ended = true;
+        if (sample == heldEnd && event.number == 40 && event.message == MidiMessage::noteOn &&
+            event.role == (shape ? MidiRole::shape : MidiRole::selection)) prepared = ended;
+    }
+    require(ended && prepared && runtime.lastError().empty(),
+            "held note ends before the accepted preparation event");
+}
 
 void privatePlayKey(HummingbirdProfile profile)
 {
@@ -4362,6 +4894,37 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--delete-future")
+    {
+        deleteFutureMeasure(profile, false);
+        deleteFutureMeasure(profile, true);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--delete-waiting")
+    {
+        deleteWaitingMeasures(profile);
+        deleteWaitingAndAppendHeld(profile, false);
+        deleteWaitingAndAppendHeld(profile, true);
+        deleteWaitingPending(profile);
+        deleteWaitingPart(profile, false);
+        deleteWaitingPart(profile, true);
+        deleteFutureWithCarriedPending(profile);
+        deleteOtherWaitingMeasureKeepsPending(profile);
+        deleteWaitingTailWithQueuedAppend(profile, false);
+        deleteWaitingTailWithQueuedAppend(profile, true);
+        waitingDeletionAtomicMcp(profile);
+        waitingDeletesTransientAppendMcp(profile, false);
+        waitingDeletesTransientAppendMcp(profile, true);
+        waitingDeletionRejectsHeldConflict(profile);
+        waitingDeletionRejectsHeldPreparationConflict(profile, false, false);
+        waitingDeletionRejectsHeldPreparationConflict(profile, true, true);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--delete-boundary")
+    {
+        protectCurrentBoundary(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--released-chord")
     {
         releasedChordPlayback();

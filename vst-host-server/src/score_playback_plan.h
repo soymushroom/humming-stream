@@ -16,6 +16,7 @@ struct PlannedVoiceEnd
     int note;
     std::uint64_t sample;
     std::string phase;
+    std::optional<std::string> sourceMeasureId;
 };
 
 struct PreparedScorePlan

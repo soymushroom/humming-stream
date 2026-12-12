@@ -40,10 +40,12 @@ public:
     void skip(SkipDirection direction, std::size_t count) override { skipDirection = direction; skipCount = count; }
     ScorePosition nextUnrenderedPosition() override { return next; }
     void scoreChanged() noexcept override { ++changes; }
+    void scoreAppended(ScorePosition position) noexcept override { appended.push_back(std::move(position)); }
     EditGuard guard;
     std::string state = "WaitingForData";
     ScorePosition next;
     ScorePosition started;
+    std::vector<ScorePosition> appended;
     int changes = 0;
     int pauses = 0, resumes = 0, stops = 0;
     SkipDirection skipDirection = SkipDirection::previous;
@@ -53,6 +55,44 @@ public:
 int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        ScoreStream stream(":memory:", capabilities);
+        FakePlayback playback;
+        playback.state = "Stopped";
+        ScoreCommands api(stream, capabilities, playback, nullptr, true);
+        McpAdapter mcp(api);
+        const auto call = [&](const std::string& operations, int revision) {
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":)" +
+                std::to_string(revision) + R"(,"operations":)" + operations + "}}}");
+            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+        };
+        const auto first = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}])", 0);
+        const auto tail = first["inserted"][0]["id"].toString().toStdString();
+        playback.appended.clear();
+        const auto result = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]},{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+            tail + R"(","measures":[{"timeSignature":"1/4","notes":[]}]},{"op":"deleteMeasureRange","firstMeasureId":")" +
+            tail + R"(","measureCount":2},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}])", 1);
+        require(static_cast<int>(result["revision"]) == 2 && result["inserted"].getArray()->size() == 2 &&
+                playback.appended.size() == 1 &&
+                playback.appended[0].measureId == result["inserted"][1]["id"].toString().toStdString(),
+                "MCP notifies only the surviving append, not an inserted measure");
+        const auto nextTail = result["inserted"][1]["id"].toString().toStdString();
+        playback.appended.clear();
+        const auto partial = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]},{"timeSignature":"2/4","notes":[]}]},{"op":"deleteMeasureRange","firstMeasureId":")" +
+            nextTail + R"(","measureCount":2}])", 2);
+        require(static_cast<int>(partial["revision"]) == 3 && partial["inserted"].getArray()->size() == 1 &&
+                playback.appended.size() == 1 &&
+                playback.appended[0].measureId == partial["inserted"][0]["id"].toString().toStdString(),
+                "MCP notifies the surviving suffix of a partially deleted append");
+        const auto finalTail = partial["inserted"][0]["id"].toString().toStdString();
+        playback.appended.clear();
+        const auto onlyInsertion = call(R"([{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]},{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+            finalTail + R"(","measures":[{"timeSignature":"1/4","notes":[]}]},{"op":"deleteMeasureRange","firstMeasureId":")" +
+            finalTail + R"(","measureCount":2}])", 3);
+        require(static_cast<int>(onlyInsertion["revision"]) == 4 &&
+                onlyInsertion["inserted"].getArray()->size() == 1 && playback.appended.empty(),
+                "MCP does not notify an insertion when all appended measures were deleted");
+    }
     {
         ScoreStream stream(":memory:", capabilities);
         FakePlayback playback;

@@ -97,19 +97,20 @@ int main()
 
     {
         ScoreStream deletionStream(":memory:", converter.capabilities());
-        const auto batch = deletionStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}}}}, 0);
+        const auto batch = deletionStream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"4/4", {}}, {"4/4", {}}}}}, 0);
         const auto first = batch.inserted[0].id;
         const auto second = batch.inserted[1].id;
         ScorePlaybackBoundary deletionBoundary(deletionStream);
         ScoreCommands deletionApi(deletionStream, converter.capabilities(), deletionBoundary, nullptr, true);
-        require(deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1}]})")["error"]["code"] == "PlaybackConflict",
-                "initial waiting playback cannot delete");
+        require(static_cast<int>(deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + batch.inserted[2].id + R"(","measureCount":1}]})")["revision"]) == 2 &&
+                deletionApi.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData",
+                "initial waiting playback can delete");
         deletionApi.executeJson(R"({"type":"stopPlayback"})");
         deletionApi.executeJson(R"({"type":"skipPlayback","direction":"next","measureCount":1})");
         require(deletionApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"] == juce::String(second),
                 "stopped seek selects second measure");
-        const auto deleted = deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + second + R"(","measureCount":1}]})");
-        require(static_cast<int>(deleted["revision"]) == 2 &&
+        const auto deleted = deletionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + second + R"(","measureCount":1}]})");
+        require(static_cast<int>(deleted["revision"]) == 3 &&
                 deletionApi.executeJson(R"({"type":"getPlaybackStatus"})")["position"]["measureId"] == juce::String(first),
                 "production playback boundary resets a deleted position");
     }

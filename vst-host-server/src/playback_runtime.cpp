@@ -1,5 +1,6 @@
 #include "playback_runtime.h"
 #include "score_schedule_validation.h"
+#include "beat_fraction.h"
 
 #include <algorithm>
 #include <chrono>
@@ -49,6 +50,16 @@ std::string voiceEndPhase(const PreparedScorePlan* plan, const VoiceRetime& voic
                 return end.phase;
     return "0/1";
 }
+std::optional<std::string> voiceSource(const PreparedScorePlan* plan, const VoiceRetime& voice,
+                                       std::uint64_t rendered)
+{
+    if (plan)
+        for (const auto& end : plan->voiceEnds)
+            if (end.channel == voice.channel && end.note == voice.note &&
+                end.sample >= rendered && end.sample - rendered == voice.remainingSamples)
+                return end.sourceMeasureId;
+    return std::nullopt;
+}
 }
 
 PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions options, PluginStateService* pluginState,
@@ -62,8 +73,47 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
     commands_.setCandidateValidator([this](double bpm, const CandidateNext& next) {
         validateScoreSchedule(bpm, next, converter_, stream_.compatibleCapabilities(converter_.capabilities()),
                               options_.sampleRate);
+        if (capturedWaitingVoices_.empty()) return;
+        std::optional<std::string> after;
+        std::optional<CandidateMeasure> firstFuture;
+        while (const auto candidate = next(after))
+        {
+            after = candidate->measure.orderKey;
+            if (candidate->waitingFuture)
+            {
+                firstFuture = candidate;
+                break;
+            }
+            const TempoPoint* latest = nullptr;
+            for (const auto& point : candidate->tempoPoints)
+                if (!latest || compareOffsets(latest->position.beatOffset, point.position.beatOffset) < 0)
+                    latest = &point;
+            if (latest) bpm = latest->bpm;
+        }
+        if (!firstFuture) return;
+        const CandidateNext future = [&](const std::optional<std::string>& key) {
+            return key ? next(key) : firstFuture;
+        };
+        std::vector<SoundingValidationVoice> sounding;
+        sounding.reserve(capturedWaitingVoices_.size());
+        for (const auto& voice : capturedWaitingVoices_)
+            sounding.push_back({voice.channel, voice.note, voice.beats});
+        validateScoreSchedule(bpm, future, converter_, stream_.compatibleCapabilities(converter_.capabilities()),
+                              options_.sampleRate, ScorePosition{firstFuture->measure.id, "0/1"},
+                              waitingSamplePhase_, sounding);
     });
     boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
+    boundary_.afterDeletion_ = [this](const std::vector<std::string>& ids) {
+        if (waitingPendingSource_ &&
+            std::find(ids.begin(), ids.end(), *waitingPendingSource_) != ids.end())
+            cancelWaitingPending_ = true;
+        if (capturedPending_ && capturedPending_->sourceMeasureId &&
+            std::find(ids.begin(), ids.end(), *capturedPending_->sourceMeasureId) != ids.end())
+        {
+            cancelWaitingPending_ = true;
+            capturedPending_.reset();
+        }
+    };
     boundary_.synchronizePlan_ = [this] { reconcileContinuous(); reconcileTail(); };
     boundary_.prepareTailEdit_ = [this] { reconcileTail(true); };
     boundary_.confirmedPositionEnabled_ = true;
@@ -185,6 +235,20 @@ SaveReadiness PlaybackRuntime::stopSaveRejection() const noexcept
 
 void PlaybackRuntime::captureVoiceDurations()
 {
+    capturedWaitingVoices_.clear();
+    if (boundary_.waitingTail_ || boundary_.detachedWaiting_)
+    {
+        std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
+        std::size_t count = 0;
+        if (!renderer_.snapshotVoices(voices, count))
+            throw ScoreError("PlaybackLimitReached", "cannot snapshot waiting voices");
+        capturedWaitingVoices_.reserve(count);
+        for (const auto& voice : std::span(voices).first(count))
+            capturedWaitingVoices_.push_back({voice.channel, voice.note,
+                waitingDurationForSamples(voice.remainingSamples, waitingBpm_, options_.sampleRate,
+                                          waitingEndPhase(voice), waitingSamplePhase_)});
+        return;
+    }
     if (!boundary_.clock_ || boundary_.waitingTail_) return;
     const auto revision = stream_.revision();
     if (captured_ && fence_.suspended() && revision != capturedRevision_) return;
@@ -218,7 +282,8 @@ void PlaybackRuntime::captureVoiceDurations()
             ? pending.remainingSamples - preparationLeft : 0;
         capturedPending = CapturedVoice{pending.channel, pending.note,
             durationForScoreSamples(stream_, *snapshot, options_.maxMeasures, position, remaining,
-                                    options_.sampleRate, voiceEndPhase(active_.get(), pending, rendered), phase)};
+                                    options_.sampleRate, voiceEndPhase(active_.get(), pending, rendered), phase),
+            voiceSource(active_.get(), pending, rendered)};
     }
     if (stream_.revision() != revision)
         throw ScoreError("RevisionConflict", "score changed while capturing voices");
@@ -592,6 +657,7 @@ void PlaybackRuntime::reconcileTail(bool force)
         throw ScoreError("PlaybackLimitReached", "cannot snapshot waiting voices");
     waitingEndPhases_.clear();
     waitingPendingKey_.reset();
+    waitingPendingSource_.reset();
     for (const auto& voice : std::span(voices).first(count))
         waitingEndPhases_[{voice.channel, voice.note}] =
             voiceEndPhase(active_.get(), voice, fence_.samples() + tailSamples_);
@@ -602,6 +668,7 @@ void PlaybackRuntime::reconcileTail(bool force)
             throw ScoreError("PlaybackScheduleConflict", "invalid pending tail events");
         waitingPendingEndPhase_ = voiceEndPhase(active_.get(), pending, fence_.samples() + tailSamples_);
         waitingPendingKey_ = std::make_pair(pending.channel, pending.note);
+        waitingPendingSource_ = voiceSource(active_.get(), pending, fence_.samples() + tailSamples_);
     }
     if (!tailCapturePending_) reconcileTailMetadata();
     tailSamples_ = 0;
@@ -768,7 +835,7 @@ bool PlaybackRuntime::serviceContinuous(std::uint64_t& attempted)
             if (++carried > RealtimeVoices::capacity)
                 throw ScoreError("PlaybackLimitReached", "continuous voice metadata limit reached");
             slot->plan->voiceEnds.push_back({
-                end.channel, end.note, end.sample - continuousLength_, end.phase});
+                end.channel, end.note, end.sample - continuousLength_, end.phase, end.sourceMeasureId});
         }
     slot->epoch = epoch + 1;
     readySlot_ = std::move(slot);
@@ -838,6 +905,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         captured_ = false;
         capturedPending_.reset();
         waitingPendingKey_.reset();
+        waitingPendingSource_.reset();
+        cancelWaitingPending_ = false;
         boundary_.stopSettled_.store(true, std::memory_order_release);
         const auto generation = boundary_.generation_.load(std::memory_order_acquire);
         if (boundary_.clearErrorOnStop_ && cleanupCount_ == 0 &&
@@ -851,7 +920,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         serviced_ = boundary_.generation_.load(std::memory_order_acquire);
         return true;
     }
-    const bool initialWaiting = !boundary_.control_.position() &&
+    const bool initialWaiting = !boundary_.control_.position() && !boundary_.waitingTail_ &&
+        !boundary_.detachedWaiting_ &&
         (state == PlaybackState::WaitingForData || state == PlaybackState::Paused);
     if (initialWaiting && !boundary_.initialAppend_)
     {
@@ -941,6 +1011,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 throw ScoreError("PlaybackLimitReached", "cannot snapshot waiting voices");
             waitingEndPhases_.clear();
             waitingPendingKey_.reset();
+            waitingPendingSource_.reset();
             for (const auto& voice : std::span(voices).first(count))
                 waitingEndPhases_[{voice.channel, voice.note}] =
                     voiceEndPhase(active_.get(), voice, fence_.samples());
@@ -951,6 +1022,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                     throw ScoreError("PlaybackScheduleConflict", "invalid pending tail events");
                 waitingPendingEndPhase_ = voiceEndPhase(active_.get(), pending, fence_.samples());
                 waitingPendingKey_ = std::make_pair(pending.channel, pending.note);
+                waitingPendingSource_ = voiceSource(active_.get(), pending, fence_.samples());
             }
             waitingBpm_ = endBpm;
             waitingSamplePhase_ = samplePhase;
@@ -987,6 +1059,21 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         boundary_.synchronizeClock();
 
     const bool waitingSkip = boundary_.waitingSkipCleanup_;
+    if (cancelWaitingPending_)
+    {
+        std::size_t written = 0;
+        if (!renderer_.cancelPending(cleanup_, written))
+            throw ScoreError("PlaybackLimitReached", "cannot release deleted MIDI preparation");
+        cleanupCount_ = written;
+        waitingPendingKey_.reset();
+        waitingPendingSource_.reset();
+        cancelWaitingPending_ = false;
+        if (written)
+        {
+            boundary_.changed_.store(true, std::memory_order_release);
+            return false;
+        }
+    }
     if (waitingSkip)
     {
         std::size_t written = 0;
@@ -995,6 +1082,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         cleanupCount_ = written;
         waitingEndPhases_.clear();
         waitingPendingKey_.reset();
+        waitingPendingSource_.reset();
         boundary_.waitingSkipCleanup_ = false;
         if (written)
         {
@@ -1003,36 +1091,44 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         }
     }
 
-    if (boundary_.waitingTail_ && waitingPendingKey_ && renderer_.drained())
+    if ((boundary_.waitingTail_ || boundary_.detachedWaiting_) && waitingPendingKey_ && renderer_.drained())
     {
         waitingEndPhases_[*waitingPendingKey_] = waitingPendingEndPhase_;
         waitingPendingKey_.reset();
+        waitingPendingSource_.reset();
     }
 
     // Writes notify the worker; an idle tail needs no storage polling.
-    if (boundary_.waitingTail_ && (changed || waitingSkip))
+    if ((boundary_.waitingTail_ || boundary_.detachedWaiting_) && (changed || waitingSkip))
     {
-        const auto tail = *boundary_.waitingTail_;
-        const auto tailSnapshot = stream_.readAhead(tail, 1);
-        TempoTimeline tailTimeline(*tailSnapshot, options_.sampleRate);
-        const double nextBpm = tailTimeline.bpmAtWindowEnd();
+        const auto revision = stream_.revision();
+        double nextBpm = stream_.defaultTempo();
+        std::optional<ScorePosition> successor;
+        if (boundary_.waitingTail_)
+        {
+            const auto tailSnapshot = stream_.readAhead(*boundary_.waitingTail_, 1);
+            TempoTimeline tailTimeline(*tailSnapshot, options_.sampleRate);
+            nextBpm = tailTimeline.bpmAtWindowEnd();
+            const auto next = stream_.skipPosition({*boundary_.waitingTail_, "0/1"}, SkipDirection::next, 1);
+            if (next.revision != revision || tailSnapshot->revision != revision || !next.position)
+                throw ScoreError("RevisionConflict", "score changed while waiting");
+            if (next.position->measureId != *boundary_.waitingTail_) successor = next.position;
+        }
+        else successor = boundary_.initialAppend_;
         std::array<VoiceRetime, RealtimeVoices::capacity> voices{};
         std::size_t count = 0;
         if (!renderer_.snapshotVoices(voices, count))
             throw ScoreError("PlaybackLimitReached", "cannot snapshot active voices");
         std::vector<VoiceRetime> retimes;
-        const auto successor = stream_.skipPosition({tail, "0/1"}, SkipDirection::next, 1);
-        if (successor.revision != tailSnapshot->revision || !successor.position)
-            throw ScoreError("RevisionConflict", "score changed while waiting");
         VoiceRetime pending{};
         const bool hasPendingStart = renderer_.pendingStart(pending);
-        if (successor.position->measureId != tail)
+        if (successor)
         {
-            const auto firstPosition = boundary_.waitingResumePosition_.value_or(*successor.position);
+            const auto firstPosition = boundary_.waitingResumePosition_.value_or(*successor);
             auto snapshot = stream_.readAhead(firstPosition.measureId, options_.maxMeasures);
             const auto last = snapshot->measures.back().id;
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);
-            if (snapshot->revision != tailSnapshot->revision || after.revision != snapshot->revision || !after.position)
+            if (snapshot->revision != revision || after.revision != snapshot->revision || !after.position)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
             if (boundary_.waitingResumePosition_)
             {
@@ -1080,7 +1176,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                     throw ScoreError("PlaybackLimitReached", "cannot combine pending and appended MIDI");
                 plan->plan = std::move(combined);
                 plan->replacePending = true;
-                heldEnds.push_back({pending.channel, pending.note, pending.remainingSamples, end.phase});
+                heldEnds.push_back({pending.channel, pending.note, pending.remainingSamples, end.phase,
+                                    waitingPendingSource_});
             }
             if (plan->revision != snapshot->revision || stream_.revision() != snapshot->revision)
                 throw ScoreError("RevisionConflict", "score changed while preparing continuation");
@@ -1093,6 +1190,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             cleanupCount_ = written;
             waitingBpm_ = nextBpm;
             waitingPendingKey_.reset();
+            waitingPendingSource_.reset();
             if (!boundary_.completeAppendedLocked(*slot->snapshot, firstPosition, options_.sampleRate,
                                                    static_cast<std::uint64_t>(preRoll), waitingSamplePhase_))
                 throw ScoreError("RevisionConflict", "waiting continuation became stale");
@@ -1126,7 +1224,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 pending.remainingSamples = static_cast<std::uint64_t>(end.samples);
                 waitingPendingEndPhase_ = end.phase;
             }
-            if (stream_.revision() != tailSnapshot->revision || !renderer_.retime(retimes))
+            if (stream_.revision() != revision || !renderer_.retime(retimes))
                 throw ScoreError("RevisionConflict", "cannot apply waiting tempo");
             if (hasPendingStart && !renderer_.retimePendingStart(pending))
                 throw ScoreError("PlaybackLimitReached", "cannot retime pending tail note");
@@ -1134,7 +1232,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             fence_.resume();
         }
     }
-    else if (!boundary_.waitingTail_ && (!boundary_.clock_ || changed))
+    else if (!boundary_.waitingTail_ && !boundary_.detachedWaiting_ && (!boundary_.clock_ || changed))
     {
         if (state == PlaybackState::Paused && !boundary_.clock_ && !initialWaiting)
         {
@@ -1263,7 +1361,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                     plan->plan = std::move(combined);
                     plan->replacePending = true;
                     plan->retainPreparation = false;
-                    plan->voiceEnds.push_back({pending.channel, pending.note, pending.remainingSamples, end.phase});
+                    plan->voiceEnds.push_back({pending.channel, pending.note, pending.remainingSamples, end.phase,
+                                               capturedPending_->sourceMeasureId});
                 }
             }
             std::size_t written = 0;
