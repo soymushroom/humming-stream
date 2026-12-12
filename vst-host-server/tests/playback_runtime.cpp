@@ -795,6 +795,87 @@ void waitingDeletionRejectsHeldConflict(HummingbirdProfile profile)
             "same-key onset at held end preserves both MIDI events");
 }
 
+void pausedWaitingRejectsHeldConflict(HummingbirdProfile profile, bool keepTail)
+{
+    profile.singleInstrumentKey = 40;
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    std::vector<MeasureData> measures{{"1/4", {
+        {"0/1", keepTail ? "4/1" : "3/1", "singleNote", "E1", "normal"}}}};
+    if (keepTail) measures.push_back({"1/4", {}});
+    const auto first = stream.applyScoreBatch({AppendMeasures{measures}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start paused empty waiting test");
+    const std::uint32_t tailFrames = keepTail ? 48048 : 24048;
+    std::uint64_t beforeWaiting = 0;
+    std::vector<TimedMidi> beforeEvents;
+    renderTo(runtime, tailFrames, beforeWaiting, beforeEvents);
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "reach empty-waiting deletion boundary");
+    require(static_cast<int>(commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+        first + R"(","measureCount":1}]})")["revision"]) == 2, "delete held source before pause");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause empty waiting");
+    const auto append = [&](const char* note, const char* offset) {
+        return commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":")" +
+            std::string(offset) + R"(","duration":"1/1","kind":"singleNote","notation":")" + note + R"("}]}]}]})");
+    };
+    require(append("E1", "0/1")["error"]["code"] == "PlaybackScheduleConflict",
+            "paused empty waiting rejects a held trigger collision");
+    require(append("F1", "4801/2400")["error"]["code"] == "PlaybackScheduleConflict" &&
+            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 2,
+            "paused empty waiting rejects a selection before the held trigger ends");
+    require(static_cast<int>(append("F1", "1001/500")["revision"]) == 3,
+            "paused empty waiting accepts a selection at the held end");
+    require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Paused",
+            "accepted append does not resume a paused transport");
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume empty waiting");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 48049, elapsed, events);
+    bool ended = false, selected = false;
+    for (const auto& [sample, event] : events)
+    {
+        if (sample == 48000 && event.number == 40 && event.role == MidiRole::trigger &&
+            event.message == MidiMessage::noteOff) ended = true;
+        if (sample == 48000 && event.number == 40 && event.role == MidiRole::selection &&
+            event.message == MidiMessage::noteOn) selected = ended;
+    }
+    require(ended && selected && runtime.lastError().empty(),
+            "resume preserves held end and schedules the non-conflicting selection");
+}
+
+void pausedWaitingProtectsCurrentAfterDeletion(HummingbirdProfile profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + measures[0].id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start paused tail protection");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 48000, elapsed, events);
+    eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
+               "wait after both measures");
+    require(static_cast<int>(commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+        measures[0].id + R"(","measureCount":1}]})")["revision"]) == 2, "delete earlier measure while waiting");
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause after waiting deletion");
+    const auto before = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    const auto rejected = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+        measures[1].id + R"(","measureCount":1}]})");
+    require(rejected["error"]["code"] == "PlaybackConflict" &&
+            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 2 &&
+            commands.executeJson(R"({"type":"getMeasure","measureId":")" + measures[1].id + R"("})")["measure"]["id"] == juce::String(measures[1].id),
+            "paused waiting protects the remaining current measure");
+    const auto after = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(after["state"] == "Paused" &&
+            juce::JSON::toString(after["position"]) == juce::JSON::toString(before["position"]),
+            "rejected deletion preserves paused position");
+}
+
 void waitingDeletionRejectsHeldPreparationConflict(HummingbirdProfile profile, bool shape, bool separate)
 {
     if (shape)
@@ -5175,6 +5256,17 @@ int main(int argc, char** argv) try
     {
         deleteFutureMeasure(profile, false);
         deleteFutureMeasure(profile, true);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--paused-empty-waiting-conflict")
+    {
+        pausedWaitingRejectsHeldConflict(profile, false);
+        pausedWaitingRejectsHeldConflict(profile, true);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--paused-waiting-current")
+    {
+        pausedWaitingProtectsCurrentAfterDeletion(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--delete-waiting")
