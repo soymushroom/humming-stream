@@ -3,10 +3,10 @@ import { resolve } from 'node:path';
 
 const [pcmPath, manifestPath, wavPath, reportPath, option] = process.argv.slice(2);
 if (!pcmPath || !manifestPath || !wavPath || !reportPath ||
-    (process.argv.length !== 6 && (process.argv.length !== 7 || option !== '--middle-half'))) {
-  throw new Error('Usage: node evaluate.mjs <capture.f32> <manifest.json> <output.wav> <report.json> [--middle-half]');
+    (process.argv.length !== 6 && (process.argv.length !== 7 || option !== '--full-interval'))) {
+  throw new Error('Usage: node evaluate.mjs <capture.f32> <manifest.json> <output.wav> <report.json> [--full-interval]');
 }
-const middleHalf = option === '--middle-half';
+const middleHalf = option !== '--full-interval';
 if (resolve(wavPath) === resolve(reportPath) || existsSync(wavPath) || existsSync(reportPath)) {
   throw new Error('Output paths must be different and must not already exist');
 }

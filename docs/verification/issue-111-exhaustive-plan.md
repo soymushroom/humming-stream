@@ -38,13 +38,16 @@ node diagnostics\issue-111\exhaustive.mjs --all schedule.json manifest.json
 ```
 
 Supply the schedule to `chord_measure` using its `--sequence` option, then pass
-its `.f32` PCM and the manifest to `diagnostics\issue-108\evaluate.mjs` with
-`--middle-half`. This evaluates the middle half of each quarter-note interval
+its `.f32` PCM and the manifest to `diagnostics\issue-108\evaluate.mjs`.
+By default this evaluates the middle half of each quarter-note interval
 (0.125–0.375 seconds after onset), while retaining the complete WAV:
 
 ```powershell
-node diagnostics\issue-108\evaluate.mjs capture.f32 manifest.json candidates.wav report.json --middle-half
+node diagnostics\issue-108\evaluate.mjs capture.f32 manifest.json candidates.wav report.json
 ```
+
+For historical comparisons only, `--full-interval` restores the old RMS window.
+Reports generated from historical data retain their original RMS window.
 
 Each capture and evaluation must use new output paths. The manifest includes global
 indices, frame positions, candidate details, setup and background range.
