@@ -92,6 +92,9 @@ the complete candidate interval, or surrounding context. RMS does not
 verify an onset, pitch, or chord tones. Do not treat a silent inapplicable
 string as a proven failure or an audible tail as proof of the intended note.
 
-No new capability is published by this procedure. #111 remains open and its draft
-PR remains unmerged until the capture, all applicable evaluation, state
-verification and publication conditions are resolved.
+The user adopted this capture's middle-half RMS results as the publication
+source of truth: publish the passing candidates and exclude the failures. The
+user also accepted the unconfirmed instrument version, patch identity and
+factory-default equivalence as documented limitations rather than release
+blockers. See [the capture record](issue-111-exhaustive-capture.md) for the
+counts, sampled MCP playback and limitations.

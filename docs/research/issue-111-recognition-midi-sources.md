@@ -11,7 +11,7 @@ transcribed from a G#dim7 diagram.
 
 Each cell omits the notes explicitly described as optional in the corresponding manual entry; it is one input per chord, not an enumeration of every optional-note or octave variation. RUSH is an instrument recognition pattern, not a claim about sounding chord tones (p.116). MIDI note numbering uses p.132. C major `[0,4,7]` and G major `[7,11,14]` also have historical observations. The p.28 G9sus4 example `[7,9,12,17]` matches this table; p.28 Gm `[19,22,26]` is an alternative one octave higher than this table's `[7,10,14]`. None of that verifies all other cells or the current saved state.
 
-`–` in other documentation means a default Instrument Select key is not listed; it does not mean recognition notes are missing here. Names such as sus2, 11, 13, maj11 and m13 are not included because no corresponding recognition pattern was identified in pp.110–123. This is not a comprehensive list of all possible musical chord names. No candidates are published by this document; #111's existing all-pass gate remains in force.
+`–` in other documentation means a default Instrument Select key is not listed; it does not mean recognition notes are missing here. Names such as sus2, 11, 13, maj11 and m13 are not included because no corresponding recognition pattern was identified in pp.110–123. This is not a comprehensive list of all possible musical chord names. This document lists candidates; the [capture record](../verification/issue-111-exhaustive-capture.md) describes the adopted RMS-based release boundary.
 
 ## MIDI inputs
 

@@ -61,6 +61,12 @@ audio are `report-middle-half.json`, `report-middle-half.html`, and
 original evaluation, 1,837 passes became failures and no failure became a pass.
 The narrower window can still include tails and can miss short transients.
 
+The user adopted this evaluation as the publication source of truth and chose
+to release its passing candidates despite the unconfirmed instrument version,
+patch identity and factory-default equivalence. This decision does not establish
+those properties or the cause or effect of the logged plugin errors. It
+supersedes #111's original all-pass and factory-default confirmation gates.
+
 ## MCP sample
 
 On 2026-12-12, a separate project with a copy of the state above played ten
