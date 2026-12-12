@@ -73,6 +73,31 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
     commands_.setCandidateValidator([this](double bpm, const CandidateNext& next) {
         validateScoreSchedule(bpm, next, converter_, stream_.compatibleCapabilities(converter_.capabilities()),
                               options_.sampleRate);
+        if (captured_ && boundary_.clock_ && !capturedVoices_.empty())
+        {
+            const auto start = boundary_.nextUnrenderedPosition();
+            std::optional<std::string> after;
+            std::optional<CandidateMeasure> first;
+            while (const auto candidate = next(after))
+            {
+                after = candidate->measure.orderKey;
+                if (candidate->measure.id == start.measureId) { first = candidate; break; }
+                const TempoPoint* latest = nullptr;
+                for (const auto& point : candidate->tempoPoints)
+                    if (!latest || compareOffsets(latest->position.beatOffset, point.position.beatOffset) < 0)
+                        latest = &point;
+                if (latest) bpm = latest->bpm;
+            }
+            if (!first) throw ScoreError("PlaybackUnavailable", "playback position missing from candidate");
+            const CandidateNext future = [&](const std::optional<std::string>& key) {
+                return key ? next(key) : first;
+            };
+            std::vector<SoundingValidationVoice> sounding;
+            for (const auto& voice : capturedVoices_)
+                sounding.push_back({voice.channel, voice.note, voice.beats});
+            validateScoreSchedule(bpm, future, converter_, stream_.compatibleCapabilities(converter_.capabilities()),
+                                  options_.sampleRate, start, capturedSamplePhase_, sounding);
+        }
         if (capturedWaitingVoices_.empty()) return;
         std::optional<std::string> after;
         std::optional<CandidateMeasure> firstFuture;
@@ -289,6 +314,7 @@ void PlaybackRuntime::captureVoiceDurations()
         throw ScoreError("RevisionConflict", "score changed while capturing voices");
     capturedVoices_ = std::move(captured);
     capturedPending_ = std::move(capturedPending);
+    capturedSamplePhase_ = phase;
     capturedRevision_ = revision;
     captured_ = true;
 }

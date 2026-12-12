@@ -140,6 +140,7 @@ private:
     bool cancelWaitingPending_ = false;
     bool captured_ = false;
     std::int64_t capturedRevision_ = 0;
+    std::string capturedSamplePhase_ = "0/1";
     std::vector<CapturedVoice> capturedVoices_;
     std::vector<CapturedVoice> capturedWaitingVoices_;
     std::optional<CapturedVoice> capturedPending_;

@@ -19,6 +19,13 @@ EditGuard ScorePlaybackControl::editGuard() const
     return {*startedThrough_, true};
 }
 
+void ScorePlaybackControl::removeDeletedStartedThrough(const std::vector<std::string>& ids,
+                                                       std::optional<std::string> fallback) noexcept
+{
+    if (startedThrough_ && std::find(ids.begin(), ids.end(), *startedThrough_) != ids.end())
+        startedThrough_ = std::move(fallback);
+}
+
 void ScorePlaybackControl::rememberStarted(const std::string& measureId)
 {
     const auto candidate = stream_.getMeasure(measureId);
