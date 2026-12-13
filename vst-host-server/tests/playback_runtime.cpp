@@ -4752,6 +4752,62 @@ void waitingRewindStartsImmediately(const HummingbirdProfile& profile)
             "waiting rewind starts immediately at the selected position");
 }
 
+void pausedWaitingRewindResumesAtSelectedPosition(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto measures = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}, {"1/4", {}}}}}, 0).inserted;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    const auto first = measures.front().id;
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before paused waiting rewind");
+
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    eventually([&] {
+        processedRender(runtime, 24096, output, written, consumed);
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData";
+    }, "render to the score tail before paused waiting rewind");
+
+    require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
+            "pause while waiting before rewind");
+    require(commands.executeJson(
+        R"({"type":"skipPlayback","direction":"previous","measureCount":1})")["error"].isVoid(),
+        "rewind while paused and waiting");
+    auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Paused" &&
+            status["position"]["measureId"] == juce::String(first) &&
+            status["position"]["beatOffset"] == "0/1",
+            "paused waiting rewind selects the first measure");
+
+    std::this_thread::sleep_for(20ms);
+    require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(),
+            "resume after waiting-skip cleanup");
+    status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"] == juce::String(first) &&
+            status["position"]["beatOffset"] == "0/1",
+            "resume exposes the selected position");
+
+    eventually([&] {
+        processedRender(runtime, 128, output, written, consumed);
+        status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] != "Playing" ||
+               status["position"]["measureId"] != juce::String(first) ||
+               status["position"]["beatOffset"] != "0/1" ||
+               !status["lastError"].isVoid();
+    }, "advance playback from the selected position without an append");
+    if (!status["lastError"].isVoid())
+        std::cerr << juce::JSON::toString(status) << '\n';
+    require(status["state"] == "Playing" && status["lastError"].isVoid() &&
+            status["position"]["measureId"] == juce::String(first) &&
+            status["position"]["beatOffset"] != "0/1",
+            "playback advances from the selected position without an append");
+}
+
 void skipPastScoreTailWaitsForAppend(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -5636,6 +5692,7 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--waiting-rewind")
     {
         waitingRewindStartsImmediately(profile);
+        pausedWaitingRewindResumesAtSelectedPosition(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--skip-confirmation")
