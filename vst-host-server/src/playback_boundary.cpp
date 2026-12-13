@@ -120,7 +120,8 @@ PlaybackStatus ScorePlaybackBoundary::status()
         return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
                 ScoreError("InternalError", "plugin processing failed; restart required")};
     const bool selectedPosition = !lastError_ && (control_.state() == PlaybackState::Stopped ||
-                                  (control_.state() == PlaybackState::Paused && pausedSeekPosition_));
+                                  (control_.state() == PlaybackState::Paused && pausedSeekPosition_) ||
+                                  (control_.state() == PlaybackState::Playing && waitingResumePosition_));
     return {name(control_.state()), confirmedPositionEnabled_ && !selectedPosition ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
@@ -450,11 +451,15 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
     if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
     if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
         throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
-    if (!control_.appended(first)) return false;
+    const auto& currentPosition = control_.position();
+    const bool alreadyPlayingAtFirst = control_.state() == PlaybackState::Playing && currentPosition &&
+        currentPosition->measureId == first.measureId && currentPosition->beatOffset == first.beatOffset;
+    if (!alreadyPlayingAtFirst && !control_.appended(first)) return false;
     waitingTail_.reset();
     detachedWaiting_ = false;
     initialAppend_.reset();
     waitingResumePosition_.reset();
+    confirmedPosition_ = first;
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = preRollSamples;
