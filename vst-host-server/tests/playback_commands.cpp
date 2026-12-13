@@ -104,6 +104,14 @@ int main()
     emitted = boundary.render();
     require(emitted.size() == 1 && emitted[0].sampleOffset == 0 &&
             emitted[0].message == MidiMessage::noteOff, "waiting renders note end");
+    call(R"({"type":"startPlayback","position":{"measureId":")" + id2 + R"(","beatOffset":"0/1"}})");
+    boundary.control.reachedEnd();
+    call(R"({"type":"skipPlayback","direction":"previous","measureCount":1})");
+    status = call(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"].toString().toStdString() == id1 &&
+            status["position"]["beatOffset"] == "0/1",
+            "rewinding while waiting starts immediately at the selected position");
     call(R"({"type":"startPlayback","position":{"measureId":")" + id0 + R"(","beatOffset":"0/1"}})");
     call(R"({"type":"skipPlayback","direction":"next","measureCount":4})");
     status = call(R"({"type":"getPlaybackStatus"})");

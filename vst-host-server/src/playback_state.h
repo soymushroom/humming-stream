@@ -33,7 +33,7 @@ public:
         position_ = std::move(position);
         waitingSeek_ = false;
     }
-    PlaybackEffects skip(ScorePosition destination);
+    PlaybackEffects skip(ScorePosition destination, bool rewinding = false);
     void advance(ScorePosition position);
     void reachedEnd() noexcept;
     // Called only for genuinely appended data, not for pre-existing measures.

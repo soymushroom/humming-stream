@@ -11,7 +11,7 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 再生準備と書込み検証に関する合意は、下記の「再生準備と演奏可能性の検証」および[ADR 0002](adr/0002-score-scheduling-validation.md)を優先します。これは実装予定の仕様であり、現行APIの動作を示すものではありません。末尾の旧実装手順にある、途中開始時の保持音の復元とコード段階の必須時間差の記述より優先します。
 
-> Playing・Pausedでは現在小節を除く再生済み小節および開始前の小節を削除できます。WaitingForDataでは全小節を含む削除を受け付けます。[ADR 0003](adr/0003-delete-played-measures.md)および[楽譜ストリーム契約](score-stream-contract.md)を参照してください。
+> Playing・Pausedでは現在小節を除く再生済み小節および開始前の小節を削除できます。WaitingForDataでは全小節を含む削除を受け付けます。[ADR 0003](adr/0003-delete-played-measures.md)および[楽譜ストリーム契約](score-stream-contract.md)を参照してください。再生待機中の巻き戻しは即時に再生を開始します（[ADR 0004](adr/0004-waiting-rewind-starts-immediately.md)）。
 
 ## 絶対条件
 ### 仮想MIDI・オーディオデバイスの禁止
@@ -261,7 +261,7 @@ WebSocket APIのコマンドは `type` で識別し、MCPには同じコマン�
 - `resumePlayback()` は `Paused` の位置から再開すること。`Paused` 以外の状態では要求を拒否すること。
 - `stopPlayback()` は再生位置を先頭の有効な `ScorePosition` に戻し、鳴っているノートを終了して `Stopped` にすること。
 - `skipPlayback(direction, measureCount)` は現在位置を前後の小節へ移動する。`direction` は `previous` または `next`、`measureCount` は `1`、`4`、`8` とすること。境界を越える場合は先頭または末尾にクランプすること。
-- スキップ時に再生中のノートを終了し、移動先以降に始まるノートを再生すること。移動先より前に始まったノートは再発音しないこと。`Playing` は再生を継続し、`Paused` は `Paused` を維持し、`Stopped` は `Stopped` を維持し、`WaitingForData` は待機を維持すること。
+- スキップ時に再生中のノートを終了し、移動先以降に始まるノートを再生すること。移動先より前に始まったノートは再発音しないこと。`Playing` は再生を継続し、`Paused` は `Paused` を維持し、`Stopped` は `Stopped` を維持すること。`WaitingForData` 中の前方向スキップは待機を維持し、後方向スキップは追記を待たずに移動先から `Playing` を開始すること。
 - 通常の追記で `WaitingForData` から再開する場合は、追加受理後に再生エンジンが自動で開始するため、別の再生コマンドを要求しないこと。
 - `setPlaybackTempo(bpm, expectedRevision)` は次の未レンダー位置に正のBPMを適用し、その位置をテンポマップへ追加または更新すること。再生中のテンポ変更は次のレンダーブロックから適用し、古い `expectedRevision` を拒否すること。MCPとAPIは同じ型とリビジョン検証を使うこと。
 - 再生中のテンポ変更で次音までの時間が楽器選択の先行時間より短くなる場合は、安全チェックや選択待ちを短縮せず、不足分だけ準備時間を追加すること。その間は受理済みの次の未レンダー位置で楽譜時間を保持し、保持中ノートの終了も同じ時間だけ延長すること。BPM点の位置は移動しないこと。準備中の再変更では初回開始用の先行時間全体を積み増さず、残りの準備時間と新しい計画に必要な不足分だけを使うこと。

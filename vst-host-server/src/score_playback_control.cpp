@@ -59,7 +59,7 @@ PlaybackEffects ScorePlaybackControl::skip(SkipDirection direction, std::size_t 
     if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");
     const auto target = stream_.skipPosition(*state_.position(), direction, count);
     if (state_.state() != PlaybackState::Stopped) rememberStarted(target.position->measureId);
-    return state_.skip(*target.position);
+    return state_.skip(*target.position, direction == SkipDirection::previous);
 }
 
 void ScorePlaybackControl::acknowledgeNextUnrendered(const ScorePosition& position)
