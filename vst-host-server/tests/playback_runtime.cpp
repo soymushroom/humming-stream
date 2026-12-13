@@ -4765,7 +4765,9 @@ void skipPastScoreTailWaitsForAppend(const HummingbirdProfile& profile)
     std::size_t written = 0;
     std::uint32_t consumed = 0;
     const auto getExactTailStatus = [&] {
-        processedRender(exactTailRuntime, 128, output, written, consumed);
+        std::uint64_t receipt = 0;
+        if (exactTailRuntime.render(128, output, written, consumed, receipt))
+            exactTailRuntime.acknowledgeProcessed(receipt);
         return exactTailCommands.executeJson(R"({"type":"getPlaybackStatus"})");
     };
     const auto start = R"({"type":"startPlayback","position":{"measureId":")" +
