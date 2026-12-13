@@ -1,6 +1,7 @@
 #include "playback_boundary.h"
 #include "beat_fraction.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace humming
@@ -46,6 +47,27 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireEditLease()
     if (prepareTailEdit_) prepareTailEdit_();
     if (!failureGate_.failureReported()) synchronizeClock();
     lease->guard = control_.editGuard();
+    if ((control_.state() == PlaybackState::WaitingForData || control_.state() == PlaybackState::Paused) &&
+        (waitingTail_ || detachedWaiting_))
+    {
+        lease->guard.waitingContinuation = true;
+        lease->guard.waitingAnchorMeasureId = waitingTail_;
+    }
+    if (control_.state() == PlaybackState::WaitingForData)
+    {
+        lease->guard.waitingDeletion = true;
+        if (waitingTail_)
+        {
+            lease->guard.currentMeasureId = waitingTail_;
+            lease->guard.playbackActive = true;
+        }
+    }
+    if (lease->guard.playbackActive && control_.position())
+        lease->guard.deletionPositionMeasureId = control_.position()->measureId;
+    if (lease->guard.playbackActive && confirmedPosition_ && !pausedSeekPosition_)
+        lease->guard.confirmedPositionMeasureId = confirmedPosition_->measureId;
+    deletionStartedFallback_ = lease->guard.deletionPositionMeasureId;
+    deletionConfirmedFallback_ = pausedSeekPosition_ ? control_.position() : std::nullopt;
     return lease;
 }
 std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireWorkerLease()
@@ -68,7 +90,7 @@ std::unique_ptr<PlaybackLease> ScorePlaybackBoundary::acquireMetadataLease()
 }
 void ScorePlaybackBoundary::synchronizeClock()
 {
-    if (fence_ && clock_ && control_.state() == PlaybackState::Playing)
+    if (fence_ && !fence_->suspended() && clock_ && control_.state() == PlaybackState::Playing)
     {
         const auto samples = fence_->samples();
         if (samples > preRoll_)
@@ -115,6 +137,7 @@ void ScorePlaybackBoundary::failLocked(const ScoreError& error)
     control_.failStop(confirmedPositionEnabled_ ? confirmedPosition_ : control_.position());
     pausedSeekPosition_ = false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -146,6 +169,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
     const auto effects = control_.start(position);
     pausedSeekPosition_ = false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -178,6 +202,7 @@ void ScorePlaybackBoundary::stop()
     pausedSeekPosition_ = false;
     clearErrorOnStop_ = lastError_.has_value();
     waitingTail_.reset();
+    detachedWaiting_ = false;
     waitingResumePosition_.reset();
     waitingSkipCleanup_ = false;
     pendingSeekValidation_.reset();
@@ -227,6 +252,48 @@ void ScorePlaybackBoundary::scoreChanged() noexcept
     if (fence_) fence_->suspend();
     changed_.store(true, std::memory_order_release);
     generation_.fetch_add(1, std::memory_order_release);
+}
+bool ScorePlaybackBoundary::canDeleteMeasures()
+{
+    return true;
+}
+void ScorePlaybackBoundary::scoreMeasuresDeleted(const std::vector<std::string>& ids,
+                                                  std::optional<ScorePosition> position,
+                                                  std::optional<ScorePosition> statusPosition,
+                                                  std::optional<ScorePosition> lastExistingPosition,
+                                                  std::optional<ScorePosition> waitingNextPosition) noexcept
+{
+    const auto deleted = [&](const std::optional<ScorePosition>& current) {
+        return current && std::find(ids.begin(), ids.end(), current->measureId) != ids.end();
+    };
+    if (afterDeletion_) afterDeletion_(ids);
+    if (control_.state() == PlaybackState::WaitingForData)
+    {
+        const bool hasExisting = lastExistingPosition.has_value();
+        if (waitingTail_ || detachedWaiting_)
+        {
+            waitingTail_ = lastExistingPosition
+                ? std::optional<std::string>(std::move(lastExistingPosition->measureId)) : std::nullopt;
+            detachedWaiting_ = !waitingTail_;
+            control_.resetStartedThrough(waitingTail_);
+            initialAppend_ = std::move(waitingNextPosition);
+        }
+        if (deleted(control_.position()))
+            control_.relocateWaiting(hasExisting ? std::move(position) : std::nullopt);
+        if (deleted(waitingResumePosition_)) waitingResumePosition_.reset();
+        if (deleted(pendingSeekValidation_)) pendingSeekValidation_.reset();
+        if (deleted(initialAppend_)) initialAppend_.reset();
+        if (deleted(confirmedPosition_))
+            confirmedPosition_ = hasExisting ? std::move(statusPosition) : std::nullopt;
+        return;
+    }
+    control_.removeDeletedStartedThrough(ids, std::move(deletionStartedFallback_));
+    if (deleted(control_.position())) control_.resetDeletedPosition(std::move(position));
+    if (deleted(confirmedPosition_))
+    {
+        confirmedPosition_ = deletionConfirmedFallback_ ? std::move(deletionConfirmedFallback_) : std::move(statusPosition);
+        retiredClock_.reset();
+    }
 }
 void ScorePlaybackBoundary::scoreAppended(ScorePosition first) noexcept
 {
@@ -343,8 +410,10 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
                                                     std::int64_t sampleRate, std::uint64_t preRollSamples,
                                                     const std::string& samplePhase)
 {
-    if (!fence_ || !waitingTail_) return false;
-    const auto next = stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1);
+    if (!fence_ || (!waitingTail_ && !detachedWaiting_)) return false;
+    const auto next = waitingTail_
+        ? stream_.skipPosition({*waitingTail_, "0/1"}, SkipDirection::next, 1)
+        : NavigationResult{initialAppend_, stream_.revision()};
     const auto resumePosition = waitingResumePosition_ ? waitingResumePosition_ : next.position;
     if (next.revision != snapshot.revision || !next.position || !resumePosition ||
         resumePosition->measureId != first.measureId || resumePosition->beatOffset != first.beatOffset ||
@@ -359,6 +428,8 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
         throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
     if (!control_.appended(first)) return false;
     waitingTail_.reset();
+    detachedWaiting_ = false;
+    initialAppend_.reset();
     waitingResumePosition_.reset();
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;

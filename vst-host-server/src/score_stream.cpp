@@ -336,6 +336,7 @@ public:
             exec(db, "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, single_note_notation TEXT);"
                      "INSERT OR IGNORE INTO metadata(id,revision) VALUES(1,0);"
                      "CREATE TABLE IF NOT EXISTS measures (id TEXT PRIMARY KEY, order_key INTEGER NOT NULL UNIQUE, data BLOB, archive TEXT, created_at TEXT, updated_at TEXT, memo TEXT);"
+                     "CREATE TABLE IF NOT EXISTS retired_measure_ids (id TEXT PRIMARY KEY);"
                      "CREATE TABLE IF NOT EXISTS tempo_default (id INTEGER PRIMARY KEY CHECK(id=1), bpm REAL NOT NULL);"
                      "INSERT OR IGNORE INTO tempo_default VALUES(1,120.0);"
                      "CREATE TABLE IF NOT EXISTS tempo_points (measure_id TEXT NOT NULL, offset TEXT NOT NULL, bpm REAL NOT NULL, PRIMARY KEY(measure_id,offset));");
@@ -648,7 +649,8 @@ public:
 
     void validateCandidate(const CandidateValidator& validator,
                            const std::map<std::string, std::pair<std::size_t, std::size_t>>& inserted = {},
-                           std::optional<Key> start = std::nullopt)
+                           std::optional<Key> start = std::nullopt, bool waitingContinuation = false,
+                           std::optional<Key> waitingAnchor = std::nullopt)
     {
         if (!validator) return;
         Statement q(db, "SELECT bpm FROM tempo_default WHERE id=1");
@@ -677,6 +679,7 @@ public:
             ids.integer(1, after ? parseKey(*after) : start ? *start - 1 : 0);
             if (!ids.step()) return std::nullopt;
             const auto id = ids.text(0);
+            const auto key = ids.integer(1);
             const auto limit = options.maxReadAheadBytes;
             if (limit < sizeof(CandidateMeasure) + sizeof(Measure))
                 throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
@@ -691,6 +694,7 @@ public:
                         (note.shape ? note.shape->capacity() : 0);
             if (used > limit) throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
             CandidateMeasure result{std::move(measure), {}};
+            result.waitingFuture = waitingContinuation && (!waitingAnchor || key > *waitingAnchor);
             if (const auto location = inserted.find(id); location != inserted.end())
             {
                 result.operationIndex = location->second.first;
@@ -1092,7 +1096,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                 hasTargetCandidate = hasTargetCandidate || !append->measures.empty();
             else if (const auto* insert = std::get_if<InsertMeasuresBefore>(&operation))
                 hasTargetCandidate = hasTargetCandidate || !insert->measures.empty();
-            else
+            else if (std::holds_alternative<ReplaceMeasureRange>(operation))
                 hasTargetCandidate = true;
         }
         if (!hasTargetCandidate)
@@ -1102,12 +1106,17 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     metadataColumnGuard.added = impl->ensureMeasureMetadataColumns();
     std::set<std::string> changed;
     std::vector<std::string> inserted;
+    std::vector<std::string> deleted;
     std::map<std::string, std::pair<std::size_t, std::size_t>> insertedLocations;
     std::size_t operationIndex = 0;
+    auto waitingAnchor = guard.waitingContinuation ? guard.waitingAnchorMeasureId : std::optional<std::string>{};
+    auto startedAnchor = guard.currentMeasureId;
     const auto current = [&]() -> std::optional<Key> {
         if (!guard.playbackActive) return std::nullopt;
-        if (!guard.currentMeasureId) throw ScoreError("InvalidArgument", "active playback requires a position");
-        return impl->key(*guard.currentMeasureId);
+        if (guard.waitingDeletion && guard.waitingContinuation)
+            return waitingAnchor ? std::optional<Key>(impl->key(*waitingAnchor)) : std::nullopt;
+        if (!startedAnchor) throw ScoreError("InvalidArgument", "active playback requires a position");
+        return impl->key(*startedAnchor);
     };
     const auto add = [&](Key before, const std::vector<MeasureData>& measures) {
         if (!pending.archiveBytes) pending.archiveBytes = impl->archiveBytes();
@@ -1116,7 +1125,14 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         const auto keys = impl->allocate(before, measures.size());
         for (std::size_t i = 0; i < measures.size(); ++i)
         {
-            const auto id = uuid7();
+            auto id = uuid7();
+            for (;;)
+            {
+                Statement existing(impl->db, "SELECT 1 FROM measures WHERE id=? UNION ALL SELECT 1 FROM retired_measure_ids WHERE id=?");
+                existing.text(1, id); existing.text(2, id);
+                if (!existing.step()) break;
+                id = uuid7();
+            }
             const auto timestamp = timestampFromUuid7(id);
             Statement q(impl->db, "INSERT INTO measures(id,order_key,data,created_at,updated_at,memo) VALUES(?,?,?,?,?,NULL)");
             q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i]));
@@ -1138,6 +1154,52 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                     throw ScoreError("PlaybackConflict", "cannot insert at or before started measure",
                                      {{value.beforeMeasureId, std::nullopt, "insertion before playback position"}});
                 add(before, value.measures);
+            }
+            else if constexpr (std::is_same_v<T, DeleteMeasureRange>)
+            {
+                if (value.measureCount == 0 || value.measureCount > 10000)
+                    throw ScoreError("InvalidArgument", "invalid measure count");
+                const auto first = impl->key(value.firstMeasureId);
+                const auto position = guard.waitingDeletion ? std::nullopt : current();
+                const auto deletionPosition = !guard.waitingDeletion && guard.deletionPositionMeasureId
+                    ? std::optional<Key>(impl->key(*guard.deletionPositionMeasureId)) : std::nullopt;
+                Statement q(impl->db, "SELECT id FROM measures WHERE order_key>=? ORDER BY order_key LIMIT ?");
+                q.integer(1, first); q.integer(2, static_cast<Key>(value.measureCount));
+                std::vector<std::string> targets;
+                while (q.step()) targets.push_back(q.text(0));
+                if (targets.size() != value.measureCount) throw ScoreError("InvalidArgument", "deletion range exceeds score");
+                const auto last = impl->key(targets.back());
+                const auto confirmedPosition = !guard.waitingDeletion && guard.confirmedPositionMeasureId
+                    ? std::optional<Key>(impl->key(*guard.confirmedPositionMeasureId)) : std::nullopt;
+                if (deletionPosition && first <= *deletionPosition && last >= *deletionPosition)
+                    throw ScoreError("PlaybackConflict", "cannot delete the current measure",
+                                     {{value.firstMeasureId, std::nullopt, "range contains playback position"}});
+                if (confirmedPosition && first <= *confirmedPosition && last >= *confirmedPosition)
+                    throw ScoreError("PlaybackConflict", "cannot delete the confirmed playback position",
+                                     {{value.firstMeasureId, std::nullopt, "range contains playback position"}});
+                if (position && (!deletionPosition || first > *deletionPosition) && first <= *position)
+                    throw ScoreError("PlaybackConflict", "cannot delete a started measure",
+                                     {{value.firstMeasureId, std::nullopt, "measure already started"}});
+                if (startedAnchor && std::find(targets.begin(), targets.end(), *startedAnchor) != targets.end())
+                    startedAnchor = guard.deletionPositionMeasureId;
+                if (waitingAnchor && std::find(targets.begin(), targets.end(), *waitingAnchor) != targets.end())
+                {
+                    Statement previous(impl->db, "SELECT id FROM measures WHERE order_key<? ORDER BY order_key DESC LIMIT 1");
+                    previous.integer(1, first);
+                    waitingAnchor = previous.step() ? std::optional<std::string>(previous.text(0)) : std::nullopt;
+                }
+                for (const auto& id : targets)
+                {
+                    Statement retire(impl->db, "INSERT INTO retired_measure_ids(id) VALUES(?)");
+                    retire.text(1, id); retire.step();
+                    Statement points(impl->db, "DELETE FROM tempo_points WHERE measure_id=?");
+                    points.text(1, id); points.step();
+                    Statement remove(impl->db, "DELETE FROM measures WHERE id=?");
+                    remove.text(1, id); remove.step();
+                    changed.erase(id);
+                    insertedLocations.erase(id);
+                    deleted.push_back(id);
+                }
             }
             else
             {
@@ -1286,7 +1348,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         throw ScoreError(unsupported ? "UnsupportedNotation" : "InvalidScore",
                          "batch validation failed", std::move(errors));
     }
-    impl->validateCandidate(validator, insertedLocations);
+    impl->validateCandidate(validator, insertedLocations, std::nullopt, guard.waitingContinuation,
+                            waitingAnchor ? std::optional<Key>(impl->key(*waitingAnchor)) : std::nullopt);
     for (const auto& id : changed)
     {
         Statement q(impl->db, "SELECT data FROM measures WHERE id=? AND archive IS NOT NULL AND data IS NOT NULL");
@@ -1301,9 +1364,34 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     if (impl->hotBytes() > impl->options.maxHotBytes)
         throw ScoreError("StorageLimitReached", "hot storage capacity reached");
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
-    BatchResult result{expectedRevision + 1, {}};
+    BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt, std::nullopt,
+                       std::nullopt, std::nullopt};
     for (const auto& id : inserted)
-        result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+        if (const auto location = insertedLocations.find(id); location != insertedLocations.end())
+        {
+            result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+            if (!result.firstAppendedPosition &&
+                std::holds_alternative<AppendMeasures>(operations[location->second.first]))
+                result.firstAppendedPosition = ScorePosition{id, "0/1"};
+        }
+    if (!result.deletedMeasureIds.empty())
+    {
+        Statement first(impl->db, "SELECT id FROM measures ORDER BY order_key LIMIT 1");
+        if (first.step())
+        {
+            result.firstPosition = ScorePosition{first.text(0), "0/1"};
+            result.firstPositionForStatus = result.firstPosition;
+        }
+        if (guard.waitingContinuation)
+        {
+            if (waitingAnchor) result.lastExistingPosition = ScorePosition{*waitingAnchor, "0/1"};
+            Statement next(impl->db, waitingAnchor
+                ? "SELECT id FROM measures WHERE order_key>? ORDER BY order_key LIMIT 1"
+                : "SELECT id FROM measures ORDER BY order_key LIMIT 1");
+            if (waitingAnchor) next.integer(1, impl->key(*waitingAnchor));
+            if (next.step()) result.waitingNextPosition = ScorePosition{next.text(0), "0/1"};
+        }
+    }
     transaction.commit();
     pending.committed = true;
     metadataColumnGuard.added = false;

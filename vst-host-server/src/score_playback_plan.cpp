@@ -155,7 +155,8 @@ ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const Continuous
             });
             if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
             notes.push_back({note, onset, endSample});
-            voiceEnds.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(endSample), end.phase});
+            voiceEnds.push_back({trigger->channel, trigger->number, static_cast<std::uint64_t>(endSample), end.phase,
+                                 measure.id});
         }
     try
     {
@@ -220,14 +221,14 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
         std::vector<TimedScoreNote> notes;
         std::vector<VoiceRetime> retimes;
         std::vector<PlannedVoiceEnd> voiceEnds;
-        const auto rememberEnd = [&](const ScoreNote& note, const ScoreSampleEnd& end) {
+        const auto rememberEnd = [&](const ScoreNote& note, const ScoreSampleEnd& end, const std::string& source) {
             const auto actions = converter.convert(note);
             const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
                 return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
             });
             if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
             voiceEnds.push_back({trigger->channel, trigger->number,
-                                 static_cast<std::uint64_t>(add(preRollSamples, end.samples)), end.phase});
+                                 static_cast<std::uint64_t>(add(preRollSamples, end.samples)), end.phase, source});
         };
 
         if (mode == PlanMode::tempoChange)
@@ -242,7 +243,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                 const auto end = samplesToScoreNoteEnd(stream, *snapshot, maxMeasures, position, position,
                                                        note.remainingDuration, sampleRate, samplePhase);
                 const auto duration = end.samples;
-                rememberEnd(note.note, end);
+                rememberEnd(note.note, end, note.start.measureId);
                 if (duration <= 0) throw ScoreError("PlaybackLimitReached", "held note is shorter than one sample");
                 const auto actions = converter.convert(note.note);
                 const auto trigger = std::find_if(actions.begin(), actions.end(), [](const MidiAction& action) {
@@ -279,7 +280,7 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                     stream, *snapshot, maxMeasures, position, start, note.duration, sampleRate, samplePhase);
                 const auto end = add(preRollSamples, noteEnd.samples);
                 if (end <= onset) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
-                rememberEnd(note, noteEnd);
+                rememberEnd(note, noteEnd, measure.id);
                 notes.push_back({note, onset, end});
             }
         try

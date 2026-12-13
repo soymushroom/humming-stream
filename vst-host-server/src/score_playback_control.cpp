@@ -1,5 +1,6 @@
 #include "score_playback_control.h"
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
@@ -16,6 +17,13 @@ EditGuard ScorePlaybackControl::editGuard() const
 {
     if (state_.state() == PlaybackState::Stopped || !startedThrough_) return {};
     return {*startedThrough_, true};
+}
+
+void ScorePlaybackControl::removeDeletedStartedThrough(const std::vector<std::string>& ids,
+                                                       std::optional<std::string> fallback) noexcept
+{
+    if (startedThrough_ && std::find(ids.begin(), ids.end(), *startedThrough_) != ids.end())
+        startedThrough_ = std::move(fallback);
 }
 
 void ScorePlaybackControl::rememberStarted(const std::string& measureId)
@@ -92,7 +100,19 @@ bool ScorePlaybackControl::appended(const ScorePosition& firstNewPosition)
 BatchResult ScorePlaybackControl::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                                    std::int64_t expectedRevision)
 {
+    const bool deletes = std::any_of(operations.begin(), operations.end(), [](const auto& operation) {
+        return std::holds_alternative<DeleteMeasureRange>(operation);
+    });
+    if (deletes && state_.state() != PlaybackState::Stopped)
+        throw ScoreError("PlaybackConflict", "measure deletion requires stopped playback");
     auto result = stream_.applyScoreBatch(operations, expectedRevision, editGuard());
+    if (deletes)
+    {
+        if (state_.position() && std::find(result.deletedMeasureIds.begin(), result.deletedMeasureIds.end(),
+                                          state_.position()->measureId) != result.deletedMeasureIds.end())
+            resetDeletedPosition(std::move(result.firstPosition));
+        return result;
+    }
     std::size_t insertedIndex = 0;
     for (const auto& operation : operations)
     {

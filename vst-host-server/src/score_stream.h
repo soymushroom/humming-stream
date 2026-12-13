@@ -21,7 +21,8 @@ struct ReplaceMeasureRange
     std::size_t measureCount;
     std::vector<MeasureData> replacementMeasures;
 };
-using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange>;
+struct DeleteMeasureRange { std::string firstMeasureId; std::size_t measureCount; };
+using ScoreOperation = std::variant<AppendMeasures, InsertMeasuresBefore, ReplaceMeasureRange, DeleteMeasureRange>;
 
 struct ScoreError : std::runtime_error
 {
@@ -36,6 +37,12 @@ struct BatchResult
 {
     std::int64_t revision;
     std::vector<Measure> inserted;
+    std::vector<std::string> deletedMeasureIds;
+    std::optional<ScorePosition> firstPosition;
+    std::optional<ScorePosition> firstPositionForStatus;
+    std::optional<ScorePosition> lastExistingPosition;
+    std::optional<ScorePosition> waitingNextPosition;
+    std::optional<ScorePosition> firstAppendedPosition;
 };
 
 struct MeasurePage
@@ -68,6 +75,7 @@ struct CandidateMeasure
     std::vector<TempoPoint> tempoPoints;
     std::optional<std::size_t> operationIndex;
     std::optional<std::size_t> measureIndex;
+    bool waitingFuture = false;
 };
 using CandidateNext = std::function<std::optional<CandidateMeasure>(const std::optional<std::string>&)>;
 using CandidateValidator = std::function<void(double, const CandidateNext&)>;
@@ -108,6 +116,11 @@ struct EditGuard
 {
     std::optional<std::string> currentMeasureId;
     bool playbackActive = false;
+    std::optional<std::string> deletionPositionMeasureId;
+    bool waitingDeletion = false;
+    bool waitingContinuation = false;
+    std::optional<std::string> confirmedPositionMeasureId;
+    std::optional<std::string> waitingAnchorMeasureId;
 };
 
 enum class SkipDirection { previous, next };

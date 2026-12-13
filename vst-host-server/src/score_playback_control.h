@@ -22,6 +22,11 @@ public:
     bool resume(PlaybackEffects& effects) noexcept { return state_.resume(effects); }
     PlaybackEffects stop();
     PlaybackEffects failStop(std::optional<ScorePosition> position);
+    void resetDeletedPosition(std::optional<ScorePosition> position) noexcept { state_.stop(std::move(position)); }
+    void relocateWaiting(std::optional<ScorePosition> position) noexcept { state_.relocate(std::move(position)); }
+    void resetStartedThrough(std::optional<std::string> id) noexcept { startedThrough_ = std::move(id); }
+    void removeDeletedStartedThrough(const std::vector<std::string>& ids,
+                                     std::optional<std::string> fallback) noexcept;
     PlaybackEffects skip(SkipDirection direction, std::size_t count);
     // Called off-thread after receiving an acknowledged next-unrendered position.
     void acknowledgeNextUnrendered(const ScorePosition& position);
