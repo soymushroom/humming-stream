@@ -4765,6 +4765,98 @@ void waitingRewindResumesFromSelectedPosition(const HummingbirdProfile& profile)
     require(rewoundNote, "append resumes playback from the selected rewind position");
 }
 
+void skipPastScoreTailWaitsForAppend(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream exactTailStream(":memory:", converter.capabilities());
+    const auto exactTailMeasures = exactTailStream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}, {"1/4", {}},
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0).inserted;
+    PlaybackRuntime exactTailRuntime(exactTailStream, {profile, 48000, 96, 1, 16});
+    auto& exactTailCommands = exactTailRuntime.commands();
+    std::array<RenderMidiEvent, 16> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    const auto getExactTailStatus = [&] {
+        processedRender(exactTailRuntime, 128, output, written, consumed);
+        return exactTailCommands.executeJson(R"({"type":"getPlaybackStatus"})");
+    };
+    const auto start = R"({"type":"startPlayback","position":{"measureId":")" +
+                       exactTailMeasures.front().id + R"(","beatOffset":"0/1"}})";
+    require(exactTailCommands.executeJson(start)["error"].isVoid(),
+            "start before checking skip boundaries");
+
+    require(exactTailCommands.executeJson(
+        R"({"type":"skipPlayback","direction":"next","measureCount":4})")["error"].isVoid(),
+        "skip to an existing measure");
+    juce::var status;
+    eventually([&] {
+        status = getExactTailStatus();
+        return status["position"]["measureId"] == juce::String(exactTailMeasures[4].id);
+    }, "confirm position after skipping to an existing measure");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"] == juce::String(exactTailMeasures[4].id),
+            "skip to an existing measure continues playing");
+
+    require(exactTailCommands.executeJson(
+        R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+        "skip to the next existing measure");
+    eventually([&] {
+        status = getExactTailStatus();
+        return status["position"]["measureId"] == juce::String(exactTailMeasures[5].id);
+    }, "confirm position after skipping to the next existing measure");
+    require(exactTailCommands.executeJson(
+        R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+        "skip exactly to the final measure");
+    eventually([&] {
+        status = getExactTailStatus();
+        return status["position"]["measureId"] == juce::String(exactTailMeasures.back().id);
+    }, "confirm position after skipping exactly to the final measure");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"] == juce::String(exactTailMeasures.back().id),
+            "skip exactly to the final measure continues playing");
+
+    ScoreStream overshootStream(":memory:", converter.capabilities());
+    const auto measures = overshootStream.applyScoreBatch({AppendMeasures{{
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}, {"1/4", {}},
+        {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0).inserted;
+    PlaybackRuntime overshootRuntime(overshootStream, {profile, 48000, 96, 1, 16});
+    auto& commands = overshootRuntime.commands();
+    const auto overshootStart = R"({"type":"startPlayback","position":{"measureId":")" +
+                                measures.front().id + R"(","beatOffset":"0/1"}})";
+    require(commands.executeJson(overshootStart)["error"].isVoid(),
+            "start before overshooting the tail");
+    require(commands.executeJson(
+        R"({"type":"skipPlayback","direction":"next","measureCount":8})")["error"].isVoid(),
+        "skip beyond the final measure");
+    status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "WaitingForData",
+            "overshooting the final measure waits for more data");
+    require(status["position"]["measureId"] == juce::String(measures.back().id),
+            "overshooting reports the final measure position");
+
+    require(commands.executeJson(
+        R"({"type":"skipPlayback","direction":"next","measureCount":1})")["error"].isVoid(),
+        "skip forward while waiting");
+    status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "WaitingForData" &&
+            status["position"]["measureId"] == juce::String(measures.back().id),
+            "forward skip while waiting preserves the post-score position");
+
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append after tail skip");
+    const auto appendedId = appended["inserted"][0]["id"].toString();
+    eventually([&] {
+        status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Playing" ||
+               !status["lastError"].isVoid();
+    }, "resume after appending beyond the skipped tail");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"] == appendedId,
+            "append resumes at the first new measure");
+}
+
 void waitingSkipReleasesVoice(const HummingbirdProfile& profile, bool appendImmediately = false)
 {
     HummingbirdMidi converter(profile);
@@ -5557,6 +5649,11 @@ int main(int argc, char** argv) try
         failedSkipKeepsConfirmedPosition(profile, false);
         failedSkipKeepsConfirmedPosition(profile, true);
         pausedSkipReportsTarget(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--skip-past-tail")
+    {
+        skipPastScoreTailWaitsForAppend(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--continuation-failure-confirmation")

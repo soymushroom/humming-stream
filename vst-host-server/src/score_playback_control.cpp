@@ -54,10 +54,11 @@ PlaybackEffects ScorePlaybackControl::failStop(std::optional<ScorePosition> posi
     return result;
 }
 
-PlaybackEffects ScorePlaybackControl::skip(SkipDirection direction, std::size_t count)
+PlaybackEffects ScorePlaybackControl::skip(SkipDirection direction, std::size_t count, bool* clamped)
 {
     if (!state_.position()) throw ScoreError("InvalidPosition", "no playback position");
     const auto target = stream_.skipPosition(*state_.position(), direction, count);
+    if (clamped) *clamped = target.clamped;
     if (state_.state() != PlaybackState::Stopped) rememberStarted(target.position->measureId);
     return state_.skip(*target.position);
 }

@@ -128,6 +128,7 @@ struct NavigationResult
 {
     std::optional<ScorePosition> position;
     std::int64_t revision;
+    bool clamped = false;
 };
 
 class ScoreStream
