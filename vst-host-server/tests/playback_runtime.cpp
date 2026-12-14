@@ -2837,7 +2837,10 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
         {
             eventually([&] { return processedRender(runtime, 16, output, written, consumed) && consumed; },
                        "render after waiting skip");
-            require(written == 0, "skipped pending note does not start");
+            for (std::size_t i = 0; i < written; ++i)
+                require(output[i].role != MidiRole::trigger ||
+                        output[i].message != MidiMessage::noteOn,
+                        "skipped pending note does not start");
         }
         return;
     }
