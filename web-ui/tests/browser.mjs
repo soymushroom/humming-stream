@@ -373,7 +373,7 @@ try {
           : "2026-01-16T02:00:00.000Z",
     memo:
       index === 0
-        ? "# Heading\n\n- item\n\n> quote\n\n```js\ncode()\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))"
+        ? `# Heading\n\n- item\n\n> quote\n\n\`\`\`js\ncode()\n\`\`\`\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))\n\n${Array.from({ length: 80 }, (_, line) => `Additional Markdown paragraph ${line + 1}.`).join("\n\n")}`
         : `Memo ${index}`,
     timeSignature: "4/4",
     notes: [],
@@ -486,6 +486,115 @@ try {
     ).length,
     beforeCommands + 1,
   );
+  const workspace = timelinePage.locator(".workspace");
+  const workspaceViewport = timelinePage.locator(".workspace-viewport");
+  const scoreStage = timelinePage.locator(".score-stage");
+  const dock = timelinePage.getByRole("region", { name: "再生操作" });
+  const columnWidths = async () =>
+    workspace.evaluate((element) => {
+      const [timeline, score, reader] = [
+        element.querySelector(".memo-timeline"),
+        element.querySelector(".score-column"),
+        element.querySelector(".memo-reader"),
+      ];
+      return [timeline, score, reader].map((column) => column.getBoundingClientRect().width);
+    });
+  let widths = await columnWidths();
+  assert.deepEqual(widths, [300, widths[1], 500], "memo columns start at the approved widths");
+  assert.ok(widths[1] >= 360, "the score retains its minimum width");
+  const dockBounds = await dock.boundingBox();
+  const stageBounds = await scoreStage.boundingBox();
+  assert.equal(await dock.evaluate((element) => getComputedStyle(element).position), "absolute");
+  assert.ok(dockBounds.width < stageBounds.width, "the transport floats inside the score column");
+  assert.ok(
+    Math.abs(dockBounds.x + dockBounds.width / 2 - (stageBounds.x + stageBounds.width / 2)) < 2,
+    "the floating transport stays centered over the score",
+  );
+
+  const timelineSeparator = timelinePage.getByRole("separator", { name: "タイムライン幅を変更" });
+  const timelineSeparatorBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    timelineSeparatorBox.x + timelineSeparatorBox.width / 2,
+    timelineSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    timelineSeparatorBox.x + timelineSeparatorBox.width / 2 - 20,
+    timelineSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[0], 280, "dragging the timeline separator narrows the column");
+  const narrowedTimelineBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    narrowedTimelineBox.x + narrowedTimelineBox.width / 2,
+    narrowedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    narrowedTimelineBox.x + narrowedTimelineBox.width / 2 + 1000,
+    narrowedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[1], 360, "the score cannot be resized below its minimum width");
+
+  const readerSeparator = timelinePage.getByRole("separator", { name: "Markdown幅を変更" });
+  const readerSeparatorBox = await readerSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    readerSeparatorBox.x + readerSeparatorBox.width / 2,
+    readerSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    readerSeparatorBox.x + readerSeparatorBox.width / 2 + 1000,
+    readerSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[2], 320, "the Markdown column cannot be resized below its minimum");
+  await readerSeparator.focus();
+  await timelinePage.keyboard.press("ArrowLeft");
+  assert.equal((await columnWidths())[2], 340, "keyboard controls can widen the Markdown column");
+  await timelinePage.keyboard.press("ArrowRight");
+  assert.equal((await columnWidths())[2], 320, "keyboard controls can narrow the Markdown column");
+  const expandedTimelineBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    expandedTimelineBox.x + expandedTimelineBox.width / 2,
+    expandedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    expandedTimelineBox.x + expandedTimelineBox.width / 2 - 1000,
+    expandedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[0], 240, "the timeline cannot be resized below its minimum width");
+
+  await timelinePage.setViewportSize({ width: 700, height: 700 });
+  assert.ok(
+    await workspaceViewport.evaluate((element) => element.scrollWidth > element.clientWidth),
+    "a narrow viewport keeps all three columns and scrolls horizontally",
+  );
+  widths = await columnWidths();
+  assert.ok(widths[0] >= 240 && widths[1] >= 360 && widths[2] >= 320);
+  await workspaceViewport.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  const readerPane = timelinePage.locator(".memo-reader");
+  assert.ok(await readerPane.evaluate((element) => element.scrollHeight > element.clientHeight));
+  await readerPane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  assert.ok(
+    await readerPane.evaluate((element) => element.scrollTop > 0),
+    "long Markdown remains vertically scrollable",
+  );
+
+  await timelinePage.reload();
+  widths = await columnWidths();
+  assert.deepEqual(widths, [300, widths[1], 500], "panel widths reset after reloading");
   await timelineContext.close();
   measures = savedMeasures;
   state.visibleMeasureCount = measures.length;
