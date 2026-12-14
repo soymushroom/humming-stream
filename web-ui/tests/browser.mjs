@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { accessSync, constants, rmSync } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
@@ -274,8 +275,12 @@ apiServer.on("connection", (socket) => {
 });
 
 const apiPort = apiServer.address().port;
+const portProbe = createNetServer();
+await new Promise((resolveListen) => portProbe.listen(0, "127.0.0.1", resolveListen));
+const webPort = portProbe.address().port;
+await new Promise((resolveClose) => portProbe.close(resolveClose));
 const vite = await createServer({
-  server: { host: "127.0.0.1", port: 0 },
+  server: { host: "127.0.0.1", port: webPort },
   logLevel: "error",
 });
 let browser;
@@ -329,6 +334,125 @@ try {
   assert.equal(await loadingPage.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
   await loadingPage.close();
   state.playback = savedPlayback;
+
+  const savedMeasures = measures;
+  measures = Array.from({ length: 36 }, (_, index) => ({
+    id: `timeline-${index}`,
+    orderKey: String(index).padStart(2, "0"),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt:
+      index < 12
+        ? "2026-01-14T02:00:00.000Z"
+        : index < 24
+          ? "2026-01-12T02:00:00.000Z"
+          : "2026-01-16T02:00:00.000Z",
+    memo:
+      index === 0
+        ? "# Heading\n\n- item\n\n> quote\n\n```js\ncode()\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))"
+        : `Memo ${index}`,
+    timeSignature: "4/4",
+    notes: [],
+  }));
+  state.visibleMeasureCount = measures.length;
+  const timelineContext = await browser.browser().newContext({
+    viewport: { width: 1280, height: 800 },
+    timezoneId: "America/Los_Angeles",
+  });
+  const timelinePage = await timelineContext.newPage();
+  await timelinePage.addInitScript((url) => {
+    window.__SCORE_WS_URL__ = url;
+  }, `ws://127.0.0.1:${apiPort}`);
+  await timelinePage.goto(`http://127.0.0.1:${webPort}`);
+  const memoList = timelinePage.locator(".memo-list");
+  await memoList.locator("[data-memo-id]").nth(35).waitFor();
+  const review = timelinePage.getByRole("region", { name: "選択した生成メモ" });
+  const monthInput = timelinePage.getByLabel("カレンダーの月");
+  const currentMonth = await timelinePage.evaluate(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  assert.equal(await monthInput.inputValue(), currentMonth);
+  assert.equal(await review.locator("article").count(), 0);
+  assert.deepEqual(
+    (
+      await memoList
+        .locator("[data-memo-id]")
+        .evaluateAll((items) => items.map((item) => item.dataset.memoId))
+    ).slice(0, 14),
+    [
+      ...Array.from({ length: 12 }, (_, index) => `timeline-${index + 12}`),
+      "timeline-0",
+      "timeline-1",
+    ],
+    "sort by instant then playback order",
+  );
+  await monthInput.fill("2026-01");
+  const beforeCommands = state.commands.filter((command) =>
+    ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+  ).length;
+  const calendarTop = await timelinePage
+    .locator(".memo-calendar")
+    .evaluate((el) => el.getBoundingClientRect().top);
+  await timelinePage.getByRole("button", { name: "2026-01-12", exact: true }).click();
+  assert.equal(await review.locator("article").count(), 0, "calendar does not select a memo");
+  assert.equal(
+    await memoList.evaluate((list) => {
+      const top = list.getBoundingClientRect().top;
+      return [...list.querySelectorAll("[data-memo-id]")]
+        .find((item) => item.getBoundingClientRect().bottom > top + 1)
+        ?.getAttribute("data-memo-id");
+    }),
+    "timeline-0",
+    "the first memo on the next local date is visible at the top",
+  );
+  assert.equal(
+    await timelinePage.locator(".memo-calendar").evaluate((el) => el.getBoundingClientRect().top),
+    calendarTop,
+  );
+  await memoList.locator('[data-memo-id="timeline-0"]').click();
+  assert.equal(await monthInput.inputValue(), "2026-01");
+  assert.equal(
+    await timelinePage
+      .getByRole("button", { name: "2026-01-13", exact: true })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(await review.locator("h1").innerText(), "Heading");
+  assert.equal(await review.locator("li").innerText(), "item");
+  assert.equal(await review.locator("blockquote").innerText(), "quote");
+  assert.equal(await review.locator("pre code").innerText(), "code()\n");
+  assert.equal(await review.locator("table td").count(), 2);
+  assert.equal(await review.locator("script").count(), 0);
+  assert.match(await review.innerText(), /<script>window\.memoAttack = 1<\/script>/);
+  assert.equal(await timelinePage.evaluate(() => window.memoAttack), undefined);
+  assert.ok(!(await review.locator("a").getAttribute("href"))?.startsWith("javascript:"));
+  await timelinePage.getByRole("button", { name: "2026-01-11", exact: true }).click();
+  assert.equal(
+    await review.locator("h1").innerText(),
+    "Heading",
+    "date navigation preserves selection",
+  );
+  assert.equal(
+    await memoList.evaluate((list) => list.scrollTop),
+    0,
+    "same-day navigation reaches the first memo",
+  );
+  await timelinePage.getByRole("button", { name: "2026-01-31", exact: true }).click();
+  assert.equal(await review.locator("h1").innerText(), "Heading");
+  assert.equal(
+    await memoList.evaluate((list) => list.scrollTop + list.clientHeight >= list.scrollHeight - 1),
+    true,
+  );
+  assert.equal(
+    state.commands.filter((command) =>
+      ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+    ).length,
+    beforeCommands,
+  );
+  await timelineContext.close();
+  measures = savedMeasures;
+  state.visibleMeasureCount = measures.length;
+
   const page = await browser.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -346,6 +470,19 @@ try {
   await page.goto(`http://127.0.0.1:${webPort}`, { waitUntil: "networkidle" });
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
+
+  const timeline = page.getByRole("region", { name: "生成メモのタイムライン" });
+  const reader = page.getByRole("region", { name: "選択した生成メモ" });
+  assert.equal(await reader.locator("article").count(), 0, "no memo is selected initially");
+  assert.deepEqual(
+    await timeline
+      .locator("[data-memo-id]")
+      .evaluateAll((items) => items.map((item) => item.dataset.memoId)),
+    ["m-02", "m-06"],
+  );
+  await timeline.locator('[data-memo-id="m-06"]').click();
+  assert.equal(await reader.getByText("Generated memo from m-06").count(), 1);
+  assert.equal(await page.locator('input[aria-label="カレンダーの月"]').inputValue(), "2026-01");
 
   await page.getByText("音声: 切断中").waitFor();
   assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);

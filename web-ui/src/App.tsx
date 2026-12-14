@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ScoreApi, ScoreApiError, isPlaybackStatus } from "./api";
 import { PcmClient, type PcmState } from "../../web-audio/src/pcm-client.js";
 import workletUrl from "../../web-audio/src/pcm-worklet.js?worker&url";
+import { MemoTimeline } from "./MemoTimeline";
 import {
   articulationMark,
   beatsPerMeasure,
@@ -675,6 +676,8 @@ function App() {
           </section>
         )}
       </section>
+
+      <MemoTimeline measures={measures} />
 
       <section className="score-panel" aria-label="スコア">
         <div

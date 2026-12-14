@@ -54,7 +54,7 @@ button:disabled {
   display: grid;
   width: min(1500px, 100%);
   min-height: 100vh;
-  grid-template-rows: auto auto auto auto minmax(390px, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto auto minmax(390px, 1fr) auto auto;
   gap: 16px;
   margin: 0 auto;
   padding: 22px 28px 15px;
@@ -261,6 +261,106 @@ h1 {
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.memo-review {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  height: 360px;
+  gap: 12px;
+}
+
+.memo-timeline,
+.memo-reader {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.memo-timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+.memo-calendar {
+  flex: none;
+  padding: 10px;
+}
+
+.memo-calendar label {
+  display: flex;
+  justify-content: space-between;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin-top: 8px;
+  text-align: center;
+}
+
+.calendar-grid button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.calendar-grid button[aria-pressed="true"],
+.memo-list button[aria-pressed="true"] {
+  background: #425837;
+}
+
+.memo-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.memo-list button {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memo-list time {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memo-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memo-reader {
+  overflow: auto;
+  padding: 0 18px;
+  overflow-wrap: anywhere;
+}
+
+.memo-reader pre {
+  overflow-x: auto;
+}
+
+.memo-reader table {
+  border-collapse: collapse;
+}
+
+.memo-reader th,
+.memo-reader td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
 }
 
 .score-panel {
@@ -613,7 +713,6 @@ h1 {
 
 @media (max-width: 860px) {
   .app-shell {
-    grid-template-rows: auto auto minmax(360px, 1fr) auto auto;
     gap: 12px;
     padding: 16px 14px 12px;
   }
@@ -639,8 +738,11 @@ h1 {
 
 @media (max-width: 560px) {
   .app-shell {
-    grid-template-rows: auto auto minmax(320px, 1fr) auto auto;
     padding-inline: 9px;
+  }
+
+  .memo-review {
+    grid-template-columns: minmax(180px, 1fr) minmax(0, 1fr);
   }
 
   .transport-summary {
