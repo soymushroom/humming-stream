@@ -100,6 +100,17 @@ async function waitForSkipAfter(count) {
   return skips.at(-1);
 }
 
+async function waitForSeekAfter(count) {
+  const deadline = Date.now() + 3000;
+  let seeks = state.commands.filter((command) => command.type === "seekPlayback");
+  while (seeks.length === count && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    seeks = state.commands.filter((command) => command.type === "seekPlayback");
+  }
+  assert.equal(seeks.length, count + 1, "one new seek command is received");
+  return seeks.at(-1);
+}
+
 async function waitForStatusAfter(count) {
   const deadline = Date.now() + 3000;
   let statuses = state.commands.filter((command) => command.type === "getPlaybackStatus");
@@ -241,6 +252,20 @@ apiServer.on("connection", (socket) => {
             state.failNextStatus = true;
           }
         }
+        break;
+      }
+      case "seekPlayback": {
+        state.playback = {
+          ...state.playback,
+          state:
+            state.playback.state === "Stopped"
+              ? "Paused"
+              : state.playback.state === "WaitingForData"
+                ? "Playing"
+                : state.playback.state,
+          position: command.position,
+        };
+        reply({});
         break;
       }
       case "setPlaybackTempo":
@@ -406,10 +431,22 @@ try {
     "the first memo on the next local date is visible at the top",
   );
   assert.equal(
+    state.commands.filter((command) =>
+      ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+    ).length,
+    beforeCommands,
+    "calendar navigation does not change playback",
+  );
+  assert.equal(
     await timelinePage.locator(".memo-calendar").evaluate((el) => el.getBoundingClientRect().top),
     calendarTop,
   );
   await memoList.locator('[data-memo-id="timeline-0"]').click();
+  assert.deepEqual(
+    state.commands.filter((command) => command.type === "seekPlayback").at(-1),
+    { type: "seekPlayback", position: { measureId: "timeline-0", beatOffset: "0/1" } },
+    "memo selection seeks to the selected measure's first beat",
+  );
   assert.equal(await monthInput.inputValue(), "2026-01");
   assert.equal(
     await timelinePage
@@ -447,11 +484,12 @@ try {
     state.commands.filter((command) =>
       ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
     ).length,
-    beforeCommands,
+    beforeCommands + 1,
   );
   await timelineContext.close();
   measures = savedMeasures;
   state.visibleMeasureCount = measures.length;
+  state.playback = savedPlayback;
 
   const page = await browser.newPage();
   const browserErrors = [];
@@ -480,10 +518,6 @@ try {
       .evaluateAll((items) => items.map((item) => item.dataset.memoId)),
     ["m-02", "m-06"],
   );
-  await timeline.locator('[data-memo-id="m-06"]').click();
-  assert.equal(await reader.getByText("Generated memo from m-06").count(), 1);
-  assert.equal(await page.locator('input[aria-label="カレンダーの月"]').inputValue(), "2026-01");
-
   await page.getByText("音声: 切断中").waitFor();
   assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
   await page.getByRole("button", { name: "音声を有効化" }).click();
@@ -826,6 +860,26 @@ try {
     await memoPanel.locator("time").nth(1).innerText(),
     await expectedLocalDate(measures[1].updatedAt),
   );
+  const seeksBeforeMemoSelection = state.commands.filter(
+    (command) => command.type === "seekPlayback",
+  ).length;
+  await page.locator('.memo-list [data-memo-id="m-06"]').click();
+  assert.deepEqual(await waitForSeekAfter(seeksBeforeMemoSelection), {
+    type: "seekPlayback",
+    position: { measureId: "m-06", beatOffset: "0/1" },
+  });
+  assert.equal(await page.locator(".memo-reader").getByText("Generated memo from m-06").count(), 1);
+  const seeksBeforeCalendarNavigation = state.commands.filter(
+    (command) => command.type === "seekPlayback",
+  ).length;
+  await page.getByRole("button", { name: "2026-01-11", exact: true }).click();
+  await page.waitForTimeout(50);
+  assert.equal(
+    state.commands.filter((command) => command.type === "seekPlayback").length,
+    seeksBeforeCalendarNavigation,
+    "calendar navigation only scrolls and never seeks",
+  );
+  await setPlaybackPosition("m-02", "0/1");
   assert.equal(
     await currentMeasureDates.locator("time").nth(0).getAttribute("datetime"),
     measures[1].createdAt,

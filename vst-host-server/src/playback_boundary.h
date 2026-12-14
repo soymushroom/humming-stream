@@ -40,6 +40,7 @@ public:
     void stop() override;
     void requestStop() override;
     void skip(SkipDirection, std::size_t) override;
+    void seek(const ScorePosition&) override;
     ScorePosition nextUnrenderedPosition() override;
     void beforeScoreChange() override;
     void scoreChanged() noexcept override;
@@ -100,6 +101,7 @@ private:
     std::optional<ScorePosition> waitingResumePosition_;
     bool waitingSkipCleanup_ = false;
     std::optional<ScorePosition> pendingSeekValidation_;
+    std::optional<ScorePosition> selectedSeekPosition_;
     std::optional<ScorePosition> initialAppend_;
     std::optional<std::string> deletionStartedFallback_;
     std::optional<ScorePosition> deletionConfirmedFallback_;

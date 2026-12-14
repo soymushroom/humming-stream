@@ -46,6 +46,10 @@ public:
     {
         throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
     }
+    virtual void seek(const ScorePosition&)
+    {
+        throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
+    }
     virtual ScorePosition nextUnrenderedPosition() = 0;
     virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;

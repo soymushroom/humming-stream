@@ -28,6 +28,7 @@ public:
     bool pause() noexcept;
     bool resume(PlaybackEffects& effects) noexcept;
     PlaybackEffects stop(std::optional<ScorePosition> firstPosition);
+    PlaybackEffects seek(ScorePosition position);
     void relocate(std::optional<ScorePosition> position) noexcept
     {
         position_ = std::move(position);

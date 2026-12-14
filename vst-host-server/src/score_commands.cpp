@@ -390,6 +390,17 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (!validPositionOffset(p.beatOffset, m.data.timeSignature)) throw ScoreError("InvalidPosition", "invalid playback position");
             playback.start(p);
         }
+        else if (type == "seekPlayback")
+        {
+            fields(command, {"type", "position"});
+            const auto p = position(property(command, "position"));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            const auto m = stream.getMeasure(p.measureId);
+            if (!validPositionOffset(p.beatOffset, m.data.timeSignature))
+                throw ScoreError("InvalidPosition", "invalid playback position");
+            playback.seek(p);
+        }
         else if (type == "pausePlayback" || type == "resumePlayback" || type == "stopPlayback")
         {
             fields(command, {"type"});

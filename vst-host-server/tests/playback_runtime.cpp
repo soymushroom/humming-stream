@@ -4216,6 +4216,77 @@ void startWithoutPastNotes(const HummingbirdProfile& profile)
             "start skips past notes but plays notes at and after the requested position");
 }
 
+void seekPlaybackReleasesWithoutReplayingPastNotes(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto id = stream.applyScoreBatch({AppendMeasures{{{"4/4", {
+        {"0/1", "4/1", "singleNote", "E1", "normal"},
+        {"1/1", "1/2", "singleNote", "F1", "normal"},
+        {"2/1", "1/1", "singleNote", "G1", "normal"}}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before dedicated seek");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 5000, elapsed, events);
+    require(std::any_of(events.begin(), events.end(), [](const auto& event) {
+                return event.second.role == MidiRole::trigger &&
+                       event.second.message == MidiMessage::noteOn && event.second.number == 40;
+            }), "the note before the seek is sounding");
+    const auto oldNoteEndedBeforeSeek = std::any_of(events.begin(), events.end(), [](const auto& event) {
+        return event.second.role == MidiRole::trigger &&
+               event.second.message == MidiMessage::noteOff && event.second.number == 40;
+    });
+    require(!oldNoteEndedBeforeSeek, "the note before the seek remains active");
+
+    const auto result = commands.executeJson(R"({"type":"seekPlayback","position":{"measureId":")" + id +
+                                               R"(","beatOffset":"1/1"}})");
+    require(result["error"].isVoid(), "seek while playing is accepted");
+    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Playing" && status["position"]["measureId"] == juce::String(id) &&
+            status["position"]["beatOffset"] == "1/1", "playing seek publishes exact position");
+    const auto afterSeek = events.size();
+    const auto target = elapsed + 5000;
+    std::array<RenderMidiEvent, 32> output{};
+    std::size_t written = 0;
+    std::uint32_t consumed = 0;
+    while (elapsed < target)
+    {
+        eventually([&] {
+            return processedRender(runtime, static_cast<std::uint32_t>(target - elapsed),
+                                   output, written, consumed);
+        }, "render after seek");
+        for (std::size_t i = 0; i < written; ++i)
+            events.emplace_back(elapsed + output[i].sampleOffset, output[i]);
+        elapsed += consumed;
+    }
+    const auto seekEvents = events.begin() + static_cast<std::ptrdiff_t>(afterSeek);
+    const auto endOldNote = std::any_of(seekEvents, events.end(), [](const auto& event) {
+        return event.second.role == MidiRole::trigger && event.second.message == MidiMessage::noteOff &&
+               event.second.number == 40;
+    });
+    const auto replayOldNote = std::any_of(seekEvents, events.end(), [](const auto& event) {
+        return event.second.role == MidiRole::trigger && event.second.message == MidiMessage::noteOn &&
+               event.second.number == 40;
+    });
+    const auto playAtTarget = std::any_of(seekEvents, events.end(), [](const auto& event) {
+        return event.second.role == MidiRole::trigger && event.second.message == MidiMessage::noteOn &&
+               event.second.number == 41;
+    });
+    require(runtime.lastError().empty() && endOldNote && !replayOldNote && playAtTarget,
+            "seek releases the old note, skips its earlier onset and plays the target onset");
+    juce::var advancedStatus;
+    eventually([&] {
+        advancedStatus = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return advancedStatus["state"] == "Playing" &&
+               advancedStatus["position"]["measureId"] == juce::String(id) &&
+               advancedStatus["position"]["beatOffset"] != "1/1";
+    }, "confirmed playback progress replaces the selected seek position");
+}
+
 void spanningSeek(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -5660,6 +5731,11 @@ int main(int argc, char** argv) try
         waitingSkipReleasesVoice(profile, true);
         skipWithoutPastNotes(profile, false);
         skipWithoutPastNotes(profile, true);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--seek-playback")
+    {
+        seekPlaybackReleasesWithoutReplayingPastNotes(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--fractional-tempo-windows")

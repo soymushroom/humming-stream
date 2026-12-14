@@ -457,6 +457,16 @@ function App() {
     [run],
   );
 
+  const seekToMemo = useCallback(
+    (measure: Measure) =>
+      run(async () => {
+        await apiRef.current!.send("seekPlayback", {
+          position: { measureId: measure.id, beatOffset: "0/1" },
+        });
+      }),
+    [run],
+  );
+
   const applyTempo = useCallback(() => {
     const value = Number(bpmInput);
     if (!Number.isFinite(value) || value <= 0) {
@@ -677,7 +687,7 @@ function App() {
         )}
       </section>
 
-      <MemoTimeline measures={measures} />
+      <MemoTimeline measures={measures} onSelect={seekToMemo} />
 
       <section className="score-panel" aria-label="スコア">
         <div

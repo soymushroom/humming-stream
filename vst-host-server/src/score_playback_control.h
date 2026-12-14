@@ -18,6 +18,7 @@ public:
     EditGuard editGuard() const;
 
     PlaybackEffects start(const ScorePosition& position);
+    PlaybackEffects seek(const ScorePosition& position);
     bool pause() noexcept { return state_.pause(); }
     bool resume(PlaybackEffects& effects) noexcept { return state_.resume(effects); }
     PlaybackEffects stop();

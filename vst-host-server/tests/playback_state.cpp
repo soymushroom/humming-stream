@@ -47,6 +47,28 @@ int main()
     effects = p.start({"a", "1/2"});
     require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Playing &&
             p.position()->beatOffset == "1/2", "start requests restoration");
+    effects = p.seek({"b", "1/2"});
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Playing &&
+            p.position()->measureId == "b" && p.position()->beatOffset == "1/2",
+            "seek keeps playing and ends active notes");
+    p.pause();
+    effects = p.seek({"a", "1/4"});
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Paused &&
+            p.position()->measureId == "a" && p.position()->beatOffset == "1/4",
+            "seek keeps paused");
+    require(p.resume(effects) && p.state() == PlaybackState::Playing && !effects.restoreNotes,
+            "paused seek resumes without restoring notes");
+    effects = p.stop(ScorePosition{"a", "0/1"});
+    effects = p.seek({"b", "3/4"});
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Paused &&
+            p.position()->measureId == "b" && p.position()->beatOffset == "3/4",
+            "seek from stopped enters paused without starting playback");
+    require(p.resume(effects) && p.state() == PlaybackState::Playing && !effects.restoreNotes,
+            "stopped seek resumes from selected position");
+    p.reachedEnd();
+    effects = p.seek({"a", "1/2"});
+    require(effects.endNotes && !effects.restoreNotes && p.state() == PlaybackState::Playing &&
+            p.position()->measureId == "a", "seek from waiting starts at selected position");
     p.advance({"a", "1/1"});
     p.pause();
     p.advance({"b", "0/1"});

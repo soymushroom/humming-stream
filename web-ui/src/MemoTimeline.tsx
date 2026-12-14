@@ -8,7 +8,13 @@ function localDate(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export function MemoTimeline({ measures }: { measures: Measure[] }) {
+export function MemoTimeline({
+  measures,
+  onSelect,
+}: {
+  measures: Measure[];
+  onSelect?: (measure: Measure) => void;
+}) {
   const [month, setMonth] = useState(() => localDate(new Date()).slice(0, 7));
   const [day, setDay] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -94,6 +100,7 @@ export function MemoTimeline({ measures }: { measures: Measure[] }) {
                 const date = localDate(new Date(measure.updatedAt));
                 setMonth(date.slice(0, 7));
                 setDay(date);
+                onSelect?.(measure);
               }}
             >
               <strong>小節 {index + 1}</strong>

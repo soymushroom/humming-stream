@@ -436,6 +436,26 @@
     }
   },
   {
+    "name": "seekPlayback",
+    "description": "Seek to a score position while preserving playback intent",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "object",
+          "properties": {
+            "measureId": { "type": "string" },
+            "beatOffset": { "type": "string" }
+          },
+          "required": ["measureId", "beatOffset"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["position"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "pausePlayback",
     "description": "Pause playback",
     "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
