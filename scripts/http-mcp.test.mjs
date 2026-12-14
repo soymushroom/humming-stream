@@ -31,6 +31,7 @@ const expectedTools = [
   "resumePlayback",
   "stopPlayback",
   "skipPlayback",
+  "seekPlayback",
   "setPlaybackTempo",
   "savePluginState",
 ];
@@ -162,6 +163,7 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
       resumePlayback: {},
       stopPlayback: {},
       skipPlayback: { direction: "next", measureCount: 1 },
+      seekPlayback: { position: { measureId: "measure-1", beatOffset: "0/1" } },
       setPlaybackTempo: { bpm: 120, expectedRevision: 0 },
       savePluginState: {},
     };
@@ -183,6 +185,10 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
     assert.deepEqual(
       host.commands.map((command) => command.type),
       [...expectedTools, "applyScoreBatch"],
+    );
+    assert.deepEqual(
+      host.commands.find((command) => command.type === "seekPlayback"),
+      { type: "seekPlayback", position: { measureId: "measure-1", beatOffset: "0/1" } },
     );
     for (const command of host.commands.filter(({ type }) =>
       ["applyScoreBatch", "applyScoreTempoBatch", "updateTempoMap", "setPlaybackTempo"].includes(
