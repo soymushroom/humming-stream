@@ -777,6 +777,11 @@ h1 {
   font-size: 9px;
 }
 
+.dock-state {
+  color: #edf2e8;
+  font-size: 11px;
+}
+
 .revision {
   color: #727e74;
   font-variant-numeric: tabular-nums;

@@ -344,6 +344,8 @@ try {
   }, `ws://127.0.0.1:${apiPort}`);
   await loadingPage.goto(`http://127.0.0.1:${webPort}`);
   await loadingPage.getByText("停止中", { exact: true }).waitFor();
+  const loadingDock = loadingPage.getByRole("region", { name: "再生操作" });
+  assert.equal(await loadingDock.getByText("再生状態: 停止中", { exact: true }).count(), 1);
   state.visibleMeasureCount = 1;
   state.playback = { ...state.playback, revision: 1 };
   await loadingPage.locator(".measure[data-measure-id]").waitFor({ timeout: 5000 });
@@ -355,6 +357,7 @@ try {
     lastError: null,
   };
   await loadingPage.getByText("データ待機中", { exact: true }).waitFor();
+  assert.equal(await loadingDock.getByText("再生状態: データ待機中", { exact: true }).count(), 1);
   await loadingPage.locator(".measure[data-measure-id]").nth(11).waitFor({ timeout: 5000 });
   assert.equal(await loadingPage.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
   await loadingPage.close();
@@ -772,18 +775,21 @@ try {
     "an unknown playback position must not mark the first measure current",
   );
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
+  const playerDock = page.getByRole("region", { name: "再生操作" });
+  assert.equal(await playerDock.getByText("再生状態: 再生中", { exact: true }).count(), 1);
   assert.deepEqual(
     state.commands.find((command) => command.type === "startPlayback"),
     { type: "startPlayback", position: { measureId: "m-01", beatOffset: "0/1" } },
   );
   await page.getByRole("button", { name: "一時停止" }).click();
   await page.getByText("一時停止", { exact: true }).waitFor();
+  assert.equal(await playerDock.getByText("再生状態: 一時停止", { exact: true }).count(), 1);
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   assert.ok(state.commands.some((command) => command.type === "resumePlayback"));
   await page.getByRole("button", { name: "停止", exact: true }).click();
-  await page.getByText("停止中").waitFor();
+  await page.getByText("停止中", { exact: true }).waitFor();
 
   state.playback = {
     ...state.playback,
@@ -858,11 +864,11 @@ try {
     document.body.focus();
   });
   await page.keyboard.press("Space");
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   await page.keyboard.press("Space");
   await page.getByText("一時停止", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByText("停止中").waitFor();
+  await page.getByText("停止中", { exact: true }).waitFor();
   assert.ok(state.commands.some((command) => command.type === "pausePlayback"));
 
   await page.getByRole("button", { name: "譜面を縮小" }).focus();
@@ -1033,7 +1039,7 @@ try {
   await page.getByText("一時停止", { exact: true }).waitFor();
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.waitForFunction(
     () =>
@@ -1162,10 +1168,10 @@ try {
     revision: state.playback.revision,
     lastError: null,
   };
-  await page.getByText("データ待機中").waitFor();
+  await page.getByText("データ待機中", { exact: true }).waitFor();
   await page.getByRole("button", { name: "再生", exact: true }).focus();
   await page.keyboard.press("Enter");
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   assert.deepEqual(
     state.commands.filter((command) => command.type === "startPlayback").at(-1),
     { type: "startPlayback", position: { measureId: "m-06", beatOffset: "2/1" } },
@@ -1291,7 +1297,11 @@ try {
   await page.getByText("API 接続中").waitFor();
   await page.waitForFunction(() => !document.querySelector('[aria-label="1小節進む"]').disabled);
   state.playbackUnavailable = true;
-  await page.getByText("再生エンジン未提供").waitFor();
+  await page.getByText("再生エンジン未提供", { exact: true }).waitFor();
+  assert.equal(
+    await playerDock.getByText("再生状態: 再生エンジン未提供", { exact: true }).count(),
+    1,
+  );
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
   assert.deepEqual(browserErrors, [], `browser runtime errors: ${browserErrors.join("; ")}`);
   console.log(

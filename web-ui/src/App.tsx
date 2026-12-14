@@ -962,6 +962,9 @@ function App() {
               </form>
 
               <div className="dock-meta">
+                <strong className="dock-state">
+                  {`再生状態: ${stateLabel(status?.state ?? null, playbackNotice)}`}
+                </strong>
                 <span className="keyboard-hint">
                   Space 再生 / 一時停止 · Esc 停止 · + / − ズーム
                 </span>
