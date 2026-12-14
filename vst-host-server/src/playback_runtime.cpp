@@ -1125,7 +1125,10 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
     }
 
     // Writes notify the worker; an idle tail needs no storage polling.
-    if ((boundary_.waitingTail_ || boundary_.detachedWaiting_) && (changed || waitingSkip))
+    const bool waitingRewind = state == PlaybackState::Playing &&
+        boundary_.waitingResumePosition_.has_value();
+    if ((boundary_.waitingTail_ || boundary_.detachedWaiting_) &&
+        (changed || waitingSkip || waitingRewind))
     {
         const auto revision = stream_.revision();
         double nextBpm = stream_.defaultTempo();
@@ -1148,9 +1151,12 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         std::vector<VoiceRetime> retimes;
         VoiceRetime pending{};
         const bool hasPendingStart = renderer_.pendingStart(pending);
-        if (successor)
+        const bool rewindWhileWaiting = waitingRewind;
+        if (successor || rewindWhileWaiting)
         {
-            const auto firstPosition = boundary_.waitingResumePosition_.value_or(*successor);
+            const auto firstPosition = boundary_.waitingResumePosition_
+                ? *boundary_.waitingResumePosition_
+                : *successor;
             auto snapshot = stream_.readAhead(firstPosition.measureId, options_.maxMeasures);
             const auto last = snapshot->measures.back().id;
             const auto after = stream_.skipPosition({last, "0/1"}, SkipDirection::next, 1);

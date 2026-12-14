@@ -58,7 +58,8 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から適用し、テンポマップ上のその位置を追加または更新します。revision検証は他の書込みと共通です。
 - `startPlayback(position)` は指定ScorePositionから再生します。指定位置より前に始まったノートは再発音せず、指定位置ちょうどとそれ以降のノートを再生します。起動時に保存済み譜面を自動再生しません。
 - `pausePlayback()` は位置と発音中ノートを保持し、`resumePlayback()` はPaused時のみ受け付けます。再開時は新しいノートを再発音せず、位置をまたぐノートの残り時間を維持します。
-- `stopPlayback()` は発音中ノートを終了しStoppedへ遷移します。`skipPlayback(direction, measureCount)` は前後の1/4/8小節へ移動し、範囲外は端へクランプします。スキップ時は発音中ノートを終了し、移動先より前に始まったノートは再発音しません。Playingは再生を継続し、Paused/Stopped/WaitingForDataは各状態を維持します。
+- `stopPlayback()` は発音中ノートを終了しStoppedへ遷移します。`skipPlayback(direction, measureCount)` は前後の1/4/8小節へ移動し、範囲外は端へクランプします。スキップ時は発音中ノートを終了し、移動先より前に始まったノートは再発音しません。Playingは再生を継続し、Paused/Stoppedは各状態を維持します。WaitingForData中の前方スキップは待機を維持し、後方スキップは追加楽譜を待たず選択位置からPlayingを開始します（[ADR 0004](adr/0004-waiting-rewind-starts-immediately.md)）。通常の追記によるWaitingForDataからの自動再開は引き続き有効です。
+- Playing中に前方へ指定数分スキップしても移動先が譜面末尾より先になる場合は、末尾に位置を合わせてWaitingForDataへ移ります。末尾ちょうどへの移動はPlayingを維持します。末尾待機中の前方スキップは位置と待機状態を変えず、追記後は最初の追加小節から常に自動再開します。末尾の小節を再演奏せず、新しい設定も追加しません。
 - 再生状態・skipの要求に `requestId` は含めず、これらは譜面revisionを変更しません。通常追記でWaitingForDataから再開するときは自動開始するため、直後に重ねてstartしません。
 - 状態は `Playing`、`Paused`、`Stopped`、`WaitingForData` です。ホストはSQLite、アーカイブ、ネットワークを再生スレッドから分離し、有限の先読みを使います。
 

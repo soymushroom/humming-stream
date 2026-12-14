@@ -27,7 +27,7 @@ public:
     void resetStartedThrough(std::optional<std::string> id) noexcept { startedThrough_ = std::move(id); }
     void removeDeletedStartedThrough(const std::vector<std::string>& ids,
                                      std::optional<std::string> fallback) noexcept;
-    PlaybackEffects skip(SkipDirection direction, std::size_t count);
+    PlaybackEffects skip(SkipDirection direction, std::size_t count, bool* clamped = nullptr);
     // Called off-thread after receiving an acknowledged next-unrendered position.
     void acknowledgeNextUnrendered(const ScorePosition& position);
     void acknowledgeRenderBoundary(const ScorePosition& position, const std::string& lastRenderedMeasure);

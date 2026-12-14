@@ -120,7 +120,8 @@ PlaybackStatus ScorePlaybackBoundary::status()
         return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
                 ScoreError("InternalError", "plugin processing failed; restart required")};
     const bool selectedPosition = !lastError_ && (control_.state() == PlaybackState::Stopped ||
-                                  (control_.state() == PlaybackState::Paused && pausedSeekPosition_));
+                                  (control_.state() == PlaybackState::Paused && pausedSeekPosition_) ||
+                                  (control_.state() == PlaybackState::Playing && waitingResumePosition_));
     return {name(control_.state()), confirmedPositionEnabled_ && !selectedPosition ? confirmedPosition_ : control_.position(), lastError_};
 }
 std::string ScorePlaybackBoundary::errorMessage() const
@@ -221,12 +222,36 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
     if (failureGate_.failureReported() || lastError_)
         throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
-    const auto effects = control_.skip(direction, count);
+    const auto previousState = control_.state();
+    if (previousState == PlaybackState::WaitingForData &&
+        direction == SkipDirection::next && waitingTail_)
+        return;
+    bool clamped = false;
+    const auto effects = control_.skip(direction, count, &clamped);
+    if (previousState == PlaybackState::Playing && direction == SkipDirection::next && clamped)
+    {
+        const auto tail = control_.position()->measureId;
+        control_.reachedEnd();
+        waitingTail_ = tail;
+        confirmedPosition_ = control_.position();
+        detachedWaiting_ = false;
+        waitingResumePosition_.reset();
+        waitingSkipCleanup_ = false;
+        pendingSeekValidation_.reset();
+        initialAppend_.reset();
+        if (fence_) { fence_->suspend(); retireClockLocked(); }
+        clock_.reset();
+        publish(effects);
+        return;
+    }
     pendingSeekValidation_ = control_.position();
     pausedSeekPosition_ = control_.state() == PlaybackState::Paused;
     if (waitingTail_)
     {
-        waitingResumePosition_ = control_.position();
+        if (previousState == PlaybackState::WaitingForData && direction == SkipDirection::next)
+            waitingResumePosition_.reset();
+        else
+            waitingResumePosition_ = control_.position();
         waitingSkipCleanup_ = true;
     }
     if (fence_) { fence_->suspend(); retireClockLocked(); }
@@ -426,14 +451,19 @@ bool ScorePlaybackBoundary::completeAppendedLocked(const ReadAhead& snapshot, co
     if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
     if (preRollSamples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - length))
         throw ScoreError("PlaybackLimitReached", "playback clock exceeds sample range");
-    if (!control_.appended(first)) return false;
+    const auto& currentPosition = control_.position();
+    const bool alreadyPlayingAtFirst = control_.state() == PlaybackState::Playing && currentPosition &&
+        currentPosition->measureId == first.measureId && currentPosition->beatOffset == first.beatOffset;
+    if (!alreadyPlayingAtFirst && !control_.appended(first)) return false;
     waitingTail_.reset();
     detachedWaiting_ = false;
     initialAppend_.reset();
     waitingResumePosition_.reset();
+    confirmedPosition_ = first;
     clockOrigin_ = first;
     clockLastMeasure_ = snapshot.measures.back().id;
     preRoll_ = preRollSamples;
+    confirmedPosition_ = first;
     ++clockEpoch_;
     clockSyncedSamples_ = 0;
     clockConfirmedSamples_ = 0;

@@ -798,8 +798,14 @@ NavigationResult ScoreStream::skipPosition(const ScorePosition& current, SkipDir
     q.integer(1, key);
     q.integer(2, static_cast<Key>(measureCount));
     std::string destination = current.measureId;
-    while (q.step()) destination = q.text(0);
-    NavigationResult result{ScorePosition{std::move(destination), "0/1"}, impl->revision()};
+    std::size_t moved = 0;
+    while (q.step())
+    {
+        destination = q.text(0);
+        ++moved;
+    }
+    NavigationResult result{ScorePosition{std::move(destination), "0/1"}, impl->revision(),
+                            moved < measureCount};
     transaction.commit();
     return result;
 }

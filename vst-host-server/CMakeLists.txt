@@ -303,6 +303,8 @@ if(BUILD_TESTING)
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_skip_past_tail COMMAND humming_playback_runtime_test --skip-past-tail)
+  add_test(NAME humming_playback_waiting_rewind COMMAND humming_playback_runtime_test --waiting-rewind)
   add_test(NAME humming_playback_delete_played COMMAND humming_playback_runtime_test --delete-played)
   add_test(NAME humming_playback_delete_future COMMAND humming_playback_runtime_test --delete-future)
   add_test(NAME humming_playback_delete_boundary COMMAND humming_playback_runtime_test --delete-boundary)
