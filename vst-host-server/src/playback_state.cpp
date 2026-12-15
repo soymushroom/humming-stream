@@ -37,6 +37,23 @@ PlaybackEffects PlaybackStateMachine::stop(std::optional<ScorePosition> firstPos
     return {true, false};
 }
 
+PlaybackEffects PlaybackStateMachine::seek(ScorePosition position)
+{
+    const auto previous = state_;
+    position_ = std::move(position);
+    waitingSeek_ = false;
+    if (previous == PlaybackState::Stopped)
+    {
+        state_ = PlaybackState::Paused;
+        pausedFrom_ = PlaybackState::Playing;
+    }
+    else if (previous == PlaybackState::WaitingForData)
+        state_ = PlaybackState::Playing;
+    else if (previous == PlaybackState::Paused)
+        pausedFrom_ = PlaybackState::Playing;
+    return {true, false};
+}
+
 PlaybackEffects PlaybackStateMachine::skip(ScorePosition destination, bool rewinding)
 {
     waitingSeek_ = state_ == PlaybackState::WaitingForData ||

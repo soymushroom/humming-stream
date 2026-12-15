@@ -46,6 +46,7 @@ public:
     }
     void stop() override { pendingSilence = control.stop().endNotes; }
     void skip(SkipDirection direction, std::size_t count) override { pendingSilence = control.skip(direction, count).endNotes; }
+    void seek(const ScorePosition& position) override { pendingSilence = control.seek(position).endNotes; }
     ScorePosition nextUnrenderedPosition() override
     {
         if (!control.position()) throw ScoreError("InvalidPosition", "no position");
@@ -92,6 +93,16 @@ int main()
     call(R"({"type":"startPlayback","position":{"measureId":")" + id0 + R"(","beatOffset":"0/1"}})");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Playing" && status["position"]["measureId"].toString().toStdString() == id0, "start visible");
+    auto seek = call(R"({"type":"seekPlayback","position":{"measureId":")" + id1 + R"(","beatOffset":"3/2"}})");
+    require(seek["error"].isVoid(), "seek command accepted");
+    status = call(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Playing" &&
+            status["position"]["measureId"].toString().toStdString() == id1 &&
+            status["position"]["beatOffset"] == "3/2", "playing seek selects exact position");
+    seek = call(R"({"type":"seekPlayback","position":{"measureId":")" + id1 + R"(","beatOffset":"3/1"}})");
+    require(seek["error"]["code"] == "InvalidPosition" &&
+            call(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "3/2",
+            "invalid seek leaves playback position unchanged");
     const std::array initial{VoiceStart{0, 1024, 5, 40, 96}};
     auto emitted = boundary.render(initial);
     require(emitted.size() == 1 && emitted[0].message == MidiMessage::noteOn, "synthetic render starts note");
@@ -134,10 +145,33 @@ int main()
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Stopped" && status["position"]["measureId"].toString().toStdString() == id0 &&
             static_cast<int>(status["revision"]) == 2, "stop visible without revision change");
+    seek = call(R"({"type":"seekPlayback","position":{"measureId":")" + id2 + R"(","beatOffset":"3/2"}})");
+    status = call(R"({"type":"getPlaybackStatus"})");
+    require(seek["error"].isVoid() && status["state"] == "Paused" &&
+            status["position"]["measureId"].toString().toStdString() == id2 &&
+            status["position"]["beatOffset"] == "3/2", "stopped seek enters paused without playback");
+    emitted = boundary.render();
+    require(std::none_of(emitted.begin(), emitted.end(), [](const VoiceEvent& event) {
+                return event.message == MidiMessage::noteOn;
+            }), "stopped seek emits no transient note");
+    call(R"({"type":"stopPlayback"})");
     result = call(R"({"type":"resumePlayback"})");
     require(result["error"]["code"] == "InvalidPlaybackState", "cannot resume stopped");
     McpAdapter mcp(api);
-    auto answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skipPlayback","arguments":{"direction":"next","measureCount":1}}})");
+    const auto tools = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+    const auto toolListResponse = juce::JSON::parse(*tools);
+    const auto listedTools = toolListResponse["result"]["tools"].getArray();
+    require(listedTools && std::any_of(listedTools->begin(), listedTools->end(), [](const juce::var& tool) {
+                return tool["name"].toString() == "seekPlayback";
+            }), "MCP publishes the seek tool");
+    auto answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"seekPlayback","arguments":{"position":{"measureId":")" +
+                                id1 + R"(","beatOffset":"1/2"}}}})");
+    require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]), "MCP seek");
+    status = call(R"({"type":"getPlaybackStatus"})");
+    require(status["state"] == "Paused" && status["position"]["measureId"].toString().toStdString() == id1 &&
+            status["position"]["beatOffset"] == "1/2", "MCP seek shares state");
+    call(R"({"type":"stopPlayback"})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skipPlayback","arguments":{"direction":"next","measureCount":1}}})");
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]), "MCP skip");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Stopped" && status["position"]["measureId"].toString().toStdString() == id1, "MCP shares state");

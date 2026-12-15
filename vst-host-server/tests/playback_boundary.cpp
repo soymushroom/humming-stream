@@ -94,6 +94,21 @@ int main()
     require(render.render(notice.state, 512, output, written), "mock stop block");
     result = call(R"({"type":"getPlaybackStatus"})");
     require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 2, "status visible");
+    result = call(R"({"type":"seekPlayback","position":{"measureId":")" + id +
+                  R"(","beatOffset":"1/2"}})");
+    require(result["error"].isVoid() && boundary.takeNotice(notice) &&
+            notice.state == PlaybackState::Paused && notice.endNotes && !notice.restoreNotes,
+            "stopped seek moves to paused and ends notes without restoration");
+    require(render.render(PlaybackState::Paused, 512, output, written) && written == 0,
+            "stopped seek does not emit a transient note");
+    result = call(R"({"type":"getPlaybackStatus"})");
+    require(result["state"] == "Paused" && result["position"]["beatOffset"] == "1/2",
+            "paused seek position is published");
+    result = call(R"({"type":"seekPlayback","position":{"measureId":")" + id +
+                  R"(","beatOffset":"4/1"}})");
+    require(result["error"]["code"] == "InvalidPosition" &&
+            call(R"({"type":"getPlaybackStatus"})")["position"]["beatOffset"] == "1/2",
+            "invalid seek leaves state and position unchanged");
 
     {
         ScoreStream deletionStream(":memory:", converter.capabilities());

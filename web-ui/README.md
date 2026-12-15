@@ -50,6 +50,14 @@ three attempts, reload the page. A changed playback-status revision also reloads
 the score snapshot, so external MCP edits appear without reconnecting. Reaching
 `WaitingForData` keeps the loaded measures visible.
 
+The generation memo timeline lists current measure memos by measure update time,
+breaking ties in score order. Dates use the browser's local time zone. Choose a
+calendar date to scroll the list to the first memo on or after that date, or to
+the end if none exists; this does not change playback. Choosing a memo seeks to
+the start of its measure and displays its GFM Markdown. Embedded HTML is shown
+as text and unsafe links are disabled.
+The existing playback-following memo display remains separate.
+
 An acknowledged operation followed by a failed status read is reported as
 successful with its subsequent state unconfirmed, not as an unknown operation
 result. Controls remain disabled until a fresh snapshot is loaded; the

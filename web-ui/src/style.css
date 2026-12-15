@@ -53,11 +53,12 @@ button:disabled {
 .app-shell {
   display: grid;
   width: min(1500px, 100%);
-  min-height: 100vh;
-  grid-template-rows: auto auto auto auto minmax(390px, 1fr) auto auto;
-  gap: 16px;
+  height: 100vh;
+  min-height: 640px;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: 12px;
   margin: 0 auto;
-  padding: 22px 28px 15px;
+  padding: 16px 28px 12px;
 }
 
 .topbar,
@@ -195,8 +196,12 @@ h1 {
 
 .score-context {
   display: grid;
+  min-height: 0;
+  max-height: 180px;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
   gap: 12px;
+  flex: none;
+  overflow: auto;
 }
 
 .context-panel {
@@ -263,8 +268,167 @@ h1 {
   white-space: pre-wrap;
 }
 
+.workspace-viewport {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #3b473d transparent;
+}
+
+.workspace {
+  display: grid;
+  width: max(100%, calc(var(--timeline-width) + var(--reader-width) + 376px));
+  min-width: 936px;
+  height: 100%;
+  min-height: 420px;
+  grid-template-columns:
+    var(--timeline-width) 8px minmax(360px, 1fr) 8px var(--reader-width);
+  gap: 0;
+}
+
+.workspace-resizer {
+  position: relative;
+  z-index: 2;
+  min-width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.workspace-resizer::after {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 2px;
+  height: 42px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: var(--line);
+  content: "";
+}
+
+.workspace-resizer:hover::after,
+.workspace-resizer:focus-visible::after {
+  background: var(--accent);
+}
+
+.workspace-resizer:focus-visible {
+  outline: 0;
+}
+
+.score-column {
+  container-type: inline-size;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.score-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.memo-timeline,
+.memo-reader {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.memo-timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+.memo-calendar {
+  flex: none;
+  padding: 10px;
+}
+
+.memo-calendar label {
+  display: flex;
+  justify-content: space-between;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin-top: 8px;
+  text-align: center;
+}
+
+.calendar-grid button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.calendar-grid button[aria-pressed="true"],
+.memo-list button[aria-pressed="true"] {
+  background: #425837;
+}
+
+.memo-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.memo-list button {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memo-list time {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memo-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memo-reader {
+  overflow: auto;
+  padding: 0 18px;
+  overflow-wrap: anywhere;
+}
+
+.memo-reader pre {
+  overflow-x: auto;
+}
+
+.memo-reader table {
+  border-collapse: collapse;
+}
+
+.memo-reader th,
+.memo-reader td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+}
+
 .score-panel {
   display: flex;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
@@ -281,6 +445,7 @@ h1 {
   overscroll-behavior: contain;
   scrollbar-color: #3b473d transparent;
   scrollbar-gutter: stable;
+  padding-bottom: 96px;
 }
 
 .score-rows {
@@ -515,8 +680,21 @@ h1 {
 }
 
 .player-dock {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  bottom: 55px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+  transform: translateX(-50%);
+  box-shadow: 0 8px 26px #0008;
+  backdrop-filter: blur(12px);
+}
+
+.player-dock {
   min-height: 75px;
-  justify-content: space-between;
   gap: 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -599,6 +777,11 @@ h1 {
   font-size: 9px;
 }
 
+.dock-state {
+  color: #edf2e8;
+  font-size: 11px;
+}
+
 .revision {
   color: #727e74;
   font-variant-numeric: tabular-nums;
@@ -613,13 +796,8 @@ h1 {
 
 @media (max-width: 860px) {
   .app-shell {
-    grid-template-rows: auto auto minmax(360px, 1fr) auto auto;
     gap: 12px;
-    padding: 16px 14px 12px;
-  }
-
-  .player-dock {
-    flex-wrap: wrap;
+    padding: 12px 14px 10px;
   }
 
   .dock-meta {
@@ -639,8 +817,11 @@ h1 {
 
 @media (max-width: 560px) {
   .app-shell {
-    grid-template-rows: auto auto minmax(320px, 1fr) auto auto;
     padding-inline: 9px;
+  }
+
+  .workspace {
+    min-height: 420px;
   }
 
   .transport-summary {
@@ -657,8 +838,39 @@ h1 {
   }
 
   .player-dock {
+    bottom: 52px;
+    gap: 8px;
+    padding: 10px 6px;
+  }
+
+  .score-column {
+    min-height: 500px;
+  }
+
+  .skip-cluster {
+    flex-wrap: wrap;
     justify-content: center;
-    gap: 11px;
+  }
+
+  .skip-group button {
+    min-width: 28px;
+    min-height: 30px;
+    font-size: 9px;
+  }
+
+  .tempo-control {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .keyboard-hint {
+    display: none;
+  }
+}
+
+@container (max-width: 560px) {
+  .player-dock {
+    gap: 8px;
     padding: 10px 6px;
   }
 

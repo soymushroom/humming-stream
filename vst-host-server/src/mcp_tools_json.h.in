@@ -1,3 +1,4 @@
 #pragma once
 
-inline constexpr char hummingMcpToolsJson[] = R"mcpjson(@MCP_TOOLS_JSON@)mcpjson";
+inline constexpr char hummingMcpToolsJson[] =
+@MCP_TOOLS_JSON_LITERAL@;

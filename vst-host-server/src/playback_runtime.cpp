@@ -525,7 +525,11 @@ void PlaybackRuntime::updateConfirmedPosition()
     if (!current && !retired) return;
     auto& confirmed = current ? boundary_.clockConfirmedSamples_ : boundary_.retiredConfirmedSamples_;
     if (samples <= confirmed) return;
-    if (next) boundary_.confirmedPosition_ = std::move(next);
+    if (next)
+    {
+        boundary_.confirmedPosition_ = std::move(next);
+        if (current) boundary_.selectedSeekPosition_.reset();
+    }
     confirmed = samples;
 }
 
@@ -585,6 +589,7 @@ void PlaybackRuntime::confirmProgressLocked(std::uint64_t epoch, std::uint64_t g
         if (next)
         {
             if (samples > confirmedSamples) boundary_.confirmedPosition_ = *next;
+            if (current) boundary_.selectedSeekPosition_.reset();
             if (synchronize)
                 boundary_.control_.acknowledgeRenderBoundary(
                     *next, clock->lastRenderedMeasure(origin, rendered));

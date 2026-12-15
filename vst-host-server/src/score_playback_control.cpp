@@ -40,6 +40,13 @@ PlaybackEffects ScorePlaybackControl::start(const ScorePosition& position)
     return state_.start(position);
 }
 
+PlaybackEffects ScorePlaybackControl::seek(const ScorePosition& position)
+{
+    validatePosition(position);
+    rememberStarted(position.measureId);
+    return state_.seek(position);
+}
+
 PlaybackEffects ScorePlaybackControl::stop()
 {
     auto result = state_.stop(stream_.firstPosition().position);

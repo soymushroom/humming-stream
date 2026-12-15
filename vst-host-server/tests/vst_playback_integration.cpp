@@ -225,6 +225,47 @@ int main(int argc, char** argv)
     require(wsOk, "WebSocket save succeeds");
     client.stop();
 
+    ix::WebSocket seekClient;
+    seekClient.setUrl("ws://127.0.0.1:" + std::to_string(port));
+    seekClient.setExtraHeaders({{"Origin", "http://localhost"}});
+    std::atomic<int> seekStage{0};
+    std::atomic<bool> seekCompleted{false}, seekOk{false};
+    seekClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+        if (message->type == ix::WebSocketMessageType::Open)
+            seekClient.sendText(R"({"type":"seekPlayback","position":{"measureId":")" + id +
+                                R"(","beatOffset":"1/2"}})");
+        if (message->type != ix::WebSocketMessageType::Message) return;
+        const auto response = juce::JSON::parse(message->str);
+        const auto stage = seekStage.load();
+        if (stage == 0)
+        {
+            if (response.getDynamicObject() && response["error"].isVoid())
+            {
+                seekStage = 1;
+                seekClient.sendText(R"({"type":"getPlaybackStatus"})");
+            }
+        }
+        else if (stage == 1)
+        {
+            const auto state = response["state"].toString();
+            seekOk = response.getDynamicObject() && response["error"].isVoid() &&
+                     (state == "Playing" || state == "Paused") &&
+                     response["position"]["measureId"].toString().toStdString() == id &&
+                     response["position"]["beatOffset"] == "1/2";
+            seekStage = 2;
+            seekClient.sendText(R"({"type":"stopPlayback"})");
+        }
+        else if (stage == 2)
+        {
+            seekCompleted = response.getDynamicObject() && response["error"].isVoid();
+            seekStage = 3;
+        }
+    });
+    seekClient.start();
+    eventually([&] { return seekCompleted.load(); }, "WebSocket seek response and stop");
+    require(seekOk, "WebSocket seek publishes the selected playback position");
+    seekClient.stop();
+
     AllocationFailureState allocationFailure;
     server.commands().setPluginStateService(&allocationFailure);
     bool commandThrew = false;

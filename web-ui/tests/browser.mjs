@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { accessSync, constants, rmSync } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
@@ -97,6 +98,17 @@ async function waitForSkipAfter(count) {
   }
   assert.equal(skips.length, count + 1, "one new skip command is received");
   return skips.at(-1);
+}
+
+async function waitForSeekAfter(count) {
+  const deadline = Date.now() + 3000;
+  let seeks = state.commands.filter((command) => command.type === "seekPlayback");
+  while (seeks.length === count && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    seeks = state.commands.filter((command) => command.type === "seekPlayback");
+  }
+  assert.equal(seeks.length, count + 1, "one new seek command is received");
+  return seeks.at(-1);
 }
 
 async function waitForStatusAfter(count) {
@@ -242,6 +254,20 @@ apiServer.on("connection", (socket) => {
         }
         break;
       }
+      case "seekPlayback": {
+        state.playback = {
+          ...state.playback,
+          state:
+            state.playback.state === "Stopped"
+              ? "Paused"
+              : state.playback.state === "WaitingForData"
+                ? "Playing"
+                : state.playback.state,
+          position: command.position,
+        };
+        reply({});
+        break;
+      }
       case "setPlaybackTempo":
         if (state.staleNextTempo) {
           state.staleNextTempo = false;
@@ -274,8 +300,12 @@ apiServer.on("connection", (socket) => {
 });
 
 const apiPort = apiServer.address().port;
+const portProbe = createNetServer();
+await new Promise((resolveListen) => portProbe.listen(0, "127.0.0.1", resolveListen));
+const webPort = portProbe.address().port;
+await new Promise((resolveClose) => portProbe.close(resolveClose));
 const vite = await createServer({
-  server: { host: "127.0.0.1", port: 0 },
+  server: { host: "127.0.0.1", port: webPort },
   logLevel: "error",
 });
 let browser;
@@ -314,6 +344,8 @@ try {
   }, `ws://127.0.0.1:${apiPort}`);
   await loadingPage.goto(`http://127.0.0.1:${webPort}`);
   await loadingPage.getByText("停止中", { exact: true }).waitFor();
+  const loadingDock = loadingPage.getByRole("region", { name: "再生操作" });
+  assert.equal(await loadingDock.getByText("再生状態: 停止中", { exact: true }).count(), 1);
   state.visibleMeasureCount = 1;
   state.playback = { ...state.playback, revision: 1 };
   await loadingPage.locator(".measure[data-measure-id]").waitFor({ timeout: 5000 });
@@ -325,10 +357,252 @@ try {
     lastError: null,
   };
   await loadingPage.getByText("データ待機中", { exact: true }).waitFor();
+  assert.equal(await loadingDock.getByText("再生状態: データ待機中", { exact: true }).count(), 1);
   await loadingPage.locator(".measure[data-measure-id]").nth(11).waitFor({ timeout: 5000 });
   assert.equal(await loadingPage.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
   await loadingPage.close();
   state.playback = savedPlayback;
+
+  const savedMeasures = measures;
+  measures = Array.from({ length: 36 }, (_, index) => ({
+    id: `timeline-${index}`,
+    orderKey: String(index).padStart(2, "0"),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt:
+      index < 12
+        ? "2026-01-14T02:00:00.000Z"
+        : index < 24
+          ? "2026-01-12T02:00:00.000Z"
+          : "2026-01-16T02:00:00.000Z",
+    memo:
+      index === 0
+        ? `# Heading\n\n- item\n\n> quote\n\n\`\`\`js\ncode()\n\`\`\`\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))\n\n${Array.from({ length: 80 }, (_, line) => `Additional Markdown paragraph ${line + 1}.`).join("\n\n")}`
+        : `Memo ${index}`,
+    timeSignature: "4/4",
+    notes: [],
+  }));
+  state.visibleMeasureCount = measures.length;
+  const timelineContext = await browser.browser().newContext({
+    viewport: { width: 1280, height: 800 },
+    timezoneId: "America/Los_Angeles",
+  });
+  const timelinePage = await timelineContext.newPage();
+  await timelinePage.addInitScript((url) => {
+    window.__SCORE_WS_URL__ = url;
+  }, `ws://127.0.0.1:${apiPort}`);
+  await timelinePage.goto(`http://127.0.0.1:${webPort}`);
+  const memoList = timelinePage.locator(".memo-list");
+  await memoList.locator("[data-memo-id]").nth(35).waitFor();
+  const review = timelinePage.getByRole("region", { name: "選択した生成メモ" });
+  const monthInput = timelinePage.getByLabel("カレンダーの月");
+  const currentMonth = await timelinePage.evaluate(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  assert.equal(await monthInput.inputValue(), currentMonth);
+  assert.equal(await review.locator("article").count(), 0);
+  assert.deepEqual(
+    (
+      await memoList
+        .locator("[data-memo-id]")
+        .evaluateAll((items) => items.map((item) => item.dataset.memoId))
+    ).slice(0, 14),
+    [
+      ...Array.from({ length: 12 }, (_, index) => `timeline-${index + 12}`),
+      "timeline-0",
+      "timeline-1",
+    ],
+    "sort by instant then playback order",
+  );
+  await monthInput.fill("2026-01");
+  const beforeCommands = state.commands.filter((command) =>
+    ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+  ).length;
+  const calendarTop = await timelinePage
+    .locator(".memo-calendar")
+    .evaluate((el) => el.getBoundingClientRect().top);
+  await timelinePage.getByRole("button", { name: "2026-01-12", exact: true }).click();
+  assert.equal(await review.locator("article").count(), 0, "calendar does not select a memo");
+  assert.equal(
+    await memoList.evaluate((list) => {
+      const top = list.getBoundingClientRect().top;
+      return [...list.querySelectorAll("[data-memo-id]")]
+        .find((item) => item.getBoundingClientRect().bottom > top + 1)
+        ?.getAttribute("data-memo-id");
+    }),
+    "timeline-0",
+    "the first memo on the next local date is visible at the top",
+  );
+  assert.equal(
+    state.commands.filter((command) =>
+      ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+    ).length,
+    beforeCommands,
+    "calendar navigation does not change playback",
+  );
+  assert.equal(
+    await timelinePage.locator(".memo-calendar").evaluate((el) => el.getBoundingClientRect().top),
+    calendarTop,
+  );
+  await memoList.locator('[data-memo-id="timeline-0"]').click();
+  assert.deepEqual(
+    state.commands.filter((command) => command.type === "seekPlayback").at(-1),
+    { type: "seekPlayback", position: { measureId: "timeline-0", beatOffset: "0/1" } },
+    "memo selection seeks to the selected measure's first beat",
+  );
+  assert.equal(await monthInput.inputValue(), "2026-01");
+  assert.equal(
+    await timelinePage
+      .getByRole("button", { name: "2026-01-13", exact: true })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(await review.locator("h1").innerText(), "Heading");
+  assert.equal(await review.locator("li").innerText(), "item");
+  assert.equal(await review.locator("blockquote").innerText(), "quote");
+  assert.equal(await review.locator("pre code").innerText(), "code()\n");
+  assert.equal(await review.locator("table td").count(), 2);
+  assert.equal(await review.locator("script").count(), 0);
+  assert.match(await review.innerText(), /<script>window\.memoAttack = 1<\/script>/);
+  assert.equal(await timelinePage.evaluate(() => window.memoAttack), undefined);
+  assert.ok(!(await review.locator("a").getAttribute("href"))?.startsWith("javascript:"));
+  await timelinePage.getByRole("button", { name: "2026-01-11", exact: true }).click();
+  assert.equal(
+    await review.locator("h1").innerText(),
+    "Heading",
+    "date navigation preserves selection",
+  );
+  assert.equal(
+    await memoList.evaluate((list) => list.scrollTop),
+    0,
+    "same-day navigation reaches the first memo",
+  );
+  await timelinePage.getByRole("button", { name: "2026-01-31", exact: true }).click();
+  assert.equal(await review.locator("h1").innerText(), "Heading");
+  assert.equal(
+    await memoList.evaluate((list) => list.scrollTop + list.clientHeight >= list.scrollHeight - 1),
+    true,
+  );
+  assert.equal(
+    state.commands.filter((command) =>
+      ["startPlayback", "skipPlayback", "seekPlayback"].includes(command.type),
+    ).length,
+    beforeCommands + 1,
+  );
+  const workspace = timelinePage.locator(".workspace");
+  const workspaceViewport = timelinePage.locator(".workspace-viewport");
+  const scoreStage = timelinePage.locator(".score-stage");
+  const dock = timelinePage.getByRole("region", { name: "再生操作" });
+  const columnWidths = async () =>
+    workspace.evaluate((element) => {
+      const [timeline, score, reader] = [
+        element.querySelector(".memo-timeline"),
+        element.querySelector(".score-column"),
+        element.querySelector(".memo-reader"),
+      ];
+      return [timeline, score, reader].map((column) => column.getBoundingClientRect().width);
+    });
+  let widths = await columnWidths();
+  assert.deepEqual(widths, [300, widths[1], 500], "memo columns start at the approved widths");
+  assert.ok(widths[1] >= 360, "the score retains its minimum width");
+  const dockBounds = await dock.boundingBox();
+  const stageBounds = await scoreStage.boundingBox();
+  assert.equal(await dock.evaluate((element) => getComputedStyle(element).position), "absolute");
+  assert.ok(dockBounds.width < stageBounds.width, "the transport floats inside the score column");
+  assert.ok(
+    Math.abs(dockBounds.x + dockBounds.width / 2 - (stageBounds.x + stageBounds.width / 2)) < 2,
+    "the floating transport stays centered over the score",
+  );
+
+  const timelineSeparator = timelinePage.getByRole("separator", { name: "タイムライン幅を変更" });
+  const timelineSeparatorBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    timelineSeparatorBox.x + timelineSeparatorBox.width / 2,
+    timelineSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    timelineSeparatorBox.x + timelineSeparatorBox.width / 2 - 20,
+    timelineSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[0], 280, "dragging the timeline separator narrows the column");
+  const narrowedTimelineBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    narrowedTimelineBox.x + narrowedTimelineBox.width / 2,
+    narrowedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    narrowedTimelineBox.x + narrowedTimelineBox.width / 2 + 1000,
+    narrowedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[1], 360, "the score cannot be resized below its minimum width");
+
+  const readerSeparator = timelinePage.getByRole("separator", { name: "Markdown幅を変更" });
+  const readerSeparatorBox = await readerSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    readerSeparatorBox.x + readerSeparatorBox.width / 2,
+    readerSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    readerSeparatorBox.x + readerSeparatorBox.width / 2 + 1000,
+    readerSeparatorBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[2], 320, "the Markdown column cannot be resized below its minimum");
+  await readerSeparator.focus();
+  await timelinePage.keyboard.press("ArrowLeft");
+  assert.equal((await columnWidths())[2], 340, "keyboard controls can widen the Markdown column");
+  await timelinePage.keyboard.press("ArrowRight");
+  assert.equal((await columnWidths())[2], 320, "keyboard controls can narrow the Markdown column");
+  const expandedTimelineBox = await timelineSeparator.boundingBox();
+  await timelinePage.mouse.move(
+    expandedTimelineBox.x + expandedTimelineBox.width / 2,
+    expandedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.down();
+  await timelinePage.mouse.move(
+    expandedTimelineBox.x + expandedTimelineBox.width / 2 - 1000,
+    expandedTimelineBox.y + 24,
+  );
+  await timelinePage.mouse.up();
+  widths = await columnWidths();
+  assert.equal(widths[0], 240, "the timeline cannot be resized below its minimum width");
+
+  await timelinePage.setViewportSize({ width: 700, height: 700 });
+  assert.ok(
+    await workspaceViewport.evaluate((element) => element.scrollWidth > element.clientWidth),
+    "a narrow viewport keeps all three columns and scrolls horizontally",
+  );
+  widths = await columnWidths();
+  assert.ok(widths[0] >= 240 && widths[1] >= 360 && widths[2] >= 320);
+  await workspaceViewport.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  const readerPane = timelinePage.locator(".memo-reader");
+  assert.ok(await readerPane.evaluate((element) => element.scrollHeight > element.clientHeight));
+  await readerPane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  assert.ok(
+    await readerPane.evaluate((element) => element.scrollTop > 0),
+    "long Markdown remains vertically scrollable",
+  );
+
+  await timelinePage.reload();
+  widths = await columnWidths();
+  assert.deepEqual(widths, [300, widths[1], 500], "panel widths reset after reloading");
+  await timelineContext.close();
+  measures = savedMeasures;
+  state.visibleMeasureCount = measures.length;
+  state.playback = savedPlayback;
+
   const page = await browser.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -347,6 +621,15 @@ try {
   await page.getByText("API 接続中").waitFor();
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
 
+  const timeline = page.getByRole("region", { name: "生成メモのタイムライン" });
+  const reader = page.getByRole("region", { name: "選択した生成メモ" });
+  assert.equal(await reader.locator("article").count(), 0, "no memo is selected initially");
+  assert.deepEqual(
+    await timeline
+      .locator("[data-memo-id]")
+      .evaluateAll((items) => items.map((item) => item.dataset.memoId)),
+    ["m-02", "m-06"],
+  );
   await page.getByText("音声: 切断中").waitFor();
   assert.equal(await page.getByRole("button", { name: "音声を有効化" }).isEnabled(), true);
   await page.getByRole("button", { name: "音声を有効化" }).click();
@@ -492,18 +775,21 @@ try {
     "an unknown playback position must not mark the first measure current",
   );
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
+  const playerDock = page.getByRole("region", { name: "再生操作" });
+  assert.equal(await playerDock.getByText("再生状態: 再生中", { exact: true }).count(), 1);
   assert.deepEqual(
     state.commands.find((command) => command.type === "startPlayback"),
     { type: "startPlayback", position: { measureId: "m-01", beatOffset: "0/1" } },
   );
   await page.getByRole("button", { name: "一時停止" }).click();
   await page.getByText("一時停止", { exact: true }).waitFor();
+  assert.equal(await playerDock.getByText("再生状態: 一時停止", { exact: true }).count(), 1);
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   assert.ok(state.commands.some((command) => command.type === "resumePlayback"));
   await page.getByRole("button", { name: "停止", exact: true }).click();
-  await page.getByText("停止中").waitFor();
+  await page.getByText("停止中", { exact: true }).waitFor();
 
   state.playback = {
     ...state.playback,
@@ -578,11 +864,11 @@ try {
     document.body.focus();
   });
   await page.keyboard.press("Space");
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   await page.keyboard.press("Space");
   await page.getByText("一時停止", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByText("停止中").waitFor();
+  await page.getByText("停止中", { exact: true }).waitFor();
   assert.ok(state.commands.some((command) => command.type === "pausePlayback"));
 
   await page.getByRole("button", { name: "譜面を縮小" }).focus();
@@ -689,6 +975,26 @@ try {
     await memoPanel.locator("time").nth(1).innerText(),
     await expectedLocalDate(measures[1].updatedAt),
   );
+  const seeksBeforeMemoSelection = state.commands.filter(
+    (command) => command.type === "seekPlayback",
+  ).length;
+  await page.locator('.memo-list [data-memo-id="m-06"]').click();
+  assert.deepEqual(await waitForSeekAfter(seeksBeforeMemoSelection), {
+    type: "seekPlayback",
+    position: { measureId: "m-06", beatOffset: "0/1" },
+  });
+  assert.equal(await page.locator(".memo-reader").getByText("Generated memo from m-06").count(), 1);
+  const seeksBeforeCalendarNavigation = state.commands.filter(
+    (command) => command.type === "seekPlayback",
+  ).length;
+  await page.getByRole("button", { name: "2026-01-11", exact: true }).click();
+  await page.waitForTimeout(50);
+  assert.equal(
+    state.commands.filter((command) => command.type === "seekPlayback").length,
+    seeksBeforeCalendarNavigation,
+    "calendar navigation only scrolls and never seeks",
+  );
+  await setPlaybackPosition("m-02", "0/1");
   assert.equal(
     await currentMeasureDates.locator("time").nth(0).getAttribute("datetime"),
     measures[1].createdAt,
@@ -733,7 +1039,7 @@ try {
   await page.getByText("一時停止", { exact: true }).waitFor();
   assert.equal(await memoPanel.locator(".memo-source-id").innerText(), "m-02");
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   await page.getByRole("button", { name: "1小節進む" }).click();
   await page.waitForFunction(
     () =>
@@ -862,10 +1168,10 @@ try {
     revision: state.playback.revision,
     lastError: null,
   };
-  await page.getByText("データ待機中").waitFor();
+  await page.getByText("データ待機中", { exact: true }).waitFor();
   await page.getByRole("button", { name: "再生", exact: true }).focus();
   await page.keyboard.press("Enter");
-  await page.getByText("再生中").waitFor();
+  await page.getByText("再生中", { exact: true }).waitFor();
   assert.deepEqual(
     state.commands.filter((command) => command.type === "startPlayback").at(-1),
     { type: "startPlayback", position: { measureId: "m-06", beatOffset: "2/1" } },
@@ -991,7 +1297,11 @@ try {
   await page.getByText("API 接続中").waitFor();
   await page.waitForFunction(() => !document.querySelector('[aria-label="1小節進む"]').disabled);
   state.playbackUnavailable = true;
-  await page.getByText("再生エンジン未提供").waitFor();
+  await page.getByText("再生エンジン未提供", { exact: true }).waitFor();
+  assert.equal(
+    await playerDock.getByText("再生状態: 再生エンジン未提供", { exact: true }).count(),
+    1,
+  );
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
   assert.deepEqual(browserErrors, [], `browser runtime errors: ${browserErrors.join("; ")}`);
   console.log(

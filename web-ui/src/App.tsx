@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ScoreApi, ScoreApiError, isPlaybackStatus } from "./api";
 import { PcmClient, type PcmState } from "../../web-audio/src/pcm-client.js";
 import workletUrl from "../../web-audio/src/pcm-worklet.js?worker&url";
+import { MemoTimeline } from "./MemoTimeline";
 import {
   articulationMark,
   beatsPerMeasure,
@@ -456,6 +457,16 @@ function App() {
     [run],
   );
 
+  const seekToMemo = useCallback(
+    (measure: Measure) =>
+      run(async () => {
+        await apiRef.current!.send("seekPlayback", {
+          position: { measureId: measure.id, beatOffset: "0/1" },
+        });
+      }),
+    [run],
+  );
+
   const applyTempo = useCallback(() => {
     const value = Number(bpmInput);
     if (!Number.isFinite(value) || value <= 0) {
@@ -610,342 +621,359 @@ function App() {
         </div>
       </section>
 
-      <section className="score-context" aria-label="小節の詳細">
-        <section className="context-panel measure-metadata" aria-label="現在小節の日時">
-          <h2>現在小節</h2>
-          {currentMeasure ? (
-            <dl>
-              <div>
-                <dt>小節ID</dt>
-                <dd className="current-measure-id">{currentMeasure.id}</dd>
-              </div>
-              <div>
-                <dt>小節作成日時</dt>
-                <dd>
-                  <time dateTime={currentMeasure.createdAt}>
-                    {formatLocalDateTime(currentMeasure.createdAt)}
-                  </time>
-                </dd>
-              </div>
-              <div>
-                <dt>小節更新日時</dt>
-                <dd>
-                  <time dateTime={currentMeasure.updatedAt}>
-                    {formatLocalDateTime(currentMeasure.updatedAt)}
-                  </time>
-                </dd>
-              </div>
-            </dl>
-          ) : (
-            <p>再生位置がありません</p>
-          )}
-        </section>
-        {displayedMemo && (
-          <section
-            className="context-panel generation-memo"
-            aria-label="最後に表示した生成メモ"
-            aria-live="polite"
-          >
-            <header className="memo-header">
-              <h2>生成メモ</h2>
-              <dl className="memo-source">
-                <div>
-                  <dt>メモ小節ID</dt>
-                  <dd className="memo-source-id">{displayedMemo.sourceMeasureId}</dd>
-                </div>
-                <div>
-                  <dt>小節作成日時</dt>
-                  <dd>
-                    <time dateTime={displayedMemo.createdAt}>
-                      {formatLocalDateTime(displayedMemo.createdAt)}
-                    </time>
-                  </dd>
-                </div>
-                <div>
-                  <dt>小節更新日時</dt>
-                  <dd>
-                    <time dateTime={displayedMemo.updatedAt}>
-                      {formatLocalDateTime(displayedMemo.updatedAt)}
-                    </time>
-                  </dd>
-                </div>
-              </dl>
-            </header>
-            <p className="generation-memo-text">{displayedMemo.text}</p>
-          </section>
-        )}
-      </section>
-
-      <section className="score-panel" aria-label="スコア">
-        <div
-          className="score-canvas"
-          id="score-canvas"
-          ref={canvasRef}
-          aria-label="楽譜ビジュアライザ"
-          onWheel={handleManualScroll}
-          onTouchStart={() => setFollowing(false)}
-          onScroll={handleManualScroll}
-        >
-          <div className="score-rows" ref={rowsRef}>
-            {measures.length === 0 && (
-              <div className="empty-score">
-                {connected ? "楽譜を読み込んでいます…" : "APIに接続して楽譜を読み込みます"}
-              </div>
-            )}
-            {Array.from({ length: rowCount }, (_, rowIndex) => {
-              const first = rowIndex * rowCapacity;
-              const last = Math.min(measures.length, first + rowCapacity);
-              return (
-                <div className="score-row" data-row-index={rowIndex} key={rowIndex}>
-                  <div
-                    className="row-scroll"
-                    role="group"
-                    aria-label={`譜面 ${rowIndex + 1}行目`}
-                    tabIndex={0}
-                    onWheel={handleManualScroll}
-                    onScroll={handleManualScroll}
-                  >
-                    <div className="row-track">
-                      {measures.slice(first, last).map((measure, localIndex) => {
-                        const index = first + localIndex;
-                        const beats = ratio(beatsPerMeasure(measure.timeSignature));
-                        const segments = noteSegmentsByMeasure[index];
-                        return (
-                          <article
-                            className="measure"
-                            data-measure-id={measure.id}
-                            data-current={index === currentMeasureIndex}
-                            key={measure.id}
-                            style={
-                              { "--measure-width": `${measureWidth}px` } as React.CSSProperties
-                            }
-                            aria-label={`小節 ${index + 1}, ${measure.timeSignature}`}
-                          >
-                            <header className="measure-head">
-                              <strong>{String(index + 1).padStart(2, "0")}</strong>
-                              <span>{measure.timeSignature}</span>
-                            </header>
-                            <div className="measure-body">
-                              <div
-                                className="beat-grid"
-                                aria-hidden="true"
-                                style={{
-                                  gridTemplateColumns: `repeat(${Math.max(1, Math.ceil(beats))}, 1fr)`,
-                                }}
-                              >
-                                {Array.from(
-                                  { length: Math.max(1, Math.ceil(beats)) },
-                                  (_, beat) => (
-                                    <span key={beat} />
-                                  ),
-                                )}
-                              </div>
-                              {segments.map((segment, noteIndex) => {
-                                const { note } = segment;
-                                const mark =
-                                  note.kind === "chord"
-                                    ? articulationMark(note.articulation ?? "")
-                                    : "";
-                                const label = segment.continuesFromPrevious
-                                  ? ""
-                                  : note.kind === "chord"
-                                    ? `${note.notation}${note.shape ? ` ${note.shape}` : ""}`
-                                    : note.notation;
-                                const lane =
-                                  note.kind === "singleNote" ? pitchLane(note.notation) : 50;
-                                return (
-                                  <div
-                                    className={`note ${note.kind === "singleNote" ? "single-note" : "chord-note"} ${segment.continuesFromPrevious ? "continues-in" : ""} ${segment.continuesToNext ? "continues-out" : ""}`}
-                                    data-continues-from-previous={segment.continuesFromPrevious}
-                                    data-continues-to-next={segment.continuesToNext}
-                                    key={`${index}-${noteIndex}-${note.beatOffset}-${note.notation}`}
-                                    style={{
-                                      left: `${segment.left}%`,
-                                      width: `${segment.width}%`,
-                                      top: note.kind === "singleNote" ? `${lane}%` : "46%",
-                                    }}
-                                    aria-label={`${note.kind === "chord" ? "コード" : note.kind === "singleNote" ? "単音" : "Play Key"} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
-                                  >
-                                    {!segment.continuesFromPrevious && mark && (
-                                      <span className="note-mark" aria-hidden="true">
-                                        {mark}
-                                      </span>
-                                    )}
-                                    {label}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </article>
-                        );
-                      })}
-                    </div>
+      <MemoTimeline measures={measures} playbackMemo={displayedMemo?.text} onSelect={seekToMemo}>
+        <div className="score-column">
+          <section className="score-context" aria-label="小節の詳細">
+            <section className="context-panel measure-metadata" aria-label="現在小節の日時">
+              <h2>現在小節</h2>
+              {currentMeasure ? (
+                <dl>
+                  <div>
+                    <dt>小節ID</dt>
+                    <dd className="current-measure-id">{currentMeasure.id}</dd>
                   </div>
-                  {rowIndex < rowCount - 1 && (
-                    <svg
-                      className="wrap-turn"
-                      aria-hidden="true"
-                      viewBox="0 0 1000 13"
-                      preserveAspectRatio="none"
-                      style={{
-                        left: `${rowCapacity * measureWidth}px`,
-                        width: `${Math.max(1, canvasWidth - rowCapacity * measureWidth)}px`,
-                      }}
-                    >
-                      <defs>
-                        <marker
-                          id={`wrap-arrow-${rowIndex}`}
-                          viewBox="0 0 8 8"
-                          refX="7"
-                          refY="4"
-                          markerWidth="5"
-                          markerHeight="5"
-                          orient="auto"
-                        >
-                          <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor" />
-                        </marker>
-                      </defs>
-                      <path
-                        d="M 1000 0 C 1000 9 0 4 0 13"
-                        markerEnd={`url(#wrap-arrow-${rowIndex})`}
-                      />
-                    </svg>
+                  <div>
+                    <dt>小節作成日時</dt>
+                    <dd>
+                      <time dateTime={currentMeasure.createdAt}>
+                        {formatLocalDateTime(currentMeasure.createdAt)}
+                      </time>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>小節更新日時</dt>
+                    <dd>
+                      <time dateTime={currentMeasure.updatedAt}>
+                        {formatLocalDateTime(currentMeasure.updatedAt)}
+                      </time>
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <p>再生位置がありません</p>
+              )}
+            </section>
+            {displayedMemo && (
+              <section
+                className="context-panel generation-memo"
+                aria-label="最後に表示した生成メモ"
+                aria-live="polite"
+              >
+                <header className="memo-header">
+                  <h2>生成メモ</h2>
+                  <dl className="memo-source">
+                    <div>
+                      <dt>メモ小節ID</dt>
+                      <dd className="memo-source-id">{displayedMemo.sourceMeasureId}</dd>
+                    </div>
+                    <div>
+                      <dt>小節作成日時</dt>
+                      <dd>
+                        <time dateTime={displayedMemo.createdAt}>
+                          {formatLocalDateTime(displayedMemo.createdAt)}
+                        </time>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>小節更新日時</dt>
+                      <dd>
+                        <time dateTime={displayedMemo.updatedAt}>
+                          {formatLocalDateTime(displayedMemo.updatedAt)}
+                        </time>
+                      </dd>
+                    </div>
+                  </dl>
+                </header>
+                <p className="generation-memo-text">{displayedMemo.text}</p>
+              </section>
+            )}
+          </section>
+
+          <div className="score-stage">
+            <section className="score-panel" aria-label="スコア">
+              <div
+                className="score-canvas"
+                id="score-canvas"
+                ref={canvasRef}
+                aria-label="楽譜ビジュアライザ"
+                onWheel={handleManualScroll}
+                onTouchStart={() => setFollowing(false)}
+                onScroll={handleManualScroll}
+              >
+                <div className="score-rows" ref={rowsRef}>
+                  {measures.length === 0 && (
+                    <div className="empty-score">
+                      {connected ? "楽譜を読み込んでいます…" : "APIに接続して楽譜を読み込みます"}
+                    </div>
                   )}
+                  {Array.from({ length: rowCount }, (_, rowIndex) => {
+                    const first = rowIndex * rowCapacity;
+                    const last = Math.min(measures.length, first + rowCapacity);
+                    return (
+                      <div className="score-row" data-row-index={rowIndex} key={rowIndex}>
+                        <div
+                          className="row-scroll"
+                          role="group"
+                          aria-label={`譜面 ${rowIndex + 1}行目`}
+                          tabIndex={0}
+                          onWheel={handleManualScroll}
+                          onScroll={handleManualScroll}
+                        >
+                          <div className="row-track">
+                            {measures.slice(first, last).map((measure, localIndex) => {
+                              const index = first + localIndex;
+                              const beats = ratio(beatsPerMeasure(measure.timeSignature));
+                              const segments = noteSegmentsByMeasure[index];
+                              return (
+                                <article
+                                  className="measure"
+                                  data-measure-id={measure.id}
+                                  data-current={index === currentMeasureIndex}
+                                  key={measure.id}
+                                  style={
+                                    {
+                                      "--measure-width": `${measureWidth}px`,
+                                    } as React.CSSProperties
+                                  }
+                                  aria-label={`小節 ${index + 1}, ${measure.timeSignature}`}
+                                >
+                                  <header className="measure-head">
+                                    <strong>{String(index + 1).padStart(2, "0")}</strong>
+                                    <span>{measure.timeSignature}</span>
+                                  </header>
+                                  <div className="measure-body">
+                                    <div
+                                      className="beat-grid"
+                                      aria-hidden="true"
+                                      style={{
+                                        gridTemplateColumns: `repeat(${Math.max(1, Math.ceil(beats))}, 1fr)`,
+                                      }}
+                                    >
+                                      {Array.from(
+                                        { length: Math.max(1, Math.ceil(beats)) },
+                                        (_, beat) => (
+                                          <span key={beat} />
+                                        ),
+                                      )}
+                                    </div>
+                                    {segments.map((segment, noteIndex) => {
+                                      const { note } = segment;
+                                      const mark =
+                                        note.kind === "chord"
+                                          ? articulationMark(note.articulation ?? "")
+                                          : "";
+                                      const label = segment.continuesFromPrevious
+                                        ? ""
+                                        : note.kind === "chord"
+                                          ? `${note.notation}${note.shape ? ` ${note.shape}` : ""}`
+                                          : note.notation;
+                                      const lane =
+                                        note.kind === "singleNote" ? pitchLane(note.notation) : 50;
+                                      return (
+                                        <div
+                                          className={`note ${note.kind === "singleNote" ? "single-note" : "chord-note"} ${segment.continuesFromPrevious ? "continues-in" : ""} ${segment.continuesToNext ? "continues-out" : ""}`}
+                                          data-continues-from-previous={
+                                            segment.continuesFromPrevious
+                                          }
+                                          data-continues-to-next={segment.continuesToNext}
+                                          key={`${index}-${noteIndex}-${note.beatOffset}-${note.notation}`}
+                                          style={{
+                                            left: `${segment.left}%`,
+                                            width: `${segment.width}%`,
+                                            top: note.kind === "singleNote" ? `${lane}%` : "46%",
+                                          }}
+                                          aria-label={`${note.kind === "chord" ? "コード" : note.kind === "singleNote" ? "単音" : "Play Key"} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
+                                        >
+                                          {!segment.continuesFromPrevious && mark && (
+                                            <span className="note-mark" aria-hidden="true">
+                                              {mark}
+                                            </span>
+                                          )}
+                                          {label}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        {rowIndex < rowCount - 1 && (
+                          <svg
+                            className="wrap-turn"
+                            aria-hidden="true"
+                            viewBox="0 0 1000 13"
+                            preserveAspectRatio="none"
+                            style={{
+                              left: `${rowCapacity * measureWidth}px`,
+                              width: `${Math.max(1, canvasWidth - rowCapacity * measureWidth)}px`,
+                            }}
+                          >
+                            <defs>
+                              <marker
+                                id={`wrap-arrow-${rowIndex}`}
+                                viewBox="0 0 8 8"
+                                refX="7"
+                                refY="4"
+                                markerWidth="5"
+                                markerHeight="5"
+                                orient="auto"
+                              >
+                                <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor" />
+                              </marker>
+                            </defs>
+                            <path
+                              d="M 1000 0 C 1000 9 0 4 0 13"
+                              markerEnd={`url(#wrap-arrow-${rowIndex})`}
+                            />
+                          </svg>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-          {waiting && (
-            <div className="waiting-note" role="status">
-              次の小節を待っています
-            </div>
-          )}
-        </div>
-        <div className="score-footer">
-          <span>小節順 · 右から左へ再生</span>
-          <div className="zoom-controls" role="group" aria-label="譜面の拡大縮小">
-            <button
-              type="button"
-              aria-label="譜面を縮小"
-              onClick={() => setZoomBy(-0.05)}
-              disabled={zoom <= MIN_ZOOM}
-            >
-              −
-            </button>
-            <span className="zoom-readout" aria-live="polite">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              type="button"
-              aria-label="譜面を拡大"
-              onClick={() => setZoomBy(0.05)}
-              disabled={zoom >= MAX_ZOOM}
-            >
-              ＋
-            </button>
-            <button
-              type="button"
-              className="follow-button"
-              aria-label="現在小節へ戻る"
-              aria-pressed={following}
-              onClick={returnToCurrentMeasure}
-            >
-              {following ? "追従中" : "現在小節へ戻る"}
-            </button>
-          </div>
-        </div>
-      </section>
+                {waiting && (
+                  <div className="waiting-note" role="status">
+                    次の小節を待っています
+                  </div>
+                )}
+              </div>
+              <div className="score-footer">
+                <span>小節順 · 右から左へ再生</span>
+                <div className="zoom-controls" role="group" aria-label="譜面の拡大縮小">
+                  <button
+                    type="button"
+                    aria-label="譜面を縮小"
+                    onClick={() => setZoomBy(-0.05)}
+                    disabled={zoom <= MIN_ZOOM}
+                  >
+                    −
+                  </button>
+                  <span className="zoom-readout" aria-live="polite">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="譜面を拡大"
+                    onClick={() => setZoomBy(0.05)}
+                    disabled={zoom >= MAX_ZOOM}
+                  >
+                    ＋
+                  </button>
+                  <button
+                    type="button"
+                    className="follow-button"
+                    aria-label="現在小節へ戻る"
+                    aria-pressed={following}
+                    onClick={returnToCurrentMeasure}
+                  >
+                    {following ? "追従中" : "現在小節へ戻る"}
+                  </button>
+                </div>
+              </div>
+            </section>
 
-      <section className="player-dock" aria-label="再生操作">
-        <div className="skip-cluster">
-          <div className="skip-group" role="group" aria-label="前の小節へ">
-            {[8, 4, 1].map((count) => (
-              <button
-                type="button"
-                aria-label={`${count}小節戻る`}
-                disabled={!navigationEnabled}
-                key={`previous-${count}`}
-                onClick={() => skip("previous", count)}
+            <section className="player-dock" aria-label="再生操作">
+              <div className="skip-cluster">
+                <div className="skip-group" role="group" aria-label="前の小節へ">
+                  {[8, 4, 1].map((count) => (
+                    <button
+                      type="button"
+                      aria-label={`${count}小節戻る`}
+                      disabled={!navigationEnabled}
+                      key={`previous-${count}`}
+                      onClick={() => skip("previous", count)}
+                    >
+                      −{count}
+                    </button>
+                  ))}
+                </div>
+                <div className="transport-buttons" role="group" aria-label="再生操作">
+                  <button
+                    type="button"
+                    className="play-button"
+                    aria-label="再生"
+                    title="再生 (Space)"
+                    disabled={!playEnabled || status?.state === "Playing"}
+                    onClick={() => void startOrResume()}
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="一時停止"
+                    title="一時停止"
+                    disabled={!controlsEnabled || status?.state !== "Playing"}
+                    onClick={() => void pause()}
+                  >
+                    Ⅱ
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="停止"
+                    title="停止 (Esc)"
+                    disabled={
+                      !controlsEnabled || (status?.state === "Stopped" && !status.lastError)
+                    }
+                    onClick={() => void stop()}
+                  >
+                    ■
+                  </button>
+                </div>
+                <div className="skip-group" role="group" aria-label="次の小節へ">
+                  {[1, 4, 8].map((count) => (
+                    <button
+                      type="button"
+                      aria-label={`${count}小節進む`}
+                      disabled={!navigationEnabled}
+                      key={`next-${count}`}
+                      onClick={() => skip("next", count)}
+                    >
+                      +{count}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form
+                className="tempo-control"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  applyTempo();
+                }}
               >
-                −{count}
-              </button>
-            ))}
-          </div>
-          <div className="transport-buttons" role="group" aria-label="再生操作">
-            <button
-              type="button"
-              className="play-button"
-              aria-label="再生"
-              title="再生 (Space)"
-              disabled={!playEnabled || status?.state === "Playing"}
-              onClick={() => void startOrResume()}
-            >
-              ▶
-            </button>
-            <button
-              type="button"
-              aria-label="一時停止"
-              title="一時停止"
-              disabled={!controlsEnabled || status?.state !== "Playing"}
-              onClick={() => void pause()}
-            >
-              Ⅱ
-            </button>
-            <button
-              type="button"
-              aria-label="停止"
-              title="停止 (Esc)"
-              disabled={!controlsEnabled || (status?.state === "Stopped" && !status.lastError)}
-              onClick={() => void stop()}
-            >
-              ■
-            </button>
-          </div>
-          <div className="skip-group" role="group" aria-label="次の小節へ">
-            {[1, 4, 8].map((count) => (
-              <button
-                type="button"
-                aria-label={`${count}小節進む`}
-                disabled={!navigationEnabled}
-                key={`next-${count}`}
-                onClick={() => skip("next", count)}
-              >
-                +{count}
-              </button>
-            ))}
+                <label htmlFor="bpm-input">BPM</label>
+                <input
+                  id="bpm-input"
+                  aria-label="テンポ BPM"
+                  type="number"
+                  min="0"
+                  step="any"
+                  inputMode="decimal"
+                  value={bpmInput}
+                  disabled={!controlsEnabled}
+                  aria-invalid={Boolean(error && error.includes("BPM"))}
+                  onChange={(event) => setBpmInput(event.target.value)}
+                />
+                <button type="submit" aria-label="テンポを適用" disabled={!controlsEnabled}>
+                  適用
+                </button>
+              </form>
+
+              <div className="dock-meta">
+                <strong className="dock-state">
+                  {`再生状態: ${stateLabel(status?.state ?? null, playbackNotice)}`}
+                </strong>
+                <span className="keyboard-hint">
+                  Space 再生 / 一時停止 · Esc 停止 · + / − ズーム
+                </span>
+                {status && <span className="revision">revision {status.revision}</span>}
+              </div>
+            </section>
           </div>
         </div>
-
-        <form
-          className="tempo-control"
-          onSubmit={(event) => {
-            event.preventDefault();
-            applyTempo();
-          }}
-        >
-          <label htmlFor="bpm-input">BPM</label>
-          <input
-            id="bpm-input"
-            aria-label="テンポ BPM"
-            type="number"
-            min="0"
-            step="any"
-            inputMode="decimal"
-            value={bpmInput}
-            disabled={!controlsEnabled}
-            aria-invalid={Boolean(error && error.includes("BPM"))}
-            onChange={(event) => setBpmInput(event.target.value)}
-          />
-          <button type="submit" aria-label="テンポを適用" disabled={!controlsEnabled}>
-            適用
-          </button>
-        </form>
-
-        <div className="dock-meta">
-          <span className="keyboard-hint">Space 再生 / 一時停止 · Esc 停止 · + / − ズーム</span>
-          {status && <span className="revision">revision {status.revision}</span>}
-        </div>
-      </section>
+      </MemoTimeline>
       <p className="live-error" role="alert" aria-live="assertive">
         {error}
         {status?.lastError && (
