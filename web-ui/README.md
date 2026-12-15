@@ -44,20 +44,25 @@ than implying that hardware playback works.
 The API has no response IDs, so requests are serialized on one WebSocket. A
 timeout discards that connection, fails unsent queued requests, and reports
 that the sent operation's result is unknown; it is never automatically
-replayed. Reconnection reloads the score, tempo and playback status before
+replayed. Reconnection reloads the score window, tempo and playback status before
 enabling controls. Check the refreshed state before deliberately trying an
 operation again. If a continuously changing score cannot be reloaded after
 three attempts, reload the page. A changed playback-status revision also reloads
-the score snapshot, so external MCP edits appear without reconnecting. Reaching
+the score window, so external MCP edits appear without reconnecting. Reaching
 `WaitingForData` keeps the loaded measures visible.
 
 The generation memo timeline lists current measure memos by measure update time,
 breaking ties in score order. Dates use the browser's local time zone. Choose a
-calendar date to scroll the list to the first memo on or after that date, or to
-the end if none exists; this does not change playback. Choosing a memo seeks to
-the start of its measure and displays its GFM Markdown. Embedded HTML is shown
-as text and unsafe links are disabled. The Markdown pane displays the selected
-memo, or the last playback memo when no timeline item is selected.
+calendar date to scroll to its entries, the nearest earlier entry if none exist,
+or the first later entry if there are no earlier entries. This changes neither
+the selected memo nor playback. Choosing a memo selects it and seeks to the
+start of its measure: Playing and Paused remain unchanged, Stopped becomes
+Paused, and WaitingForData becomes Playing. Playback selects each encountered
+memo and aligns the calendar and timeline; measures without memos retain the
+previous selection. At startup the current playback memo is selected if present,
+otherwise the calendar selects today. With no memos both the timeline and
+reader are empty. The reader displays GFM Markdown; embedded HTML is shown as
+text and unsafe links are disabled.
 
 An acknowledged operation followed by a failed status read is reported as
 successful with its subsequent state unconfirmed, not as an unknown operation
@@ -71,8 +76,12 @@ treated as confirmation that playback succeeded or that an error was cleared.
 
 The calendar/timeline, score and Markdown panes are resizable. Narrow windows
 scroll horizontally instead of hiding a pane. The score remains in one row,
-with the transport at the bottom of its pane. Score and memo data still use
-the existing complete-score read path; bounded range loading is separate work.
+with the transport at the bottom of its pane. Score and memo details are loaded
+in separate bounded windows around the visible ranges, with about one viewport
+on each side. Scrolling reloads evicted details. Score windows follow score
+order; memo windows follow update time with score-order ties. Both use
+score-wide measure numbers. While playing, the score follows the current
+measure; manual score scrolling is preserved while paused or stopped.
 
 `vp run test` runs the real-WebSocket timeout correlation regression and
 launches headless Chrome with a dedicated profile under `.browser-profile`

@@ -27,7 +27,6 @@ import {
   type MeasureNote,
   type MeasureSummary,
   type PlaybackPosition,
-  type PlaybackState,
   type PlaybackStatus,
 } from "./model";
 
@@ -89,15 +88,6 @@ function App() {
     };
   }, []);
 
-  const [displayedMemo, setDisplayedMemo] = useState<{
-    sourceMeasureId: string;
-    text: string;
-    createdAt: string;
-    updatedAt: string;
-  } | null>(null);
-  const lastPlaybackMeasureIdRef = useRef<string | null>(null);
-  const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
-  const lastMemoRevisionRef = useRef<number | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -142,49 +132,6 @@ function App() {
   useEffect(() => {
     if (pcmState.state === "error") setError(pcmState.message ?? "音声開始に失敗しました");
   }, [pcmState]);
-
-  useEffect(() => {
-    if (!connected || !ready || scoreRevision === null || !status?.position) return;
-    const id = status.position.measureId;
-    if (
-      status?.state === "Stopped" &&
-      lastPlaybackStateRef.current !== null &&
-      lastPlaybackStateRef.current !== "Stopped"
-    ) {
-      lastPlaybackMeasureIdRef.current = id;
-      lastPlaybackStateRef.current = status.state;
-      return;
-    }
-    lastPlaybackStateRef.current = status.state;
-    if (lastPlaybackMeasureIdRef.current === id && lastMemoRevisionRef.current === scoreRevision)
-      return;
-    let active = true;
-    void apiRef
-      .current!.listMemoWindow({ aroundMeasureId: id }, 1, scoreRevision)
-      .then((page) => {
-        if (!active) return;
-        lastPlaybackMeasureIdRef.current = id;
-        lastMemoRevisionRef.current = scoreRevision;
-        const measure = page.anchorIndex ? page.measures[0] : null;
-        if (measure?.memo) {
-          setDisplayedMemo({
-            sourceMeasureId: measure.id,
-            text: measure.memo,
-            createdAt: measure.createdAt,
-            updatedAt: measure.updatedAt,
-          });
-        }
-      })
-      .catch((cause: unknown) => {
-        if (!active) return;
-        if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
-          setScoreRevision(null);
-        else setError(cause instanceof Error ? cause.message : "メモを取得できません");
-      });
-    return () => {
-      active = false;
-    };
-  }, [connected, ready, scoreRevision, status?.position?.measureId, status?.state]);
 
   const loadMemoWindow = useCallback(
     (anchor: MemoWindowAnchor, limit: number, revision: number) =>
@@ -243,10 +190,6 @@ function App() {
       setReady(false);
       setStatus(null);
       setMeasures([]);
-      setDisplayedMemo(null);
-      lastPlaybackMeasureIdRef.current = null;
-      lastPlaybackStateRef.current = null;
-      lastMemoRevisionRef.current = null;
       setTotalCount(0);
       setScoreRevision(null);
       return;
@@ -629,7 +572,8 @@ function App() {
         revision={connected && ready ? scoreRevision : null}
         loadWindow={loadMemoWindow}
         onLoadError={memoLoadError}
-        playbackMemo={displayedMemo}
+        playbackMeasureId={connected && ready ? (status?.position?.measureId ?? null) : null}
+        playbackState={connected && ready ? (status?.state ?? null) : null}
         onSelect={seekToMemo}
       >
         <div className="score-stage flex h-full min-h-0 min-w-0 flex-col">
