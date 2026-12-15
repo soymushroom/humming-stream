@@ -38,7 +38,7 @@ AudioWorklet.
 
 The VST host provides playback status and control when started with `--serve`.
 The separate score-only server reports `PlaybackUnavailable` instead. In that
-case the UI shows that playback is unavailable and disables the transport rather
+case the UI reports the error in a toast and disables the transport rather
 than implying that hardware playback works.
 
 The API has no response IDs, so requests are serialized on one WebSocket. A
@@ -56,24 +56,23 @@ breaking ties in score order. Dates use the browser's local time zone. Choose a
 calendar date to scroll the list to the first memo on or after that date, or to
 the end if none exists; this does not change playback. Choosing a memo seeks to
 the start of its measure and displays its GFM Markdown. Embedded HTML is shown
-as text and unsafe links are disabled.
-The existing playback-following memo display remains separate.
+as text and unsafe links are disabled. The Markdown pane displays the selected
+memo, or the last playback memo when no timeline item is selected.
 
 An acknowledged operation followed by a failed status read is reported as
 successful with its subsequent state unconfirmed, not as an unknown operation
 result. Controls remain disabled until a fresh snapshot is loaded; the
 acknowledged operation is never replayed.
 
-Playback status must include `lastError`. An asynchronous failure remains
-visible and blocks play, resume and skip until an explicit stop has completed
+Playback status must include `lastError`. An asynchronous failure is reported
+in a four-second toast and blocks play, resume and skip until an explicit stop has completed
 and a fresh status confirms the error is cleared. A failed status read is not
 treated as confirmation that playback succeeded or that an error was cleared.
 
-The score wraps at 75% zoom or below. This threshold was checked in a local
-1280 × 800 browser viewport: at 75% (171 px per measure), five complete
-measures fit in the 78% of the row after the playhead gutter. At that width,
-note names, beat lanes, and measure boundaries remain legible; the transition
-keeps every bar intact while moving navigation into vertical rows.
+The calendar/timeline, score and Markdown panes are resizable. Narrow windows
+scroll horizontally instead of hiding a pane. The score remains in one row,
+with the transport at the bottom of its pane. Score and memo data still use
+the existing complete-score read path; bounded range loading is separate work.
 
 `vp run test` runs the real-WebSocket timeout correlation regression and
 launches headless Chrome with a dedicated profile under `.browser-profile`

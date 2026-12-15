@@ -36,7 +36,10 @@ export class ScoreApi {
   private stopped = false;
   private connected = false;
 
-  constructor(private readonly url: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly onConnectionError?: () => void,
+  ) {}
 
   start(): void {
     this.stopped = false;
@@ -149,9 +152,13 @@ export class ScoreApi {
       });
       socket.addEventListener("close", () => this.disconnected(socket));
       socket.addEventListener("error", () => {
-        if (this.socket === socket) this.setConnected(false);
+        if (this.socket === socket) {
+          this.setConnected(false);
+          this.onConnectionError?.();
+        }
       });
     } catch {
+      this.onConnectionError?.();
       this.scheduleReconnect();
     }
   }
@@ -160,6 +167,7 @@ export class ScoreApi {
     if (this.socket !== socket) return;
     this.socket = null;
     this.setConnected(false);
+    this.onConnectionError?.();
     this.failPending(
       new ScoreApiError(
         "接続が切断されました。送信済み操作の結果は不明です。再接続後に状態を確認してください",
