@@ -1,4 +1,5 @@
 #include "score_commands.h"
+#include "held_notes.h"
 
 #include <cmath>
 #include <algorithm>
@@ -105,6 +106,19 @@ std::vector<MeasureData> measures(const V& v)
     for (const auto& m : array(v)) result.push_back(measureData(m));
     return result;
 }
+V noteJson(const ScoreNote& n)
+{
+    auto item = object();
+    put(item, "beatOffset", text(n.beatOffset)); put(item, "duration", text(n.duration));
+    put(item, "kind", text(n.kind)); put(item, "notation", text(n.notation));
+    if ((n.kind != "singleNote" && n.kind != "playKey") ||
+        (n.kind == "singleNote" && n.articulation != "normal") ||
+        (n.kind == "playKey" && !n.articulation.empty()))
+        put(item, "articulation", text(n.articulation));
+    if (n.velocity) put(item, "velocity", integer(*n.velocity));
+    if (n.shape) put(item, "shape", text(*n.shape));
+    return item;
+}
 V measureJson(const Measure& m)
 {
     auto o = object(); put(o, "id", text(m.id)); put(o, "orderKey", text(m.orderKey));
@@ -112,20 +126,15 @@ V measureJson(const Measure& m)
     if (m.memo) put(o, "memo", text(*m.memo));
     put(o, "timeSignature", text(m.data.timeSignature));
     A notes;
-    for (const auto& n : m.data.notes)
-    {
-        auto item = object();
-        put(item, "beatOffset", text(n.beatOffset)); put(item, "duration", text(n.duration));
-        put(item, "kind", text(n.kind)); put(item, "notation", text(n.notation));
-        if ((n.kind != "singleNote" && n.kind != "playKey") ||
-            (n.kind == "singleNote" && n.articulation != "normal") ||
-            (n.kind == "playKey" && !n.articulation.empty()))
-            put(item, "articulation", text(n.articulation));
-        if (n.velocity) put(item, "velocity", integer(*n.velocity));
-        if (n.shape) put(item, "shape", text(*n.shape));
-        notes.add(item);
-    }
+    for (const auto& n : m.data.notes) notes.add(noteJson(n));
     put(o, "notes", V(notes)); return o;
+}
+V measureSummaryJson(const Measure& m)
+{
+    auto o = object(); put(o, "id", text(m.id)); put(o, "orderKey", text(m.orderKey));
+    put(o, "createdAt", text(m.createdAt)); put(o, "updatedAt", text(m.updatedAt));
+    if (m.memo) put(o, "memo", text(*m.memo));
+    return o;
 }
 V errorJson(const ScoreError& e)
 {
@@ -206,20 +215,81 @@ juce::var ScoreCommands::execute(const juce::var& command)
             fields(command, {"type", "measureId"});
             put(result, "measure", measureJson(stream.getMeasure(string(property(command, "measureId")))));
         }
+        else if (type == "getScoreContinuations")
+        {
+            fields(command, {"type", "measureId"});
+            auto held = findHeldNotes(stream, {string(property(command, "measureId")), "0/1"}, 10000);
+            A notes;
+            for (auto& item : held.notes)
+            {
+                item.note.beatOffset = "0/1";
+                item.note.duration = item.remainingDuration;
+                notes.add(noteJson(item.note));
+            }
+            put(result, "revision", integer(held.revision));
+            put(result, "notes", V(notes));
+        }
         else if (type == "listMeasures")
         {
-            fields(command, {"type", "afterOrderKey", "limit"});
+            fields(command, {"type", "afterOrderKey", "beforeOrderKey", "fromOrdinal", "summaryOnly", "limit"});
             const auto limit = numberInteger(property(command, "limit"));
             if (limit <= 0 || limit > 1000) throw ScoreError("InvalidArgument", "invalid limit");
             std::optional<std::string> cursor;
             auto* obj = command.getDynamicObject();
             if (obj->hasProperty("afterOrderKey") && !obj->getProperty("afterOrderKey").isVoid())
                 cursor = string(obj->getProperty("afterOrderKey"));
-            auto page = stream.listMeasures(cursor, static_cast<std::size_t>(limit));
+            std::optional<std::string> before;
+            if (obj->hasProperty("beforeOrderKey") && !obj->getProperty("beforeOrderKey").isVoid())
+                before = string(obj->getProperty("beforeOrderKey"));
+            std::optional<std::int64_t> fromOrdinal;
+            if (obj->hasProperty("fromOrdinal") && !obj->getProperty("fromOrdinal").isVoid())
+                fromOrdinal = numberInteger(obj->getProperty("fromOrdinal"));
+            bool summaryOnly = false;
+            if (obj->hasProperty("summaryOnly"))
+            {
+                const auto value = obj->getProperty("summaryOnly");
+                if (!value.isBool()) throw ScoreError("InvalidArgument", "summaryOnly must be boolean");
+                summaryOnly = static_cast<bool>(value);
+            }
+            auto page = stream.listMeasures(cursor, static_cast<std::size_t>(limit), before, fromOrdinal, summaryOnly);
             A list;
-            for (const auto& m : page.measures) list.add(measureJson(m));
+            for (std::size_t i = 0; i < page.measures.size(); ++i)
+            {
+                auto measure = summaryOnly ? measureSummaryJson(page.measures[i]) : measureJson(page.measures[i]);
+                put(measure, "ordinal", integer(page.ordinals[i]));
+                list.add(measure);
+            }
             put(result, "measures", V(list));
             put(result, "nextCursor", page.nextCursor ? text(*page.nextCursor) : V());
+            put(result, "revision", integer(page.revision));
+            put(result, "totalCount", integer(page.totalCount));
+        }
+        else if (type == "listMemoWindow")
+        {
+            fields(command, {"type", "fromIndex", "aroundMeasureId", "dayStart", "dayEnd", "limit"});
+            const auto limit = numberInteger(property(command, "limit"));
+            const auto* obj = command.getDynamicObject();
+            const auto has = [&](const char* name) { return obj->hasProperty(name); };
+            const auto fromIndex = has("fromIndex") ? numberInteger(property(command, "fromIndex")) : 1;
+            const auto around = has("aroundMeasureId") ? std::optional<std::string>(string(property(command, "aroundMeasureId"))) : std::nullopt;
+            const auto dayStart = has("dayStart") ? std::optional<std::string>(string(property(command, "dayStart"))) : std::nullopt;
+            const auto dayEnd = has("dayEnd") ? std::optional<std::string>(string(property(command, "dayEnd"))) : std::nullopt;
+            if ((has("fromIndex") && (around || dayStart || dayEnd)) || (around && (dayStart || dayEnd)))
+                throw ScoreError("InvalidArgument", "conflicting memo window anchors");
+            if (limit < 1 || limit > 1000) throw ScoreError("InvalidArgument", "invalid limit");
+            const auto page = stream.listMemoWindow(fromIndex, static_cast<std::size_t>(limit), around, dayStart, dayEnd);
+            A list;
+            for (std::size_t i = 0; i < page.measures.size(); ++i)
+            {
+                auto measure = measureSummaryJson(page.measures[i]);
+                put(measure, "ordinal", integer(page.ordinals[i]));
+                list.add(measure);
+            }
+            put(result, "measures", V(list));
+            put(result, "revision", integer(page.revision));
+            put(result, "totalCount", integer(page.totalCount));
+            put(result, "startIndex", integer(page.startIndex));
+            put(result, "anchorIndex", page.anchorIndex ? integer(*page.anchorIndex) : V());
         }
         else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
         {

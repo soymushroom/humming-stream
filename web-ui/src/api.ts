@@ -1,4 +1,10 @@
-import { normalizeMeasure, type Measure, type PlaybackStatus } from "./model";
+import {
+  normalizeMeasure,
+  type Measure,
+  type MeasureNote,
+  type MeasureSummary,
+  type PlaybackStatus,
+} from "./model";
 
 type ApiErrorPayload = {
   error?: {
@@ -23,6 +29,24 @@ type Pending = {
   timer: number;
 };
 
+export type MeasureRange = {
+  measures: Measure[];
+  revision: number;
+  totalCount: number;
+};
+
+export type MemoWindowAnchor =
+  | { fromIndex: number }
+  | { aroundMeasureId: string }
+  | { dayStart: string; dayEnd: string };
+
+export type MemoWindow = {
+  measures: MeasureSummary[];
+  totalCount: number;
+  startIndex: number;
+  anchorIndex: number | null;
+};
+
 export class ScoreApi {
   private socket: WebSocket | null = null;
   private pending: Pending | null = null;
@@ -36,7 +60,10 @@ export class ScoreApi {
   private stopped = false;
   private connected = false;
 
-  constructor(private readonly url: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly onConnectionError?: () => void,
+  ) {}
 
   start(): void {
     this.stopped = false;
@@ -82,39 +109,99 @@ export class ScoreApi {
     });
   }
 
-  async listMeasures(): Promise<Measure[]> {
-    const measures: Measure[] = [];
-    let afterOrderKey: string | undefined;
-    do {
-      const page = await this.send("listMeasures", {
-        limit: 1000,
-        ...(afterOrderKey ? { afterOrderKey } : {}),
-      });
-      if (!Array.isArray(page.measures)) throw new ScoreApiError("Invalid listMeasures response");
-      const listed = page.measures.map(normalizeMeasure);
-      for (let offset = 0; offset < listed.length; offset += 8) {
-        const batch = listed.slice(offset, offset + 8);
-        const detailed = await Promise.all(
-          batch.map(async (measure) => {
-            const response = await this.send("getMeasure", { measureId: measure.id });
-            const detail = normalizeMeasure(response.measure);
-            if (detail.id !== measure.id || detail.orderKey !== measure.orderKey) {
-              throw new ScoreApiError(
-                "Measure changed while loading the score",
-                "RevisionConflict",
-              );
-            }
-            return detail;
-          }),
-        );
-        measures.push(...detailed);
-      }
-      afterOrderKey = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
-      if (listed.length === 0 && afterOrderKey) {
-        throw new ScoreApiError("listMeasures returned an empty page with a cursor");
-      }
-    } while (afterOrderKey);
-    return measures;
+  async listMeasureRange(
+    start: { fromOrdinal: number } | { afterOrderKey: string } | { beforeOrderKey: string },
+    limit: number,
+  ): Promise<MeasureRange> {
+    const page = await this.send("listMeasures", { ...start, limit });
+    if (
+      !Array.isArray(page.measures) ||
+      !Number.isSafeInteger(page.revision) ||
+      !Number.isSafeInteger(page.totalCount) ||
+      Number(page.totalCount) < 0
+    )
+      throw new ScoreApiError("Invalid listMeasures response");
+    const measures = page.measures.map(normalizeMeasure);
+    if (
+      measures.some(
+        (measure, index) =>
+          measure.ordinal === undefined ||
+          measure.ordinal > Number(page.totalCount) ||
+          (index > 0 && measure.ordinal !== measures[index - 1].ordinal! + 1),
+      )
+    )
+      throw new ScoreApiError("Invalid measure ordinals");
+    return { measures, revision: page.revision as number, totalCount: page.totalCount as number };
+  }
+
+  async getMeasure(measureId: string): Promise<Measure> {
+    const response = await this.send("getMeasure", { measureId });
+    const measure = normalizeMeasure(response.measure);
+    if (measure.id !== measureId) throw new ScoreApiError("Invalid getMeasure response");
+    return measure;
+  }
+
+  async getScoreContinuations(measure: Measure, revision: number): Promise<MeasureNote[]> {
+    const response = await this.send("getScoreContinuations", { measureId: measure.id });
+    if (response.revision !== revision)
+      throw new ScoreApiError("Score changed", "RevisionConflict");
+    return normalizeMeasure({ ...measure, notes: response.notes }).notes;
+  }
+
+  async listMemoWindow(
+    anchor: MemoWindowAnchor,
+    limit: number,
+    revision: number,
+  ): Promise<MemoWindow> {
+    const page = await this.send("listMemoWindow", { ...anchor, limit });
+    if (page.revision !== revision) throw new ScoreApiError("Score changed", "RevisionConflict");
+    if (
+      !Array.isArray(page.measures) ||
+      !Number.isSafeInteger(page.totalCount) ||
+      Number(page.totalCount) < 0 ||
+      !Number.isSafeInteger(page.startIndex) ||
+      Number(page.startIndex) < 1 ||
+      (page.anchorIndex !== null &&
+        (!Number.isSafeInteger(page.anchorIndex) ||
+          Number(page.anchorIndex) < 1 ||
+          Number(page.anchorIndex) > Number(page.totalCount))) ||
+      page.measures.length > limit ||
+      (page.measures.length > 0 &&
+        Number(page.startIndex) + page.measures.length - 1 > Number(page.totalCount))
+    )
+      throw new ScoreApiError("Invalid memo window");
+    const memos: MeasureSummary[] = [];
+    for (const raw of page.measures) {
+      if (!raw || typeof raw !== "object") throw new ScoreApiError("Invalid score summary");
+      const item = raw as Record<string, unknown>;
+      if (
+        typeof item.id !== "string" ||
+        typeof item.orderKey !== "string" ||
+        typeof item.createdAt !== "string" ||
+        typeof item.updatedAt !== "string" ||
+        !Number.isSafeInteger(item.ordinal) ||
+        Number(item.ordinal) < 1 ||
+        typeof item.memo !== "string" ||
+        !item.memo ||
+        !Number.isFinite(Date.parse(item.updatedAt)) ||
+        !Number.isFinite(Date.parse(item.createdAt))
+      )
+        throw new ScoreApiError("Invalid score summary");
+      const previous = memos.at(-1);
+      if (
+        previous &&
+        (previous.updatedAt > item.updatedAt ||
+          (previous.updatedAt === item.updatedAt && previous.ordinal >= Number(item.ordinal)))
+      )
+        throw new ScoreApiError("Invalid memo ordering");
+      memos.push(item as MeasureSummary);
+    }
+    return {
+      measures: memos,
+      totalCount: page.totalCount as number,
+      startIndex: page.startIndex as number,
+      anchorIndex: page.anchorIndex as number | null,
+    };
   }
 
   private connect(): void {
@@ -149,9 +236,13 @@ export class ScoreApi {
       });
       socket.addEventListener("close", () => this.disconnected(socket));
       socket.addEventListener("error", () => {
-        if (this.socket === socket) this.setConnected(false);
+        if (this.socket === socket) {
+          this.setConnected(false);
+          this.onConnectionError?.();
+        }
       });
     } catch {
+      this.onConnectionError?.();
       this.scheduleReconnect();
     }
   }
@@ -160,6 +251,7 @@ export class ScoreApi {
     if (this.socket !== socket) return;
     this.socket = null;
     this.setConnected(false);
+    this.onConnectionError?.();
     this.failPending(
       new ScoreApiError(
         "接続が切断されました。送信済み操作の結果は不明です。再接続後に状態を確認してください",

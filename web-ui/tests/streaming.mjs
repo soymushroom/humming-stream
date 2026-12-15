@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -12,7 +12,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { startHttpMcpServer } from "../../scripts/http-mcp.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const project = await mkdtemp(path.join(tmpdir(), "humming-streaming-"));
+const buildPath = process.env.HUMMING_TEST_BUILD_PATH ?? path.join(root, "build-vp");
+const configuration = process.env.HUMMING_TEST_BUILD_CONFIG ?? "Release";
+const project = path.join(root, "projects", `humming-streaming-${randomUUID()}`);
+await mkdir(project, { recursive: true });
 const profile = path.join(project, "synthetic.yaml");
 const bundledProfile = await readFile(
   path.join(root, "vst-host-server", "instruments", "hummingbird.yaml"),
@@ -47,7 +50,7 @@ await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
 const port = listener.address().port;
 await new Promise((resolve) => listener.close(resolve));
 const host = spawn(
-  path.join(root, "build-vp", "Release", "humming_vst_host.exe"),
+  path.join(buildPath, configuration, "humming_vst_host.exe"),
   [
     "--serve",
     "--controlled-shutdown",
@@ -55,10 +58,9 @@ const host = spawn(
     String(port),
     "--plugin",
     path.join(
-      root,
-      "build-vp",
+      buildPath,
       "humming_synthetic_vst_artefacts",
-      "Release",
+      configuration,
       "VST3",
       "Humming Synthetic.vst3",
     ),
@@ -84,6 +86,14 @@ async function call(name, args = {}) {
   assert.notEqual(result.isError, true, `${name}: ${JSON.stringify(result)}`);
   return JSON.parse(result.content[0].text);
 }
+async function waitForState(state, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if ((await call("getPlaybackStatus")).state === state) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Playback did not reach ${state}`);
+}
 try {
   const deadline = Date.now() + 15000;
   while (!output.includes("HUMMING_HOST_READY")) {
@@ -108,6 +118,16 @@ try {
     window.__SCORE_WS_URL__ = url;
     window.__pcmPeak = 0;
     window.__pcmLastNonzero = 0;
+    window.__pcmPackets = 0;
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", (event) => {
+          if (typeof event.data !== "string") window.__pcmPackets++;
+        });
+      }
+    };
     const connect = AudioWorkletNode.prototype.connect;
     AudioWorkletNode.prototype.connect = function (destination) {
       const analyser = this.context.createAnalyser();
@@ -129,9 +149,9 @@ try {
     };
   }, `ws://127.0.0.1:${port}`);
   await page.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
-  await page.getByText("停止中", { exact: true }).waitFor();
   await page.getByRole("button", { name: "音声を有効化" }).click();
-  await page.getByText("音声: PCM受信中").waitFor();
+  await page.getByRole("button", { name: "音声を切断" }).waitFor();
+  await page.waitForFunction(() => window.__pcmPackets > 0);
   const measure = {
     timeSignature: "4/4",
     notes: [
@@ -153,14 +173,17 @@ try {
     expectedRevision: 1,
     operations: [{ op: "appendMeasures", measures: Array.from({ length: 8 }, () => measure) }],
   });
-  await page.locator(".measure[data-measure-id]").nth(8).waitFor({ timeout: 5000 });
+  await page.waitForFunction(
+    () => document.querySelectorAll(".measure[data-measure-id]").length > 1,
+    null,
+    { timeout: 5000 },
+  );
   await call("startPlayback", {
     position: { measureId: batch.inserted[0].id, beatOffset: "0/1" },
   });
   for (let second = 0; second < 12; second++) {
     await page.waitForTimeout(1000);
-    const audio = await page.locator(".audio-controls").innerText();
-    assert.ok(!audio.includes("エラー"), audio);
+    assert.equal(await page.getByRole("button", { name: "音声を切断" }).count(), 1);
     assert.equal((await call("getPlaybackStatus")).lastError, null);
     assert.ok(
       await page.evaluate(() => performance.now() - window.__pcmLastNonzero < 500),
@@ -169,10 +192,10 @@ try {
   }
   assert.ok((await page.evaluate(() => window.__pcmPeak)) >= 0.24, "worklet renders signal");
   assert.equal((await call("getPlaybackStatus")).lastError, null);
-  await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
-  assert.equal(await page.locator(".measure[data-measure-id]").count(), 9);
+  await waitForState("WaitingForData");
+  assert.ok((await page.locator(".measure[data-measure-id]").count()) <= 9);
   assert.equal(await page.getByText("楽譜を読み込んでいます…", { exact: true }).count(), 0);
-  assert.equal(await page.getByText("音声: PCM受信中", { exact: true }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "音声を切断" }).count(), 1);
   assert.equal((await call("getPlaybackStatus")).lastError, null);
   await call("stopPlayback");
   await page.waitForTimeout(100);
@@ -198,30 +221,30 @@ try {
       },
     ],
   });
-  await page.waitForFunction(() => document.querySelectorAll(".note").length === 36);
-  const bpmInput = page.getByRole("spinbutton", { name: "テンポ BPM" });
+  await page.waitForFunction(() => document.querySelectorAll(".note").length >= 12);
   const applyTempo = async (bpm) => {
-    await bpmInput.fill(String(bpm));
-    await page.getByRole("button", { name: "テンポを適用" }).click();
-    await page.getByText(`${bpm} BPM`, { exact: true }).waitFor();
+    await call("setPlaybackTempo", {
+      bpm,
+      expectedRevision: (await call("getPlaybackStatus")).revision,
+    });
   };
   for (const bpm of [140, 180]) {
     if ((await call("getPlaybackStatus")).state !== "Stopped")
       await page.getByRole("button", { name: "停止", exact: true }).click();
-    await page.getByText("停止中", { exact: true }).waitFor();
+    await waitForState("Stopped");
     await applyTempo(bpm);
     await page.getByRole("button", { name: "再生", exact: true }).click();
-    await page.getByText("再生中", { exact: true }).waitFor();
-    await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
+    await waitForState("Playing");
+    await waitForState("WaitingForData");
     assert.equal((await call("getPlaybackStatus")).lastError, null);
   }
   await page.getByRole("button", { name: "停止", exact: true }).click();
-  await page.getByText("停止中", { exact: true }).waitFor();
+  await waitForState("Stopped");
   await applyTempo(140);
   await page.getByRole("button", { name: "再生", exact: true }).click();
-  await page.getByText("再生中", { exact: true }).waitFor();
+  await waitForState("Playing");
   await applyTempo(180);
-  await page.getByText("データ待機中", { exact: true }).waitFor({ timeout: 10000 });
+  await waitForState("WaitingForData");
   assert.equal((await call("getPlaybackStatus")).lastError, null);
   console.log(
     "Isolated HTTP MCP: external append, score display, sustained PCM, stopped/live tempo and dense score completion passed.",

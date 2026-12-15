@@ -48,7 +48,20 @@ struct BatchResult
 struct MeasurePage
 {
     std::vector<Measure> measures;
+    std::vector<std::int64_t> ordinals;
     std::optional<std::string> nextCursor;
+    std::int64_t revision = 0;
+    std::int64_t totalCount = 0;
+};
+
+struct MemoWindow
+{
+    std::vector<Measure> measures;
+    std::vector<std::int64_t> ordinals;
+    std::int64_t revision = 0;
+    std::int64_t totalCount = 0;
+    std::int64_t startIndex = 1;
+    std::optional<std::int64_t> anchorIndex;
 };
 
 struct TempoPoint
@@ -143,7 +156,14 @@ public:
     NotationCapabilities compatibleCapabilities(NotationCapabilities capabilities) const;
     std::int64_t revision();
     Measure getMeasure(const std::string& id);
-    MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit);
+    MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit,
+                             const std::optional<std::string>& beforeOrderKey = std::nullopt,
+                             const std::optional<std::int64_t>& fromOrdinal = std::nullopt,
+                             bool summaryOnly = false);
+    MemoWindow listMemoWindow(std::int64_t fromIndex, std::size_t limit,
+                              const std::optional<std::string>& aroundMeasureId = std::nullopt,
+                              const std::optional<std::string>& dayStart = std::nullopt,
+                              const std::optional<std::string>& dayEnd = std::nullopt);
     // Control thread only: these read SQLite and may load an archived measure.
     NavigationResult firstPosition();
     NavigationResult skipPosition(const ScorePosition& current, SkipDirection direction,

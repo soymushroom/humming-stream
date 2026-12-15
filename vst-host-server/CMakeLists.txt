@@ -120,7 +120,7 @@ target_compile_definitions(humming_pcm PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
 
 add_library(humming_score_commands STATIC src/score_commands.cpp src/score_schedule_validation.cpp src/mcp_adapter.cpp src/local_api.cpp)
 target_include_directories(humming_score_commands PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(humming_score_commands PUBLIC humming_score_stream humming_hummingbird_midi juce::juce_core ixwebsocket)
+target_link_libraries(humming_score_commands PUBLIC humming_score_stream humming_hummingbird_midi humming_held_notes juce::juce_core ixwebsocket)
 target_compile_definitions(humming_score_commands PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 
 add_library(humming_playback_boundary STATIC src/playback_boundary.cpp)

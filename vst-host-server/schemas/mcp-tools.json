@@ -10,12 +10,44 @@
     "inputSchema": { "type": "object", "properties": { "measureId": { "type": "string" } } }
   },
   {
+    "name": "getScoreContinuations",
+    "description": "Get notes continuing into the beginning of a measure",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "measureId": { "type": "string" } },
+      "required": ["measureId"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "listMeasures",
-    "description": "List measures after an order key",
+    "description": "List score-ordered measures before or after an exclusive order key",
     "inputSchema": {
       "type": "object",
       "properties": {
         "afterOrderKey": { "type": ["string", "null"] },
+        "beforeOrderKey": { "type": ["string", "null"] },
+        "fromOrdinal": { "type": "integer", "minimum": 1 },
+        "summaryOnly": { "type": "boolean" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      },
+      "required": ["limit"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listMemoWindow",
+    "description": "Read a bounded memo window in update-time order; equal timestamps follow score order",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fromIndex": { "type": "integer", "minimum": 1 },
+        "aroundMeasureId": { "type": "string" },
+        "dayStart": {
+          "type": "string",
+          "description": "Inclusive UTC timestamp for local day start"
+        },
+        "dayEnd": { "type": "string", "description": "Exclusive UTC timestamp for next local day" },
         "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
       },
       "required": ["limit"],
