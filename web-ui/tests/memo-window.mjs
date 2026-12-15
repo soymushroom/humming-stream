@@ -104,6 +104,21 @@ try {
     viewport: { width: 1280, height: 800 },
     timezoneId: "UTC",
   });
+  const componentPage = await browser.newPage();
+  await componentPage.goto(
+    `http://127.0.0.1:${vite.httpServer.address().port}/tests/memo-startup.html`,
+  );
+  await componentPage
+    .locator('[data-memo-id="00000000-0000-7000-8000-000000000080"][aria-pressed="true"]')
+    .waitFor({ timeout: 5000 });
+  assert.match(await componentPage.locator(".memo-reader").innerText(), /Startup memo/);
+  assert.equal(
+    await componentPage
+      .locator('.memo-calendar [role="gridcell"]:has(button[data-date="2026-03-21"])')
+      .getAttribute("aria-selected"),
+    "true",
+  );
+  await componentPage.close();
   const page = await browser.newPage();
   await page.addInitScript((url) => {
     window.__SCORE_WS_URL__ = url;

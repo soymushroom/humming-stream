@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
 import { Markdown } from "@astryxdesign/core/Markdown";
-import type { MeasureSummary } from "./model";
+import type { MeasureSummary, PlaybackState } from "./model";
 import type { MemoWindow, MemoWindowAnchor } from "./api";
 
 type ResizeBoundary = "timeline" | "reader";
@@ -42,19 +42,16 @@ export function MemoTimeline({
   revision,
   loadWindow,
   onLoadError,
-  playbackMemo,
+  playbackMeasureId,
+  playbackState,
   children,
   onSelect,
 }: {
   revision: number | null;
   loadWindow: (anchor: MemoWindowAnchor, limit: number, revision: number) => Promise<MemoWindow>;
   onLoadError: (cause: unknown) => void;
-  playbackMemo?: {
-    sourceMeasureId: string;
-    text: string;
-    createdAt: string;
-    updatedAt: string;
-  } | null;
+  playbackMeasureId: string | null;
+  playbackState: PlaybackState | null;
   children: ReactNode;
   onSelect?: (measure: MeasureSummary) => void;
 }) {
@@ -78,19 +75,12 @@ export function MemoTimeline({
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const validatedRevision = useRef<number | null>(null);
+  const lastPlaybackMeasureId = useRef<string | null>(null);
+  const lastPlaybackState = useRef<PlaybackState | null>(null);
+  const lastMemoRevision = useRef<number | null>(null);
   const memos = windowPage?.measures ?? [];
   const selected = memos.find((measure) => measure.id === selectedId);
-  const readerMemo =
-    selected ??
-    (selectedMemo?.id === selectedId ? selectedMemo : null) ??
-    (playbackMemo && selectedId === playbackMemo.sourceMeasureId
-      ? {
-          id: playbackMemo.sourceMeasureId,
-          memo: playbackMemo.text,
-          createdAt: playbackMemo.createdAt,
-          updatedAt: playbackMemo.updatedAt,
-        }
-      : null);
+  const readerMemo = selected ?? (selectedMemo?.id === selectedId ? selectedMemo : null);
   const requestWindow = useCallback(
     (anchor: MemoWindowAnchor, jump = false, requestedLimit?: number) => {
       if (revision === null) return;
@@ -144,14 +134,50 @@ export function MemoTimeline({
     };
   }, [revision, requestWindow]);
   useEffect(() => {
-    if (!playbackMemo || revision === null) return;
-    setSelectedId(playbackMemo.sourceMeasureId);
-    setSelectedMemo(null);
-    const date = localDate(new Date(playbackMemo.updatedAt));
-    setDay(date);
-    setFocusDate(date);
-    requestWindow({ aroundMeasureId: playbackMemo.sourceMeasureId }, true);
-  }, [playbackMemo, revision, requestWindow]);
+    if (revision === null) {
+      lastPlaybackMeasureId.current = null;
+      lastPlaybackState.current = null;
+      lastMemoRevision.current = null;
+      return;
+    }
+    if (!playbackMeasureId || !playbackState) return;
+    if (
+      playbackState === "Stopped" &&
+      lastPlaybackState.current !== null &&
+      lastPlaybackState.current !== "Stopped"
+    ) {
+      lastPlaybackMeasureId.current = playbackMeasureId;
+      lastPlaybackState.current = playbackState;
+      return;
+    }
+    lastPlaybackState.current = playbackState;
+    if (
+      lastPlaybackMeasureId.current === playbackMeasureId &&
+      lastMemoRevision.current === revision
+    )
+      return;
+    let active = true;
+    void loadWindow({ aroundMeasureId: playbackMeasureId }, 1, revision)
+      .then((page) => {
+        if (!active) return;
+        lastPlaybackMeasureId.current = playbackMeasureId;
+        lastMemoRevision.current = revision;
+        const measure = page.anchorIndex === null ? null : page.measures[0];
+        if (!measure?.memo) return;
+        setSelectedId(measure.id);
+        setSelectedMemo(measure);
+        const date = localDate(new Date(measure.updatedAt));
+        setDay(date);
+        setFocusDate(date);
+        requestWindow({ aroundMeasureId: measure.id }, true);
+      })
+      .catch((cause: unknown) => {
+        if (active) onLoadError(cause);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadWindow, onLoadError, playbackMeasureId, playbackState, revision, requestWindow]);
   useEffect(() => {
     if (revision === null || revision === validatedRevision.current) return;
     validatedRevision.current = revision;
