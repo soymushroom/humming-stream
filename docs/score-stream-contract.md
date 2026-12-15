@@ -51,7 +51,8 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 ## 読取り・テンポ・再生コマンド
 
 - `getPlaybackStatus()` は再生状態、位置、ScoreStream revision、未解除なら `lastError` を返します。
-- `listMeasures(afterOrderKey, limit)` は再生順に列挙し、次カーソルを返します。`getMeasure(measureId)` は小節を取得します。
+- `listMeasures(afterOrderKey?, beforeOrderKey?, fromOrdinal?, summaryOnly?, limit)` は `orderKey` の排他的カーソルの後または前を取得します。`fromOrdinal` は全譜面の1始まりの番号から含めて取得し、遠く離れた位置への移動に使えます。3種類の開始位置の同時指定は拒否し、省略時は先頭から取得します。`limit` は1〜1000です。前方向も後方向も結果は楽譜順（昇順）で、`nextCursor` は同じ方向に続きを取得するためのキー、続きがなければ `null` です。各小節の `ordinal` は全譜面の1始まりの番号です。挿入・削除によって変わります。応答の `revision` と `totalCount` はそのページと同じ読取りスナップショットを表します。複数ページの結合時はrevisionを照合し、異なれば最初から読取り直してください。`summaryOnly: true` はID、順序キー、番号、日時と任意のメモだけを返し、拍子・ノートを読み込まず省略します。`getMeasure(measureId)` は小節を取得します。
+- `getScoreContinuations(measureId)` は指定小節の先頭へ以前の小節から継続するノートとrevisionを返します。各ノートの `beatOffset` は `0/1`、`duration` はその境界からの残り拍数です。指定小節より前の譜面を一小節ずつ走査し、同時継続音が10000を超える場合は `PlaybackLimitReached` を返します。ウィンドウ描画時はrangeのrevisionと照合してください。
 - `getTempoMap()` はテンポ情報、`getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法を返します。MIDI入力値など楽器固有値を記譜能力として公開しません。
 - `getStorageMetrics()` はホット譜面・アーカイブの使用量と上限、先読み上限、DB/アーカイブ領域の空き容量と必要な最低空き容量を返します。
 - `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。

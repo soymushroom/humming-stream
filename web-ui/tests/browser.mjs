@@ -8,6 +8,7 @@ import { createServer } from "vite";
 const measures = Array.from({ length: 12 }, (_, index) => ({
   id: `m-${String(index + 1).padStart(2, "0")}`,
   orderKey: `order-${String(index + 1).padStart(2, "0")}`,
+  ordinal: index + 1,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T12:00:00.000Z`,
   ...(index === 1
@@ -63,14 +64,37 @@ server.on("connection", (socket) => {
         reply({ type: "pcmSubscription", ok: true });
         break;
       case "listMeasures": {
-        const start = command.afterOrderKey
-          ? measures.findIndex((measure) => measure.orderKey === command.afterOrderKey) + 1
-          : 0;
-        const page = measures.slice(start, start + 4);
-        reply({
-          measures: page,
-          nextCursor: start + page.length < measures.length ? page.at(-1).orderKey : null,
-        });
+        let start = command.fromOrdinal
+          ? command.fromOrdinal - 1
+          : command.afterOrderKey
+            ? measures.findIndex((measure) => measure.orderKey === command.afterOrderKey) + 1
+            : 0;
+        const end = command.beforeOrderKey
+          ? measures.findIndex((measure) => measure.orderKey === command.beforeOrderKey)
+          : Math.min(measures.length, start + command.limit);
+        if (command.beforeOrderKey) start = Math.max(0, end - command.limit);
+        const page = measures.slice(start, end);
+        const response = {
+          measures: command.summaryOnly
+            ? page.map(({ notes: _notes, timeSignature: _timeSignature, ...summary }) => summary)
+            : page,
+          revision: state.playback.revision,
+          totalCount: measures.length,
+          nextCursor: command.beforeOrderKey
+            ? start > 0
+              ? page[0].orderKey
+              : null
+            : end < measures.length
+              ? page.at(-1).orderKey
+              : null,
+        };
+        if (state.delayNextHydration && !command.summaryOnly && command.fromOrdinal === 1) {
+          state.delayNextHydration = false;
+          state.releaseHydration = () => {
+            state.playback = { ...state.playback, revision: state.playback.revision + 1 };
+            if (socket.readyState === socket.OPEN) reply(response);
+          };
+        } else reply(response);
         break;
       }
       case "getMeasure":
@@ -88,6 +112,18 @@ server.on("connection", (socket) => {
       case "getTempoMap":
         reply({ defaultBpm: 96, points: [], revision: state.playback.revision });
         break;
+      case "getScoreContinuations": {
+        const index = measures.findIndex((measure) => measure.id === command.measureId);
+        const remaining = 12 - index * 4;
+        reply({
+          revision: state.playback.revision,
+          notes:
+            index > 0 && remaining > 0
+              ? [{ ...measures[0].notes[1], beatOffset: "0/1", duration: `${remaining}/1` }]
+              : [],
+        });
+        break;
+      }
       case "getPlaybackStatus":
         if (state.failNextStatus) {
           state.failNextStatus = false;
@@ -209,7 +245,7 @@ try {
     };
   }, `ws://127.0.0.1:${server.address().port}`);
   await page.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
-  await page.locator(".measure").nth(11).waitFor();
+  await page.locator(".measure").first().waitFor();
 
   assert.equal(await page.getByText("HUMMING STREAM").count(), 0);
   assert.equal(await page.getByText(/BPM|API 接続|再生状態:/).count(), 0);
@@ -233,7 +269,7 @@ try {
     1,
   );
   assert.ok(state.commands.some((command) => command.type === "listMeasures"));
-  assert.equal(state.commands.filter((command) => command.type === "getMeasure").length, 12);
+  assert.equal(state.commands.filter((command) => command.type === "getMeasure").length, 0);
   assert.ok(state.commands.every((command) => !("requestId" in command)));
   await page.getByRole("button", { name: "音声を有効化" }).click();
   await page.getByRole("button", { name: "音声を切断" }).waitFor();
@@ -364,7 +400,7 @@ try {
   assert.ok(state.releaseHydration, "reconnection reloads the score");
   assert.equal(await page.getByRole("button", { name: "1小節進む" }).isDisabled(), true);
   state.releaseHydration();
-  await page.locator(".measure").nth(11).waitFor({ timeout: 5000 });
+  await page.locator(".measure").first().waitFor({ timeout: 5000 });
   await page.waitForFunction(() => !document.querySelector('[aria-label="1小節進む"]').disabled);
   assert.equal(
     state.commands.slice(beforeTimeout).filter((command) => command.type === "skipPlayback").length,
@@ -386,7 +422,7 @@ try {
     .getByRole("region", { name: "Notifications" })
     .getByText(/操作は成功.*状態.*確認/)
     .waitFor();
-  await page.locator(".measure").nth(11).waitFor({ timeout: 10000 });
+  await page.locator(".measure").first().waitFor({ timeout: 10000 });
   await page.waitForFunction(() => !document.querySelector('[aria-label="1小節進む"]').disabled);
   assert.equal(
     state.commands.filter((command) => command.type === "skipPlayback").length,
@@ -398,7 +434,7 @@ try {
     .getByRole("region", { name: "Notifications" })
     .getByText(/接続が切断/)
     .waitFor({ timeout: 5000 });
-  await page.locator(".measure").nth(11).waitFor({ timeout: 10000 });
+  await page.locator(".measure").first().waitFor({ timeout: 10000 });
 
   state.playback = {
     ...state.playback,
@@ -459,7 +495,7 @@ try {
     window.__SCORE_WS_URL__ = url;
   }, `ws://127.0.0.1:${server.address().port}`);
   await unavailable.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
-  await unavailable.locator(".measure").nth(11).waitFor();
+  await unavailable.locator(".measure").first().waitFor();
   await unavailable
     .getByRole("region", { name: "Notifications" })
     .getByText(/playback engine is not implemented/)

@@ -422,9 +422,9 @@ public:
         return row.isNull(6) ? std::nullopt : std::optional<std::string>(row.text(6));
     }
 
-    std::string measureColumns() const
+    std::string measureColumns(bool summaryOnly = false) const
     {
-        return std::string("id,order_key,data,archive,") +
+        return std::string(summaryOnly ? "id,order_key,NULL,NULL," : "id,order_key,data,archive,") +
             (hasMeasureTimestamps ? "created_at,updated_at," : "NULL,NULL,") +
             (hasMeasureMemo ? "memo" : "NULL");
     }
@@ -747,24 +747,56 @@ Measure ScoreStream::getMeasure(const std::string& id)
     return impl->get(id);
 }
 
-MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit)
+MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit,
+                                      const std::optional<std::string>& before,
+                                      const std::optional<std::int64_t>& fromOrdinal,
+                                      bool summaryOnly)
 {
     if (limit == 0 || limit > 1000) throw ScoreError("InvalidArgument", "limit must be 1..1000");
+    if ((after.has_value() + before.has_value() + fromOrdinal.has_value()) > 1 ||
+        (fromOrdinal && *fromOrdinal < 1))
+        throw ScoreError("InvalidArgument", "invalid range start");
     std::lock_guard lock(impl->mutex);
-    const auto sql = "SELECT " + impl->measureColumns() +
-        " FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?";
+    Transaction transaction(impl->db, false);
+    const auto sql = "SELECT " + impl->measureColumns(summaryOnly) +
+        (fromOrdinal ? " FROM measures ORDER BY order_key LIMIT ? OFFSET ?"
+         : before ? " FROM measures WHERE order_key<? ORDER BY order_key DESC LIMIT ?"
+                  : " FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
     Statement q(impl->db, sql.c_str());
-    q.integer(1, after ? parseKey(*after) : 0);
-    q.integer(2, static_cast<Key>(limit + 1));
+    if (fromOrdinal)
+    {
+        q.integer(1, static_cast<Key>(limit + 1));
+        q.integer(2, *fromOrdinal - 1);
+    }
+    else
+    {
+        q.integer(1, before ? parseKey(*before) : after ? parseKey(*after) : 0);
+        q.integer(2, static_cast<Key>(limit + 1));
+    }
     MeasurePage page;
     while (q.step())
     {
         if (page.measures.size() == limit) { page.nextCursor = page.measures.back().orderKey; break; }
         const auto [createdAt, updatedAt] = impl->measureTimestamps(q.text(0), q);
         page.measures.push_back({q.text(0), keyString(q.integer(1)),
-            decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2)),
+            summaryOnly ? MeasureData{} : decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2)),
             createdAt, updatedAt, impl->measureMemo(q)});
     }
+    if (before) std::reverse(page.measures.begin(), page.measures.end());
+    page.revision = impl->revision();
+    Statement count(impl->db, "SELECT count(*) FROM measures");
+    count.step();
+    page.totalCount = count.integer(0);
+    if (!page.measures.empty())
+    {
+        Statement preceding(impl->db, "SELECT count(*) FROM measures WHERE order_key<?");
+        preceding.integer(1, parseKey(page.measures.front().orderKey));
+        preceding.step();
+        auto ordinal = preceding.integer(0) + 1;
+        for (std::size_t i = 0; i < page.measures.size(); ++i)
+            page.ordinals.push_back(ordinal++);
+    }
+    transaction.commit();
     return page;
 }
 
