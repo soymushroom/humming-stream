@@ -148,7 +148,11 @@ function App() {
     if (!connected || !ready) return;
 
     if (!currentMeasure) return;
-    if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
+    if (
+      status?.state === "Stopped" &&
+      lastPlaybackStateRef.current !== null &&
+      lastPlaybackStateRef.current !== "Stopped"
+    ) {
       lastPlaybackMeasureIdRef.current = currentMeasure.id;
       lastPlaybackStateRef.current = status.state;
       return;
@@ -636,11 +640,7 @@ function App() {
 
   return (
     <main className="h-dvh bg-body text-primary">
-      <MemoTimeline
-        measures={memoSummaries}
-        playbackMemo={displayedMemo?.text}
-        onSelect={seekToMemo}
-      >
+      <MemoTimeline measures={memoSummaries} playbackMemo={displayedMemo} onSelect={seekToMemo}>
         <div className="score-stage flex h-full min-h-0 min-w-0 flex-col">
           <section className="score-panel flex min-h-0 min-w-0 flex-1 flex-col" aria-label="スコア">
             <div

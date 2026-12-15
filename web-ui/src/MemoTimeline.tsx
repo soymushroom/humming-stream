@@ -1,5 +1,6 @@
 import {
   useMemo,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -29,6 +30,12 @@ function localDate(date: Date): ISODateString {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` as ISODateString;
 }
 
+function localTimestamp(value: string): string {
+  const date = new Date(value);
+  const pad = (number: number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export function MemoTimeline({
   measures,
   playbackMemo,
@@ -36,7 +43,12 @@ export function MemoTimeline({
   onSelect,
 }: {
   measures: MeasureSummary[];
-  playbackMemo?: string | null;
+  playbackMemo?: {
+    sourceMeasureId: string;
+    text: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null;
   children: ReactNode;
   onSelect?: (measure: MeasureSummary) => void;
 }) {
@@ -49,6 +61,7 @@ export function MemoTimeline({
   const workspaceRef = useRef<HTMLDivElement>(null);
   const resizeDrag = useRef<ResizeDrag | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const pendingFollow = useRef<string | null>(null);
   const memos = useMemo(
     () =>
       measures
@@ -61,7 +74,34 @@ export function MemoTimeline({
     [measures],
   );
   const selected = memos.find(({ measure }) => measure.id === selectedId);
-  const readerMemo = selected?.measure.memo ?? playbackMemo;
+  const readerMemo =
+    selected?.measure ??
+    (playbackMemo && selectedId === playbackMemo.sourceMeasureId
+      ? {
+          id: playbackMemo.sourceMeasureId,
+          memo: playbackMemo.text,
+          createdAt: playbackMemo.createdAt,
+          updatedAt: playbackMemo.updatedAt,
+        }
+      : null);
+  useEffect(() => {
+    if (!playbackMemo) return;
+    setSelectedId(playbackMemo.sourceMeasureId);
+    pendingFollow.current = playbackMemo.sourceMeasureId;
+    const date = localDate(new Date(playbackMemo.updatedAt));
+    setDay(date);
+    setFocusDate(date);
+  }, [playbackMemo]);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !pendingFollow.current) return;
+    const item = Array.from(list.querySelectorAll<HTMLElement>("[data-memo-id]")).find(
+      (element) => element.dataset.memoId === pendingFollow.current,
+    );
+    if (!item) return;
+    list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    pendingFollow.current = null;
+  }, [selectedId, memos]);
   const horizontalOverflow =
     workspaceWidth > 0 &&
     workspaceWidth > (workspaceRef.current?.parentElement?.clientWidth ?? workspaceWidth);
@@ -151,11 +191,15 @@ export function MemoTimeline({
   }
 
   function chooseDay(date: ISODateString) {
+    pendingFollow.current = null;
     setDay(date);
     setFocusDate(date);
     const list = listRef.current;
     if (!list) return;
-    const target = memos.find(({ measure }) => localDate(new Date(measure.updatedAt)) >= date);
+    const target =
+      memos.find(({ measure }) => localDate(new Date(measure.updatedAt)) === date) ??
+      [...memos].reverse().find(({ measure }) => localDate(new Date(measure.updatedAt)) < date) ??
+      memos[0];
     const element = target
       ? Array.from(list.querySelectorAll<HTMLElement>("[data-memo-id]")).find(
           (item) => item.dataset.memoId === target.measure.id,
@@ -209,13 +253,10 @@ export function MemoTimeline({
                 }}
               >
                 <strong>
-                  小節 {measure.ordinal} · {measure.id.slice(-12)}
+                  {measure.ordinal} · {measure.id.slice(-12)}
                 </strong>
                 <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
-                  {new Intl.DateTimeFormat(undefined, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  }).format(new Date(measure.updatedAt))}
+                  {localTimestamp(measure.updatedAt)}
                 </time>
                 <span className="line-clamp-2 text-xs">{measure.memo}</span>
               </button>
@@ -259,7 +300,13 @@ export function MemoTimeline({
         >
           {readerMemo && (
             <article>
-              <Markdown>{readerMemo}</Markdown>
+              <header>
+                <div>{readerMemo.id.slice(-12)}</div>
+                <time dateTime={readerMemo.createdAt}>{localTimestamp(readerMemo.createdAt)}</time>
+                <br />
+                <time dateTime={readerMemo.updatedAt}>{localTimestamp(readerMemo.updatedAt)}</time>
+              </header>
+              <Markdown>{readerMemo.memo ?? ""}</Markdown>
             </article>
           )}
         </section>
