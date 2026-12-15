@@ -188,6 +188,38 @@ std::string timestampFromUuid7(const std::string& id)
     return utcTimestamp(milliseconds);
 }
 
+void uuidTimestampSql(sqlite3_context* context, int, sqlite3_value** values)
+{
+    try
+    {
+        const auto* id = reinterpret_cast<const char*>(sqlite3_value_text(values[0]));
+        const auto timestamp = timestampFromUuid7(id ? id : "");
+        sqlite3_result_text(context, timestamp.c_str(), static_cast<int>(timestamp.size()), SQLITE_TRANSIENT);
+    }
+    catch (const std::exception& error)
+    {
+        sqlite3_result_error(context, error.what(), -1);
+    }
+}
+
+bool validUtcTimestamp(const std::string& value)
+{
+    if (value.size() != 24 || value[4] != '-' || value[7] != '-' || value[10] != 'T' ||
+        value[13] != ':' || value[16] != ':' || value[19] != '.' || value[23] != 'Z')
+        return false;
+    for (const auto i : {0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22})
+        if (value[i] < '0' || value[i] > '9') return false;
+    const auto number = [&](std::size_t offset, std::size_t count) {
+        int result = 0;
+        for (std::size_t i = 0; i < count; ++i) result = result * 10 + value[offset + i] - '0';
+        return result;
+    };
+    const auto date = std::chrono::year{number(0, 4)} /
+        std::chrono::month{static_cast<unsigned>(number(5, 2))} /
+        std::chrono::day{static_cast<unsigned>(number(8, 2))};
+    return date.ok() && number(11, 2) < 24 && number(14, 2) < 60 && number(17, 2) < 60;
+}
+
 std::string currentTimestamp()
 {
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -325,6 +357,8 @@ public:
         }
         try
         {
+            check(sqlite3_create_function_v2(db, "humming_uuid_time", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                             nullptr, uuidTimestampSql, nullptr, nullptr, nullptr), db);
             sqlite3_busy_timeout(db, 5000);
             exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
             Transaction transaction(db);
@@ -795,6 +829,101 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
         auto ordinal = preceding.integer(0) + 1;
         for (std::size_t i = 0; i < page.measures.size(); ++i)
             page.ordinals.push_back(ordinal++);
+    }
+    transaction.commit();
+    return page;
+}
+
+MemoWindow ScoreStream::listMemoWindow(std::int64_t fromIndex, std::size_t limit,
+                                       const std::optional<std::string>& aroundMeasureId,
+                                       const std::optional<std::string>& dayStart,
+                                       const std::optional<std::string>& dayEnd)
+{
+    if (fromIndex < 1 || limit == 0 || limit > 1000 || dayStart.has_value() != dayEnd.has_value() ||
+        (dayStart && (!validUtcTimestamp(*dayStart) || !validUtcTimestamp(*dayEnd) ||
+                      *dayStart >= *dayEnd)) || (aroundMeasureId && dayStart))
+        throw ScoreError("InvalidArgument", "invalid memo window");
+    std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
+    MemoWindow page;
+    page.revision = impl->revision();
+    page.startIndex = fromIndex;
+    if (impl->hasMeasureMemo)
+    {
+        Statement count(impl->db, "SELECT count(*) FROM measures WHERE memo IS NOT NULL AND memo<>''");
+        count.step();
+        page.totalCount = count.integer(0);
+        const std::string timestamp = impl->hasMeasureTimestamps
+            ? "COALESCE(updated_at,created_at,humming_uuid_time(id))"
+            : "humming_uuid_time(id)";
+        std::optional<std::pair<std::string, Key>> anchor;
+        if (aroundMeasureId)
+        {
+            const auto sql = "SELECT " + timestamp +
+                ",order_key FROM measures WHERE memo IS NOT NULL AND memo<>'' AND id=?";
+            Statement target(impl->db, sql.c_str());
+            target.text(1, *aroundMeasureId);
+            if (target.step()) anchor = {{target.text(0), target.integer(1)}};
+        }
+        else if (dayStart)
+        {
+            const auto sql = "SELECT " + timestamp +
+                ",order_key FROM measures WHERE memo IS NOT NULL AND memo<>'' AND " +
+                timestamp + ">=? AND " + timestamp + "<? ORDER BY " + timestamp + ",order_key LIMIT 1";
+            Statement target(impl->db, sql.c_str());
+            target.text(1, *dayStart);
+            target.text(2, *dayEnd);
+            if (target.step()) anchor = {{target.text(0), target.integer(1)}};
+            if (!anchor)
+            {
+                const auto previousSql = "SELECT " + timestamp +
+                    ",order_key FROM measures WHERE memo IS NOT NULL AND memo<>'' AND " +
+                    timestamp + "<? ORDER BY " + timestamp + " DESC,order_key DESC LIMIT 1";
+                Statement previous(impl->db, previousSql.c_str());
+                previous.text(1, *dayStart);
+                if (previous.step()) anchor = {{previous.text(0), previous.integer(1)}};
+            }
+            if (!anchor && page.totalCount)
+            {
+                const auto firstSql = "SELECT " + timestamp +
+                    ",order_key FROM measures WHERE memo IS NOT NULL AND memo<>'' ORDER BY " +
+                    timestamp + ",order_key LIMIT 1";
+                Statement first(impl->db, firstSql.c_str());
+                if (first.step()) anchor = {{first.text(0), first.integer(1)}};
+            }
+        }
+        if (anchor)
+        {
+            const auto rankSql = "SELECT count(*) FROM measures WHERE memo IS NOT NULL AND memo<>'' AND (" +
+                timestamp + "<? OR (" + timestamp + "=? AND order_key<?))";
+            Statement rank(impl->db, rankSql.c_str());
+            rank.text(1, anchor->first);
+            rank.text(2, anchor->first);
+            rank.integer(3, anchor->second);
+            rank.step();
+            page.anchorIndex = rank.integer(0) + 1;
+            page.startIndex = std::max<Key>(1, *page.anchorIndex - static_cast<Key>(limit / 2));
+        }
+        const auto sql = "SELECT id,order_key FROM measures WHERE memo IS NOT NULL AND memo<>'' ORDER BY " + timestamp +
+            ",order_key LIMIT ? OFFSET ?";
+        Statement q(impl->db, sql.c_str());
+        q.integer(1, static_cast<Key>(limit));
+        q.integer(2, page.startIndex - 1);
+        while (q.step())
+        {
+            const auto id = q.text(0);
+            const auto detailsSql = "SELECT " + impl->measureColumns(true) + " FROM measures WHERE id=?";
+            Statement details(impl->db, detailsSql.c_str());
+            details.text(1, id);
+            if (!details.step()) throw ScoreError("StorageError", "memo disappeared during snapshot");
+            const auto [createdAt, updatedAt] = impl->measureTimestamps(id, details);
+            page.measures.push_back({id, keyString(q.integer(1)), MeasureData{},
+                                     createdAt, updatedAt, impl->measureMemo(details)});
+            Statement ordinal(impl->db, "SELECT count(*) FROM measures WHERE order_key<?");
+            ordinal.integer(1, q.integer(1));
+            ordinal.step();
+            page.ordinals.push_back(ordinal.integer(0) + 1);
+        }
     }
     transaction.commit();
     return page;

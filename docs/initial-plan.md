@@ -201,7 +201,7 @@ Strum Keyの既定値は、C2が全弦ダウン、C#2が全弦アップ、D2とD
 MCPとローカルAPIは同じ型付きコマンドを公開し、`ScoreStream` とテンポマップの操作を呼び出すこと。外部入力はアダプターで型と範囲を検証してから渡し、書き込み成功時は対象データの新しいリビジョンを返すこと。
 
 ### 参照
-`getPlaybackStatus()` は再生状態、再生位置、`ScoreStream` のリビジョンと、後述の未解除の非同期再生エラー `lastError` を返す。`listMeasures` は `orderKey` の排他的カーソルの前後、または全譜面の1始まり番号から楽譜順に範囲を返す。各小節の全譜面番号と同一スナップショットのrevision、総数を含める。メタデータのみの読取りと、表示範囲外から継続するノートの読取りもサポートする。具体的な引数と結果は[読取り契約](score-stream-contract.md#読取りテンポ再生コマンド)に従う。`getMeasure(measureId)` は指定小節の拍子とノートを取得する。`getTempoMap()` と `getNotationCapabilities()` はテンポ情報、利用可能なコード記号、単音記譜の音域、奏法を返すこと。MIDIノート番号などの楽器固有値は記譜能力として公開しないこと。
+`getPlaybackStatus()` は再生状態、再生位置、`ScoreStream` のリビジョンと、後述の未解除の非同期再生エラー `lastError` を返す。`listMeasures` は `orderKey` の排他的カーソルの前後、または全譜面の1始まり番号から楽譜順に範囲を返す。各小節の全譜面番号と同一スナップショットのrevision、総数を含める。`listMemoWindow` は更新日時順の有界なメモ範囲と全譜面番号を返す。メタデータのみの読取りと、表示範囲外から継続するノートの読取りもサポートする。具体的な引数と結果は[読取り契約](score-stream-contract.md#読取りテンポ再生コマンド)に従う。`getMeasure(measureId)` は指定小節の拍子とノートを取得する。`getTempoMap()` と `getNotationCapabilities()` はテンポ情報、利用可能なコード記号、単音記譜の音域、奏法を返すこと。MIDIノート番号などの楽器固有値は記譜能力として公開しないこと。
 
 ### 楽譜編集
 `applyScoreBatch(operations, expectedRevision, memo?)` は複数の `measureId` を対象とする操作を一括適用する。

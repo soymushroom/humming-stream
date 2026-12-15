@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ScoreApi, ScoreApiError, isPlaybackStatus } from "./api";
+import { ScoreApi, ScoreApiError, isPlaybackStatus, type MemoWindowAnchor } from "./api";
 import { PcmClient, type PcmState } from "../../web-audio/src/pcm-client.js";
 import workletUrl from "../../web-audio/src/pcm-worklet.js?worker&url";
 import { MemoTimeline } from "./MemoTimeline";
@@ -52,7 +52,6 @@ function App() {
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
   const [measures, setMeasures] = useState<Measure[]>([]);
-  const [memoSummaries, setMemoSummaries] = useState<MeasureSummary[]>([]);
   const [continuations, setContinuations] = useState<{ id: string; notes: MeasureNote[] } | null>(
     null,
   );
@@ -98,6 +97,7 @@ function App() {
   } | null>(null);
   const lastPlaybackMeasureIdRef = useRef<string | null>(null);
   const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
+  const lastMemoRevisionRef = useRef<number | null>(null);
   const currentMeasureIndex = useMemo(() => {
     if (status?.position) {
       const found = measures.findIndex((measure) => measure.id === status.position?.measureId);
@@ -105,7 +105,6 @@ function App() {
     }
     return -1;
   }, [measures, status?.position]);
-  const currentMeasure = currentMeasureIndex >= 0 ? measures[currentMeasureIndex] : null;
   const noteSegmentsByMeasure = useMemo(
     () =>
       noteSegments(
@@ -145,48 +144,57 @@ function App() {
   }, [pcmState]);
 
   useEffect(() => {
-    if (!connected || !ready) return;
-
-    if (!currentMeasure) return;
-    if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
-      lastPlaybackMeasureIdRef.current = currentMeasure.id;
+    if (!connected || !ready || scoreRevision === null || !status?.position) return;
+    const id = status.position.measureId;
+    if (
+      status?.state === "Stopped" &&
+      lastPlaybackStateRef.current !== null &&
+      lastPlaybackStateRef.current !== "Stopped"
+    ) {
+      lastPlaybackMeasureIdRef.current = id;
       lastPlaybackStateRef.current = status.state;
       return;
     }
-    const previousMeasureId = lastPlaybackMeasureIdRef.current;
-    const previousIndex = previousMeasureId
-      ? measures.findIndex((measure) => measure.id === previousMeasureId)
-      : -1;
-    const currentIndex = currentMeasureIndex;
-    let memoMeasure: Measure | null = null;
-    if (previousIndex < 0 || previousIndex === currentIndex) {
-      memoMeasure = currentMeasure.memo ? currentMeasure : null;
-    } else {
-      const step = currentIndex > previousIndex ? 1 : -1;
-      for (let index = previousIndex + step; index !== currentIndex + step; index += step) {
-        const measure = measures[index];
-        if (measure?.memo) memoMeasure = measure;
-      }
-    }
-    lastPlaybackMeasureIdRef.current = currentMeasure.id;
-    lastPlaybackStateRef.current = status?.state ?? null;
-    if (memoMeasure?.memo) {
-      const next = {
-        sourceMeasureId: memoMeasure.id,
-        text: memoMeasure.memo,
-        createdAt: memoMeasure.createdAt,
-        updatedAt: memoMeasure.updatedAt,
-      };
-      setDisplayedMemo((previous) =>
-        previous?.sourceMeasureId === next.sourceMeasureId &&
-        previous.text === next.text &&
-        previous.createdAt === next.createdAt &&
-        previous.updatedAt === next.updatedAt
-          ? previous
-          : next,
-      );
-    }
-  }, [connected, currentMeasure, currentMeasureIndex, measures, ready, status?.state]);
+    lastPlaybackStateRef.current = status.state;
+    if (lastPlaybackMeasureIdRef.current === id && lastMemoRevisionRef.current === scoreRevision)
+      return;
+    let active = true;
+    void apiRef
+      .current!.listMemoWindow({ aroundMeasureId: id }, 1, scoreRevision)
+      .then((page) => {
+        if (!active) return;
+        lastPlaybackMeasureIdRef.current = id;
+        lastMemoRevisionRef.current = scoreRevision;
+        const measure = page.anchorIndex ? page.measures[0] : null;
+        if (measure?.memo) {
+          setDisplayedMemo({
+            sourceMeasureId: measure.id,
+            text: measure.memo,
+            createdAt: measure.createdAt,
+            updatedAt: measure.updatedAt,
+          });
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
+          setScoreRevision(null);
+        else setError(cause instanceof Error ? cause.message : "メモを取得できません");
+      });
+    return () => {
+      active = false;
+    };
+  }, [connected, ready, scoreRevision, status?.position?.measureId, status?.state]);
+
+  const loadMemoWindow = useCallback(
+    (anchor: MemoWindowAnchor, limit: number, revision: number) =>
+      apiRef.current!.listMemoWindow(anchor, limit, revision),
+    [],
+  );
+  const memoLoadError = useCallback((cause: unknown) => {
+    if (cause instanceof ScoreApiError && cause.code === "RevisionConflict") setScoreRevision(null);
+    else setError(cause instanceof Error ? cause.message : "メモを取得できません");
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     const api = apiRef.current;
@@ -235,10 +243,10 @@ function App() {
       setReady(false);
       setStatus(null);
       setMeasures([]);
-      setMemoSummaries([]);
       setDisplayedMemo(null);
       lastPlaybackMeasureIdRef.current = null;
       lastPlaybackStateRef.current = null;
+      lastMemoRevisionRef.current = null;
       setTotalCount(0);
       setScoreRevision(null);
       return;
@@ -360,25 +368,6 @@ function App() {
       active = false;
     };
   }, [connected, ready, scoreRevision, measures[0]?.id]);
-
-  useEffect(() => {
-    if (!connected || !ready || scoreRevision === null) return;
-    let active = true;
-    void apiRef
-      .current!.listMemoSummaries(scoreRevision)
-      .then((summaries) => {
-        if (active) setMemoSummaries(summaries);
-      })
-      .catch((cause: unknown) => {
-        if (!active) return;
-        if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
-          setScoreRevision(null);
-        else setError(cause instanceof Error ? cause.message : "メモを取得できません");
-      });
-    return () => {
-      active = false;
-    };
-  }, [connected, ready, scoreRevision]);
 
   useEffect(() => {
     if (!connected || !ready) return;
@@ -637,8 +626,10 @@ function App() {
   return (
     <main className="h-dvh bg-body text-primary">
       <MemoTimeline
-        measures={memoSummaries}
-        playbackMemo={displayedMemo?.text}
+        revision={connected && ready ? scoreRevision : null}
+        loadWindow={loadMemoWindow}
+        onLoadError={memoLoadError}
+        playbackMemo={displayedMemo}
         onSelect={seekToMemo}
       >
         <div className="score-stage flex h-full min-h-0 min-w-0 flex-col">

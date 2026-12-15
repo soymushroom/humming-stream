@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
+import { memoWindow } from "./memo-fixture.mjs";
 
 const measures = Array.from({ length: 100 }, (_, index) => ({
   id: `00000000-0000-7000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -42,7 +43,9 @@ server.on("connection", (socket) =>
     const command = JSON.parse(raw.toString());
     state.commands.push(command);
     let response = {};
-    if (command.type === "listMeasures") {
+    if (command.type === "listMemoWindow") {
+      response = memoWindow(measures, command, state.revision);
+    } else if (command.type === "listMeasures") {
       if (state.bumpOnStartLookup && command.fromOrdinal === 1 && !command.summaryOnly) {
         state.bumpOnStartLookup = false;
         state.revision++;

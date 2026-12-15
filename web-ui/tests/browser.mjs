@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
+import { memoWindow } from "./memo-fixture.mjs";
 
 const measures = Array.from({ length: 12 }, (_, index) => ({
   id: `m-${String(index + 1).padStart(2, "0")}`,
@@ -17,7 +18,9 @@ const measures = Array.from({ length: 12 }, (_, index) => ({
       }
     : index === 5
       ? { memo: "Second memo", updatedAt: "2026-01-02T12:00:00.000Z" }
-      : {}),
+      : index === 8
+        ? { memo: "Later memo" }
+        : {}),
   timeSignature: "4/4",
   notes:
     index === 0
@@ -59,6 +62,9 @@ server.on("connection", (socket) => {
     state.commands.push(command);
     const reply = (value) => socket.send(JSON.stringify(value));
     switch (command.type) {
+      case "listMemoWindow":
+        reply(memoWindow(measures, command, state.playback.revision));
+        break;
       case "subscribePcm":
         state.pcmSocket = socket;
         reply({ type: "pcmSubscription", ok: true });
@@ -228,6 +234,7 @@ try {
     executablePath: chromePath,
     headless: true,
     viewport: { width: 1280, height: 800 },
+    timezoneId: "Asia/Tokyo",
     args: ["--mute-audio", "--no-first-run", "--no-default-browser-check"],
   });
   const page = await browser.newPage();
@@ -262,8 +269,36 @@ try {
     await page
       .locator(".memo-list [data-memo-id]")
       .evaluateAll((items) => items.map((item) => item.dataset.memoId)),
-    ["m-02", "m-06"],
+    ["m-02", "m-06", "m-09"],
   );
+  assert.equal(await page.locator('[data-memo-id="m-02"] strong').innerText(), "2 · m-02");
+  state.playback = {
+    ...state.playback,
+    state: "Playing",
+    position: { measureId: "m-06", beatOffset: "0/1" },
+  };
+  await page.waitForFunction(
+    () => document.querySelector('[data-memo-id="m-06"]')?.getAttribute("aria-pressed") === "true",
+  );
+  assert.equal(
+    await page.locator(".memo-reader").innerText(),
+    "m-06\n2026/01/01 09:00\n2026/01/02 21:00\nSecond memo",
+  );
+  state.playback = {
+    ...state.playback,
+    position: { measureId: "m-07", beatOffset: "0/1" },
+  };
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-measure-id="m-07"]')?.getAttribute("data-current") === "true",
+  );
+  assert.equal(await page.locator('[data-memo-id="m-06"]').getAttribute("aria-pressed"), "true");
+  state.playback = { ...state.playback, state: "Stopped", position: null };
+  await page.waitForFunction(() => !document.querySelector('[aria-label="再生"]').disabled);
+  await page.locator("#score-canvas").evaluate((element) => {
+    element.scrollLeft = 0;
+  });
+  await page.locator('[data-measure-id="m-02"]').waitFor();
   assert.equal(
     await page.locator('[data-measure-id="m-02"] [data-continues-from-previous="true"]').count(),
     1,
@@ -333,11 +368,31 @@ try {
     position: { measureId: "m-02", beatOffset: "0/1" },
   });
   assert.equal(await page.locator(".memo-reader h1").innerText(), "Memo heading");
+  assert.equal(
+    await page.locator(".memo-reader header").innerText(),
+    "m-02\n2026/01/01 09:00\n2026/01/02 21:00",
+  );
   assert.equal(await page.locator(".memo-reader li").innerText(), "item");
   assert.equal(await page.locator(".memo-reader table td").count(), 2);
   assert.equal(await page.locator(".memo-reader script").count(), 0);
   assert.equal(await page.evaluate(() => window.memoAttack), undefined);
   assert.equal(await page.locator('.memo-reader a[href^="javascript:"]').count(), 0);
+  await page.locator(".memo-list").evaluate((list) => {
+    list.style.flex = "0 0 60px";
+    list.scrollTop = 0;
+  });
+  await page.locator('.memo-calendar button[data-date="2026-01-04"]').click();
+  const distances = await page.locator(".memo-list").evaluate((list) => {
+    const top = list.getBoundingClientRect().top;
+    return ["m-06", "m-09"].map((id) =>
+      Math.abs(list.querySelector(`[data-memo-id="${id}"]`).getBoundingClientRect().top - top),
+    );
+  });
+  assert.ok(distances[0] < distances[1], "empty day scrolls to nearest earlier memo");
+  assert.equal(await page.locator(".memo-reader h1").innerText(), "Memo heading");
+  await page.locator(".memo-list").evaluate((list) => {
+    list.style.flex = "";
+  });
   const seekCount = state.commands.filter((command) => command.type === "seekPlayback").length;
   await page
     .locator('.memo-calendar [role="gridcell"] button:not([aria-disabled="true"])')

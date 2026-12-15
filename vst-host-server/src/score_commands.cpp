@@ -264,6 +264,33 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "revision", integer(page.revision));
             put(result, "totalCount", integer(page.totalCount));
         }
+        else if (type == "listMemoWindow")
+        {
+            fields(command, {"type", "fromIndex", "aroundMeasureId", "dayStart", "dayEnd", "limit"});
+            const auto limit = numberInteger(property(command, "limit"));
+            const auto* obj = command.getDynamicObject();
+            const auto has = [&](const char* name) { return obj->hasProperty(name); };
+            const auto fromIndex = has("fromIndex") ? numberInteger(property(command, "fromIndex")) : 1;
+            const auto around = has("aroundMeasureId") ? std::optional<std::string>(string(property(command, "aroundMeasureId"))) : std::nullopt;
+            const auto dayStart = has("dayStart") ? std::optional<std::string>(string(property(command, "dayStart"))) : std::nullopt;
+            const auto dayEnd = has("dayEnd") ? std::optional<std::string>(string(property(command, "dayEnd"))) : std::nullopt;
+            if ((has("fromIndex") && (around || dayStart || dayEnd)) || (around && (dayStart || dayEnd)))
+                throw ScoreError("InvalidArgument", "conflicting memo window anchors");
+            if (limit < 1 || limit > 1000) throw ScoreError("InvalidArgument", "invalid limit");
+            const auto page = stream.listMemoWindow(fromIndex, static_cast<std::size_t>(limit), around, dayStart, dayEnd);
+            A list;
+            for (std::size_t i = 0; i < page.measures.size(); ++i)
+            {
+                auto measure = measureSummaryJson(page.measures[i]);
+                put(measure, "ordinal", integer(page.ordinals[i]));
+                list.add(measure);
+            }
+            put(result, "measures", V(list));
+            put(result, "revision", integer(page.revision));
+            put(result, "totalCount", integer(page.totalCount));
+            put(result, "startIndex", integer(page.startIndex));
+            put(result, "anchorIndex", page.anchorIndex ? integer(*page.anchorIndex) : V());
+        }
         else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
         {
             if (type == "applyScoreBatch") fields(command, {"type", "operations", "expectedRevision", "memo"});
