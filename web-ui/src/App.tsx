@@ -6,8 +6,6 @@ import { MemoTimeline } from "./MemoTimeline";
 import {
   articulationMark,
   beatsPerMeasure,
-  compare,
-  fraction,
   noteSegments,
   pitchLane,
   ratio,
@@ -59,14 +57,6 @@ function App() {
   const [scoreRevision, setScoreRevision] = useState<number | null>(null);
   const [status, setStatus] = useState<PlaybackStatus | null>(null);
   const [playbackNotice, setPlaybackNotice] = useState("");
-  const [bpm, setBpm] = useState<number | null>(null);
-  const [tempoPoints, setTempoPoints] = useState<
-    Array<{
-      position: PlaybackPosition;
-      bpm: number;
-    }>
-  >([]);
-  const [bpmInput, setBpmInput] = useState("");
   const [zoom, setZoom] = useState(1);
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [following, setFollowing] = useState(true);
@@ -103,7 +93,6 @@ function App() {
     return -1;
   }, [measures, status?.position]);
   const currentMeasure = currentMeasureIndex >= 0 ? measures[currentMeasureIndex] : null;
-  const currentPosition = status?.position ?? null;
   const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
   const formatLocalDateTime = (value: string) =>
     new Intl.DateTimeFormat(undefined, {
@@ -170,32 +159,6 @@ function App() {
     }
   }, [connected, currentMeasure, currentMeasureIndex, measures, ready, status?.state]);
 
-  const effectiveBpm = useMemo(() => {
-    if (bpm === null || !currentPosition) return bpm;
-    const positionIndex = measures.findIndex((measure) => measure.id === currentPosition.measureId);
-    if (positionIndex < 0) return bpm;
-    let result = bpm;
-    let selectedIndex = -1;
-    let selectedOffset = { numerator: 0n, denominator: 1n };
-    for (const point of tempoPoints) {
-      const pointIndex = measures.findIndex((measure) => measure.id === point.position.measureId);
-      if (pointIndex < 0 || pointIndex > positionIndex) continue;
-      const offset = fraction(point.position.beatOffset);
-      const isBeforeCurrent =
-        pointIndex < positionIndex ||
-        (pointIndex === positionIndex &&
-          compare(offset, fraction(currentPosition.beatOffset)) <= 0);
-      const isAfterSelected =
-        pointIndex > selectedIndex ||
-        (pointIndex === selectedIndex && compare(offset, selectedOffset) > 0);
-      if (isBeforeCurrent && isAfterSelected) {
-        result = point.bpm;
-        selectedIndex = pointIndex;
-        selectedOffset = offset;
-      }
-    }
-    return result;
-  }, [bpm, currentPosition, measures, tempoPoints]);
   const measureWidth = Math.round(228 * zoom);
   const rowCapacity =
     zoom <= WRAP_ZOOM_THRESHOLD && canvasWidth > 0
@@ -243,8 +206,6 @@ function App() {
       setStatus(null);
       setMeasures([]);
       setScoreRevision(null);
-      setBpm(null);
-      setTempoPoints([]);
       return;
     }
     if (scoreRevision !== null && (!status || scoreRevision === status.revision)) return;
@@ -289,9 +250,6 @@ function App() {
         if (!active) return;
         setMeasures(score);
         setScoreRevision(tempo.revision as number);
-        setBpm(tempo.defaultBpm);
-        setBpmInput((value) => value || String(tempo.defaultBpm));
-        setTempoPoints(tempo.points as Array<{ position: PlaybackPosition; bpm: number }>);
         setStatus(playback);
         setPlaybackNotice(playback ? "" : "再生エンジン未提供");
         setReady(true);
@@ -308,32 +266,6 @@ function App() {
       active = false;
     };
   }, [connected, scoreRevision, status?.revision]);
-
-  useEffect(() => {
-    if (!connected || !ready || !status) return;
-    let active = true;
-    void apiRef
-      .current!.send("getTempoMap")
-      .then((response) => {
-        if (!active) return;
-        if (typeof response.defaultBpm === "number") setBpm(response.defaultBpm);
-        if (Array.isArray(response.points)) {
-          setTempoPoints(response.points as Array<{ position: PlaybackPosition; bpm: number }>);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : "テンポを取得できません");
-      });
-    return () => {
-      active = false;
-    };
-  }, [
-    connected,
-    ready,
-    status?.position?.beatOffset,
-    status?.position?.measureId,
-    status?.revision,
-  ]);
 
   useEffect(() => {
     if (!connected || !ready) return;
@@ -467,34 +399,6 @@ function App() {
     [run],
   );
 
-  const applyTempo = useCallback(() => {
-    const value = Number(bpmInput);
-    if (!Number.isFinite(value) || value <= 0) {
-      setError("BPMは正の数値を入力してください");
-      return;
-    }
-    void run(async () => {
-      const api = apiRef.current!;
-      let revision = status?.revision;
-      if (revision === undefined) {
-        const fresh = await api.send("getPlaybackStatus");
-        if (!isPlaybackStatus(fresh)) throw new ScoreApiError("Invalid getPlaybackStatus response");
-        setStatus(fresh);
-        revision = fresh.revision;
-      }
-      try {
-        await api.send("setPlaybackTempo", { bpm: value, expectedRevision: revision });
-      } catch (cause) {
-        if (!(cause instanceof ScoreApiError) || cause.code !== "RevisionConflict") throw cause;
-        const fresh = await api.send("getPlaybackStatus");
-        if (!isPlaybackStatus(fresh)) throw new ScoreApiError("Invalid getPlaybackStatus response");
-        setStatus(fresh);
-        await api.send("setPlaybackTempo", { bpm: value, expectedRevision: fresh.revision });
-      }
-      setBpm(value);
-    });
-  }, [bpmInput, refreshStatus, run, status?.revision]);
-
   const setZoomBy = useCallback((amount: number) => {
     setZoom((current) =>
       Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((current + amount) * 100) / 100)),
@@ -610,10 +514,6 @@ function App() {
         <div className="summary-item">
           <span className="summary-label">MEASURE</span>
           <strong>{measureLabel(currentMeasureIndex, measures.length)}</strong>
-        </div>
-        <div className="summary-item">
-          <span className="summary-label">TEMPO</span>
-          <strong>{effectiveBpm === null ? "—" : `${effectiveBpm} BPM`}</strong>
         </div>
         <div className="summary-item">
           <span className="summary-label">MEASURES</span>
@@ -935,31 +835,6 @@ function App() {
                   ))}
                 </div>
               </div>
-
-              <form
-                className="tempo-control"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  applyTempo();
-                }}
-              >
-                <label htmlFor="bpm-input">BPM</label>
-                <input
-                  id="bpm-input"
-                  aria-label="テンポ BPM"
-                  type="number"
-                  min="0"
-                  step="any"
-                  inputMode="decimal"
-                  value={bpmInput}
-                  disabled={!controlsEnabled}
-                  aria-invalid={Boolean(error && error.includes("BPM"))}
-                  onChange={(event) => setBpmInput(event.target.value)}
-                />
-                <button type="submit" aria-label="テンポを適用" disabled={!controlsEnabled}>
-                  適用
-                </button>
-              </form>
 
               <div className="dock-meta">
                 <strong className="dock-state">

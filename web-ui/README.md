@@ -31,9 +31,10 @@ lockfile. From the repository root, `vp run build` builds the UI and the
 Windows VST host Release; `vp run build` in this directory builds only the UI.
 The default endpoint is
 `ws://127.0.0.1:8765`; it can be overridden with `window.__SCORE_WS_URL__`
-before the app loads. The UI only reads measures and sends playback/tempo
-commands and has independent controls for PCM audio; it does not edit the score
-or send MIDI. Enabling audio requires a user gesture and a 48 kHz AudioWorklet.
+before the app loads. The UI only reads measures and sends playback commands
+and has independent controls for PCM audio; it does not edit the score, change
+tempo, or send MIDI. Enabling audio requires a user gesture and a 48 kHz
+AudioWorklet.
 
 The VST host provides playback status and control when started with `--serve`.
 The separate score-only server reports `PlaybackUnavailable` instead. In that

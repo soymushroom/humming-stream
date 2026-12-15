@@ -343,6 +343,7 @@ try {
     window.__SCORE_WS_URL__ = url;
   }, `ws://127.0.0.1:${apiPort}`);
   await loadingPage.goto(`http://127.0.0.1:${webPort}`);
+  assert.equal(await loadingPage.getByRole("spinbutton", { name: "テンポ BPM" }).count(), 0);
   await loadingPage.getByText("停止中", { exact: true }).waitFor();
   const loadingDock = loadingPage.getByRole("region", { name: "再生操作" });
   assert.equal(await loadingDock.getByText("再生状態: 停止中", { exact: true }).count(), 1);
@@ -745,7 +746,7 @@ try {
   assert.equal(await page.getByLabel("Play Key noise").count(), 1);
   assert.equal(await page.getByLabel("コード C shape1", { exact: true }).count(), 1);
   assert.equal(await page.locator(".score-row").count(), 1);
-  assert.equal(await page.getByText("96 BPM").count(), 1);
+  assert.equal(await page.getByText("96 BPM").count(), 0);
   assert.equal(
     await page.getByRole("button", { name: "再生", exact: true }).getAttribute("aria-label"),
     "再生",
@@ -1124,43 +1125,11 @@ try {
     "notes are not highlighted according to playback progress",
   );
 
-  const commandsBeforeTyping = state.commands.length;
-  const bpmInput = page.getByRole("spinbutton", { name: "テンポ BPM" });
-  await bpmInput.fill("0");
-  await bpmInput.press("Enter");
   assert.equal(
-    state.commands
-      .slice(commandsBeforeTyping)
-      .filter((command) => command.type === "setPlaybackTempo").length,
+    state.commands.filter((command) => command.type === "setPlaybackTempo").length,
     0,
-    "a non-positive BPM is rejected before it reaches the API",
+    "the player never changes tempo",
   );
-  await bpmInput.fill("112.5");
-  assert.equal(
-    state.commands
-      .slice(commandsBeforeTyping)
-      .filter((command) => command.type === "setPlaybackTempo").length,
-    0,
-    "typing alone never sends a tempo command",
-  );
-  const revisionBeforeTempo = state.playback.revision;
-  state.staleNextTempo = true;
-  await bpmInput.press("Enter");
-  await page.getByText("112.5 BPM").waitFor();
-  const tempoWrites = state.commands.filter((command) => command.type === "setPlaybackTempo");
-  assert.equal(tempoWrites.at(-2).bpm, 112.5);
-  assert.equal(tempoWrites.at(-2).expectedRevision, revisionBeforeTempo);
-  assert.equal(tempoWrites.at(-1).bpm, 112.5);
-  assert.equal(tempoWrites.at(-1).expectedRevision, 7);
-  const staleWriteIndex = state.commands.lastIndexOf(tempoWrites.at(-2));
-  const retryIndex = state.commands.lastIndexOf(tempoWrites.at(-1));
-  assert.ok(
-    state.commands
-      .slice(staleWriteIndex + 1, retryIndex)
-      .some((command) => command.type === "getPlaybackStatus"),
-    "a stale revision triggers a fresh status read before the retry",
-  );
-  assert.ok(tempoWrites.every((command) => !("requestId" in command)));
 
   state.playback = {
     state: "WaitingForData",
@@ -1305,7 +1274,7 @@ try {
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), true);
   assert.deepEqual(browserErrors, [], `browser runtime errors: ${browserErrors.join("; ")}`);
   console.log(
-    "Browser UI tests passed: API normalization, note continuation, controls, keyboard, wrapping, follow, tempo conflict.",
+    "Browser UI tests passed: API normalization, note continuation, controls, keyboard, wrapping and follow.",
   );
 } finally {
   await browser?.close();
