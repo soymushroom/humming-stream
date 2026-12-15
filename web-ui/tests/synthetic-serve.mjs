@@ -172,6 +172,16 @@ try {
     const original = AudioWorkletNode.prototype.connect;
     window.__pcmPeak = 0;
     window.__pcmLastNonzero = performance.now();
+    window.__pcmPackets = 0;
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", (event) => {
+          if (typeof event.data !== "string") window.__pcmPackets++;
+        });
+      }
+    };
     AudioWorkletNode.prototype.connect = function (destination) {
       const splitter = this.context.createChannelSplitter(2);
       const analyser = this.context.createAnalyser();
@@ -198,7 +208,8 @@ try {
   await page.goto("http://127.0.0.1:5173/");
   await page.locator(".measure[data-measure-id]").nth(11).waitFor();
   await page.getByRole("button", { name: "音声を有効化" }).click();
-  await page.getByText("音声: PCM受信中").waitFor();
+  await page.getByRole("button", { name: "音声を切断" }).waitFor();
+  await page.waitForFunction(() => window.__pcmPackets > 0);
   const second = new WebSocket("ws://127.0.0.1:8765");
   await new Promise((resolve, reject) => {
     second.once("error", reject);
@@ -214,13 +225,15 @@ try {
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await page.waitForFunction(() => window.__pcmPeak >= 0.24, null, { timeout: 15000 });
   await page.getByRole("button", { name: "音声を切断" }).click();
-  await page.getByText("音声: 切断中").waitFor();
+  await page.getByRole("button", { name: "音声を有効化" }).waitFor();
   assert.equal((await call("getPlaybackStatus")).state, "Playing");
+  const packetsBeforeRestart = await page.evaluate(() => window.__pcmPackets);
   await page.getByRole("button", { name: "音声を有効化" }).click();
-  await page.getByText("音声: PCM受信中").waitFor();
+  await page.getByRole("button", { name: "音声を切断" }).waitFor();
+  await page.waitForFunction((previous) => window.__pcmPackets > previous, packetsBeforeRestart);
   await page.getByRole("button", { name: "停止", exact: true }).click();
-  await page.getByText("停止中", { exact: true }).waitFor();
-  await page.getByText("音声: PCM受信中").waitFor();
+  await waitFor(async () => (await call("getPlaybackStatus")).state === "Stopped", "stopped");
+  await page.getByRole("button", { name: "音声を切断" }).waitFor();
   await page.waitForFunction(
     () => window.__pcmCurrent === 0 && performance.now() - window.__pcmLastNonzero > 600,
     null,
@@ -240,8 +253,8 @@ try {
     console.error(
       "Audio status:",
       await page
-        .locator(".audio-controls")
-        .innerText()
+        .locator('button[aria-label^="音声を"]')
+        .getAttribute("aria-label")
         .catch(() => "unavailable"),
     );
     console.error(

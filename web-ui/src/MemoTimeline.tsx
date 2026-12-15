@@ -7,8 +7,8 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
+import { Markdown } from "@astryxdesign/core/Markdown";
 import type { Measure } from "./model";
 
 type ResizeBoundary = "timeline" | "reader";
@@ -24,9 +24,9 @@ const TIMELINE_MIN_WIDTH = 240;
 const READER_MIN_WIDTH = 320;
 const RESIZER_WIDTH = 8;
 
-function localDate(date: Date): string {
+function localDate(date: Date): ISODateString {
   const pad = (number: number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` as ISODateString;
 }
 
 export function MemoTimeline({
@@ -40,8 +40,8 @@ export function MemoTimeline({
   children: ReactNode;
   onSelect?: (measure: Measure) => void;
 }) {
-  const [month, setMonth] = useState(() => localDate(new Date()).slice(0, 7));
-  const [day, setDay] = useState<string | null>(null);
+  const [day, setDay] = useState(() => localDate(new Date()));
+  const [focusDate, setFocusDate] = useState(day);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [timelineWidth, setTimelineWidth] = useState(300);
   const [readerWidth, setReaderWidth] = useState(500);
@@ -62,9 +62,6 @@ export function MemoTimeline({
   );
   const selected = memos.find(({ measure }) => measure.id === selectedId);
   const readerMemo = selected?.measure.memo ?? playbackMemo;
-  const [year, monthNumber] = month.split("-").map(Number);
-  const firstWeekday = new Date(year, monthNumber - 1, 1).getDay();
-  const daysInMonth = new Date(year, monthNumber, 0).getDate();
   const horizontalOverflow =
     workspaceWidth > 0 &&
     workspaceWidth > (workspaceRef.current?.parentElement?.clientWidth ?? workspaceWidth);
@@ -153,8 +150,9 @@ export function MemoTimeline({
     }
   }
 
-  function chooseDay(date: string) {
+  function chooseDay(date: ISODateString) {
     setDay(date);
+    setFocusDate(date);
     const list = listRef.current;
     if (!list) return;
     const target = memos.find(({ measure }) => localDate(new Date(measure.updatedAt)) >= date);
@@ -169,82 +167,61 @@ export function MemoTimeline({
   }
 
   return (
-    <div className="workspace-viewport" role="region" aria-label="ノート・楽譜・Markdownの3カラム">
+    <div
+      className="workspace-viewport h-dvh w-full overflow-x-auto"
+      role="region"
+      aria-label="ノート・楽譜・Markdownの3カラム"
+    >
       <div
-        className="workspace"
+        className="workspace grid h-full min-h-0 min-w-[936px]"
         ref={workspaceRef}
-        style={
-          {
-            "--timeline-width": `${timelineWidth}px`,
-            "--reader-width": `${readerWidth}px`,
-          } as React.CSSProperties
-        }
+        style={{
+          width: `max(100%, ${timelineWidth + readerWidth + 376}px)`,
+          gridTemplateColumns: `${timelineWidth}px 8px minmax(360px, 1fr) 8px ${readerWidth}px`,
+        }}
       >
-        <section className="memo-timeline" aria-label="生成メモのタイムライン">
-          <div className="memo-calendar">
-            <label>
-              月
-              <input
-                aria-label="カレンダーの月"
-                type="month"
-                value={month}
-                onChange={(event) => {
-                  if (event.target.value) setMonth(event.target.value);
-                }}
-              />
-            </label>
-            <div className="calendar-grid">
-              {["日", "月", "火", "水", "木", "金", "土"].map((weekday) => (
-                <span key={weekday}>{weekday}</span>
-              ))}
-              {Array.from({ length: firstWeekday }, (_, index) => (
-                <span key={`blank-${index}`} />
-              ))}
-              {Array.from({ length: daysInMonth }, (_, index) => {
-                const date = `${month}-${String(index + 1).padStart(2, "0")}`;
-                return (
-                  <button
-                    type="button"
-                    key={date}
-                    aria-label={date}
-                    aria-pressed={day === date}
-                    onClick={() => chooseDay(date)}
-                  >
-                    {index + 1}
-                  </button>
-                );
-              })}
-            </div>
+        <section
+          className="memo-timeline flex min-h-0 min-w-0 flex-col overflow-hidden"
+          aria-label="生成メモのタイムライン"
+        >
+          <div className="memo-calendar shrink-0 p-2">
+            <Calendar
+              value={day}
+              focusDate={focusDate}
+              onFocusDateChange={setFocusDate}
+              onChange={chooseDay}
+            />
           </div>
-          <div className="memo-list" ref={listRef}>
+          <div className="memo-list min-h-0 overflow-y-auto" ref={listRef}>
             {memos.map(({ measure, index }) => (
               <button
                 type="button"
+                className="grid w-full cursor-pointer gap-1 border-t border-border p-3 text-left hover:bg-card aria-pressed:bg-card"
                 data-memo-id={measure.id}
                 key={measure.id}
                 aria-pressed={selectedId === measure.id}
                 onClick={() => {
                   setSelectedId(measure.id);
                   const date = localDate(new Date(measure.updatedAt));
-                  setMonth(date.slice(0, 7));
                   setDay(date);
+                  setFocusDate(date);
                   onSelect?.(measure);
                 }}
               >
                 <strong>小節 {index + 1}</strong>
-                <time dateTime={measure.updatedAt}>
+                <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
                   {new Intl.DateTimeFormat(undefined, {
                     dateStyle: "medium",
                     timeStyle: "short",
                   }).format(new Date(measure.updatedAt))}
                 </time>
-                <span>{measure.memo}</span>
+                <span className="line-clamp-2 text-xs">{measure.memo}</span>
               </button>
             ))}
           </div>
         </section>
         <div
-          className="workspace-resizer"
+          className="workspace-resizer z-10 cursor-col-resize touch-none bg-border hover:bg-border-strong focus-visible:bg-border-strong"
           role="separator"
           aria-label="タイムライン幅を変更"
           aria-orientation="vertical"
@@ -258,9 +235,9 @@ export function MemoTimeline({
           onPointerCancel={endResize}
           onKeyDown={(event) => resizeFromKeyboard("timeline", event)}
         />
-        <div className="score-column">{children}</div>
+        <div className="score-column flex min-h-0 min-w-0 flex-col">{children}</div>
         <div
-          className="workspace-resizer"
+          className="workspace-resizer z-10 cursor-col-resize touch-none bg-border hover:bg-border-strong focus-visible:bg-border-strong"
           role="separator"
           aria-label="Markdown幅を変更"
           aria-orientation="vertical"
@@ -274,10 +251,13 @@ export function MemoTimeline({
           onPointerCancel={endResize}
           onKeyDown={(event) => resizeFromKeyboard("reader", event)}
         />
-        <section className="memo-reader" aria-label="選択した生成メモ">
+        <section
+          className="memo-reader min-h-0 min-w-0 overflow-auto p-4 break-words"
+          aria-label="選択した生成メモ"
+        >
           {readerMemo && (
             <article>
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{readerMemo}</ReactMarkdown>
+              <Markdown>{readerMemo}</Markdown>
             </article>
           )}
         </section>
