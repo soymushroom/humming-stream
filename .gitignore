@@ -7,3 +7,4 @@ web-ui/*.tsbuildinfo
 /build-vp/
 /build/
 /projects/
+/.worktrees/

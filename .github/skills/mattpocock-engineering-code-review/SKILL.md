@@ -35,6 +35,8 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
+Include only standards that govern this repository and the changed files. Generic skill or plugin guidance is process guidance, not a repository standard, unless a repository instruction explicitly adopts or points to it. Apply a documentation style rule only when the repository or the changed document's owning documentation system adopts that rule.
+
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
@@ -69,7 +71,8 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 
 - Both diff commands and the commit list.
 - The path or fetched contents of the spec.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
+- For behavior-facing changes, tell the sub-agent to compare relevant user-facing docs and examples with the implemented behavior and the spec, and report stale or contradictory descriptions.
+- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. For stale or contradictory user-facing docs, quote the conflicting documentation line too. Under 400 words."
 
 If the spec is missing, skip the Spec sub-agent and note this in the final report.
 
