@@ -26,12 +26,18 @@ export type MeasureNote = {
 export type Measure = {
   id: string;
   orderKey: string;
+  ordinal?: number;
   createdAt: string;
   updatedAt: string;
   memo?: string;
   timeSignature: string;
   notes: MeasureNote[];
 };
+
+export type MeasureSummary = Pick<
+  Measure,
+  "id" | "orderKey" | "createdAt" | "updatedAt" | "memo"
+> & { ordinal: number };
 
 export type PlaybackStatus = {
   state: PlaybackState;
@@ -125,6 +131,12 @@ export function normalizeMeasure(raw: unknown): Measure {
     throw new Error("Invalid measure fields");
   }
   const memo = value.memo;
+  if (
+    value.ordinal !== undefined &&
+    (!Number.isSafeInteger(value.ordinal) || Number(value.ordinal) < 1)
+  ) {
+    throw new Error("Invalid measure ordinal");
+  }
   if (memo !== undefined && typeof memo !== "string") {
     throw new Error("Invalid measure memo");
   }
@@ -167,6 +179,7 @@ export function normalizeMeasure(raw: unknown): Measure {
   return {
     id: value.id,
     orderKey: value.orderKey,
+    ...(value.ordinal === undefined ? {} : { ordinal: value.ordinal as number }),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     ...(memo === undefined ? {} : { memo }),
@@ -175,7 +188,36 @@ export function normalizeMeasure(raw: unknown): Measure {
   };
 }
 
-export function noteSegments(measures: Measure[]): NoteSegment[][] {
+export function advanceContinuations(
+  measures: Measure[],
+  carryIn: MeasureNote[],
+  targetOrdinal: number,
+): MeasureNote[] {
+  let elapsed = fraction("0/1");
+  const pending = carryIn.map((note) => ({ note, end: fraction(note.duration) }));
+  for (const measure of measures) {
+    if (measure.ordinal === undefined || measure.ordinal >= targetOrdinal) break;
+    for (const note of measure.notes) {
+      pending.push({
+        note,
+        end: add(add(elapsed, fraction(note.beatOffset)), fraction(note.duration)),
+      });
+    }
+    elapsed = add(elapsed, beatsPerMeasure(measure.timeSignature));
+  }
+  return pending
+    .filter(({ end }) => compare(end, elapsed) > 0)
+    .map(({ note, end }) => {
+      const remaining = subtract(end, elapsed);
+      return {
+        ...note,
+        beatOffset: "0/1",
+        duration: `${remaining.numerator}/${remaining.denominator}`,
+      };
+    });
+}
+
+export function noteSegments(measures: Measure[], carryIn: MeasureNote[] = []): NoteSegment[][] {
   const starts: Fraction[] = [];
   let cursor: Fraction = { numerator: 0n, denominator: 1n };
   for (const measure of measures) {
@@ -183,11 +225,17 @@ export function noteSegments(measures: Measure[]): NoteSegment[][] {
     cursor = add(cursor, beatsPerMeasure(measure.timeSignature));
   }
   const result = measures.map(() => [] as NoteSegment[]);
-  for (let sourceIndex = 0; sourceIndex < measures.length; sourceIndex++) {
-    for (const note of measures[sourceIndex].notes) {
-      const noteStart = add(starts[sourceIndex], fraction(note.beatOffset));
+  for (let sourceIndex = -1; sourceIndex < measures.length; sourceIndex++) {
+    const notes = sourceIndex < 0 ? carryIn : measures[sourceIndex].notes;
+    for (const note of notes) {
+      const noteStart =
+        sourceIndex < 0 ? fraction("0/1") : add(starts[sourceIndex], fraction(note.beatOffset));
       const noteEnd = add(noteStart, fraction(note.duration));
-      for (let measureIndex = sourceIndex; measureIndex < measures.length; measureIndex++) {
+      for (
+        let measureIndex = Math.max(0, sourceIndex);
+        measureIndex < measures.length;
+        measureIndex++
+      ) {
         const start = starts[measureIndex];
         if (compare(noteEnd, start) <= 0) break;
         const measure = measures[measureIndex];
@@ -204,7 +252,7 @@ export function noteSegments(measures: Measure[]): NoteSegment[][] {
           note,
           left: left * 100,
           width: width * 100,
-          continuesFromPrevious: compare(noteStart, start) < 0,
+          continuesFromPrevious: sourceIndex < 0 || compare(noteStart, start) < 0,
           continuesToNext: compare(noteEnd, end) > 0,
         });
       }

@@ -485,6 +485,12 @@ articulations:
         require(static_cast<int>(after["measures"][0]["ordinal"]) == 4,
                 "insertion renumbers following measures");
         const auto lastKey = added["inserted"][2]["orderKey"].toString().toStdString();
+        const auto firstKey = added["inserted"][0]["orderKey"].toString().toStdString();
+        const auto atStart = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + firstKey + R"(","limit":3})");
+        const auto atEnd = rangeApi.executeJson(R"({"type":"listMeasures","afterOrderKey":")" + lastKey + R"(","limit":3})");
+        require(atStart["measures"].isArray() && atStart["measures"].getArray()->isEmpty() &&
+                atEnd["measures"].isArray() && atEnd["measures"].getArray()->isEmpty(),
+                "range boundaries return empty pages");
         before = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + lastKey + R"(","limit":1})");
         require(before["measures"][0]["id"].toString().toStdString() == middleId &&
                 static_cast<int>(before["measures"][0]["ordinal"]) == 3 &&
@@ -496,6 +502,18 @@ articulations:
                 static_cast<int>(before["measures"][0]["ordinal"]) == 1 &&
                 static_cast<int>(before["measures"][1]["ordinal"]) == 2,
                 "backward pages stay in score order without overlap");
+        const auto jump = rangeApi.executeJson(R"({"type":"listMeasures","fromOrdinal":3,"limit":1})");
+        require(jump["measures"].isArray() && jump["measures"][0]["id"].toString().toStdString() == middleId &&
+                static_cast<int>(jump["measures"][0]["ordinal"]) == 3,
+                "ordinal jump starts at the requested complete-score position");
+        const auto invalidJump = rangeApi.executeJson(R"({"type":"listMeasures","fromOrdinal":0,"limit":1})");
+        require(invalidJump["error"]["code"] == "InvalidArgument", "ordinal jump rejects zero");
+        const auto summaries = rangeApi.executeJson(R"({"type":"listMeasures","summaryOnly":true,"limit":1})");
+        require(summaries["measures"].isArray() &&
+                static_cast<int>(summaries["measures"][0]["ordinal"]) == 1 &&
+                !summaries["measures"][0].getDynamicObject()->hasProperty("notes") &&
+                !summaries["measures"][0].getDynamicObject()->hasProperty("timeSignature"),
+                "score summaries do not return note details");
         const auto invalid = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + lastKey + R"(","afterOrderKey":")" + middleKey + R"(","limit":1})");
         require(invalid["error"]["code"] == "InvalidArgument", "opposing cursors are rejected");
         rangeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middleId + R"(","measureCount":1}]})");
@@ -504,6 +522,20 @@ articulations:
                 static_cast<int>(after["revision"]) == 3 &&
                 static_cast<int>(after["totalCount"]) == 3,
                 "deletion renumbers measures and returns a coherent revision and count");
+    }
+    {
+        ScoreStream sustained(":memory:", capabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands scoreApi(sustained, capabilities, stopped, nullptr, true);
+        const auto added = scoreApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"12/1","kind":"singleNote","notation":"C4"}]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto third = added["inserted"][2]["id"].toString().toStdString();
+        const auto continuation = scoreApi.executeJson(R"({"type":"getScoreContinuations","measureId":")" + third + R"("})");
+        require(continuation["notes"].isArray() && continuation["notes"].getArray()->size() == 1 &&
+                continuation["notes"][0]["duration"] == "4/1" &&
+                continuation["notes"][0]["beatOffset"] == "0/1" &&
+                static_cast<int>(continuation["revision"]) == 1,
+                "range boundary carries notes that began in evicted measures");
     }
     for (const auto* velocity : {"0", "128", "1.5"})
     {

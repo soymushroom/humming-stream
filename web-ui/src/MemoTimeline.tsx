@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
 import { Markdown } from "@astryxdesign/core/Markdown";
-import type { Measure } from "./model";
+import type { MeasureSummary } from "./model";
 
 type ResizeBoundary = "timeline" | "reader";
 type ResizeDrag = {
@@ -35,10 +35,10 @@ export function MemoTimeline({
   children,
   onSelect,
 }: {
-  measures: Measure[];
+  measures: MeasureSummary[];
   playbackMemo?: string | null;
   children: ReactNode;
-  onSelect?: (measure: Measure) => void;
+  onSelect?: (measure: MeasureSummary) => void;
 }) {
   const [day, setDay] = useState(() => localDate(new Date()));
   const [focusDate, setFocusDate] = useState(day);
@@ -193,7 +193,7 @@ export function MemoTimeline({
             />
           </div>
           <div className="memo-list min-h-0 overflow-y-auto" ref={listRef}>
-            {memos.map(({ measure, index }) => (
+            {memos.map(({ measure }) => (
               <button
                 type="button"
                 className="grid w-full cursor-pointer gap-1 border-t border-border p-3 text-left hover:bg-card aria-pressed:bg-card"
@@ -208,7 +208,9 @@ export function MemoTimeline({
                   onSelect?.(measure);
                 }}
               >
-                <strong>小節 {index + 1}</strong>
+                <strong>
+                  小節 {measure.ordinal} · {measure.id.slice(-12)}
+                </strong>
                 <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
                   {new Intl.DateTimeFormat(undefined, {
                     dateStyle: "medium",

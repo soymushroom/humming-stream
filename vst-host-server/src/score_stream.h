@@ -147,7 +147,9 @@ public:
     std::int64_t revision();
     Measure getMeasure(const std::string& id);
     MeasurePage listMeasures(const std::optional<std::string>& afterOrderKey, std::size_t limit,
-                             const std::optional<std::string>& beforeOrderKey = std::nullopt);
+                             const std::optional<std::string>& beforeOrderKey = std::nullopt,
+                             const std::optional<std::int64_t>& fromOrdinal = std::nullopt,
+                             bool summaryOnly = false);
     // Control thread only: these read SQLite and may load an archived measure.
     NavigationResult firstPosition();
     NavigationResult skipPosition(const ScorePosition& current, SkipDirection direction,

@@ -10,6 +10,16 @@
     "inputSchema": { "type": "object", "properties": { "measureId": { "type": "string" } } }
   },
   {
+    "name": "getScoreContinuations",
+    "description": "Get notes continuing into the beginning of a measure",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "measureId": { "type": "string" } },
+      "required": ["measureId"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "listMeasures",
     "description": "List score-ordered measures before or after an exclusive order key",
     "inputSchema": {
@@ -17,6 +27,8 @@
       "properties": {
         "afterOrderKey": { "type": ["string", "null"] },
         "beforeOrderKey": { "type": ["string", "null"] },
+        "fromOrdinal": { "type": "integer", "minimum": 1 },
+        "summaryOnly": { "type": "boolean" },
         "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
       },
       "required": ["limit"],

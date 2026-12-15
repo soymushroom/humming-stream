@@ -18,11 +18,14 @@ import {
 } from "lucide-react";
 import {
   articulationMark,
+  advanceContinuations,
   beatsPerMeasure,
   noteSegments,
   pitchLane,
   ratio,
   type Measure,
+  type MeasureNote,
+  type MeasureSummary,
   type PlaybackPosition,
   type PlaybackState,
   type PlaybackStatus,
@@ -38,17 +41,37 @@ function errorPositionLabel(position: PlaybackPosition): string {
   return `${position.measureId} · ${position.beatOffset}`;
 }
 
+const MEASURE_WIDTH = 228;
+
 function App() {
   const toast = useToast();
   const apiRef = useRef<ScoreApi | null>(null);
   const pcmRef = useRef<PcmClient | null>(null);
   const [pcmState, setPcmState] = useState<PcmState>({ state: "stopped" });
   const canvasRef = useRef<HTMLDivElement>(null);
-  const rowsRef = useRef<HTMLDivElement>(null);
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
   const [measures, setMeasures] = useState<Measure[]>([]);
+  const [memoSummaries, setMemoSummaries] = useState<MeasureSummary[]>([]);
+  const [continuations, setContinuations] = useState<{ id: string; notes: MeasureNote[] } | null>(
+    null,
+  );
+  const measuresRef = useRef<Measure[]>([]);
+  measuresRef.current = measures;
+  const [totalCount, setTotalCount] = useState(0);
+  const [viewport, setViewport] = useState({ left: 0, width: 360 });
   const [scoreRevision, setScoreRevision] = useState<number | null>(null);
+  const boundaryRef = useRef<{
+    revision: number;
+    measures: Measure[];
+    notes: MeasureNote[];
+  } | null>(null);
+  if (
+    boundaryRef.current?.revision === scoreRevision &&
+    boundaryRef.current?.measures[0]?.id === measures[0]?.id
+  ) {
+    boundaryRef.current.measures = measures;
+  }
   const [status, setStatus] = useState<PlaybackStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -73,7 +96,6 @@ function App() {
     createdAt: string;
     updatedAt: string;
   } | null>(null);
-  const projectMeasureIdentityRef = useRef<string | null>(null);
   const lastPlaybackMeasureIdRef = useRef<string | null>(null);
   const lastPlaybackStateRef = useRef<PlaybackState | null>(null);
   const currentMeasureIndex = useMemo(() => {
@@ -84,7 +106,14 @@ function App() {
     return -1;
   }, [measures, status?.position]);
   const currentMeasure = currentMeasureIndex >= 0 ? measures[currentMeasureIndex] : null;
-  const noteSegmentsByMeasure = useMemo(() => noteSegments(measures), [measures]);
+  const noteSegmentsByMeasure = useMemo(
+    () =>
+      noteSegments(
+        measures,
+        continuations && continuations.id === measures[0]?.id ? continuations.notes : [],
+      ),
+    [measures, continuations],
+  );
   useEffect(() => {
     if (error) {
       toast({ type: "error", body: error, isAutoHide: true, autoHideDuration: 4000 });
@@ -117,21 +146,6 @@ function App() {
 
   useEffect(() => {
     if (!connected || !ready) return;
-
-    // The score API has no project ID, so use the complete measure-ID set.
-    const projectMeasureIdentity = measures
-      .map((measure) => measure.id)
-      .sort()
-      .join("\0");
-    if (
-      projectMeasureIdentityRef.current !== null &&
-      projectMeasureIdentityRef.current !== projectMeasureIdentity
-    ) {
-      setDisplayedMemo(null);
-      lastPlaybackMeasureIdRef.current = null;
-      lastPlaybackStateRef.current = null;
-    }
-    projectMeasureIdentityRef.current = projectMeasureIdentity;
 
     if (!currentMeasure) return;
     if (status?.state === "Stopped" && lastPlaybackStateRef.current !== "Stopped") {
@@ -221,6 +235,11 @@ function App() {
       setReady(false);
       setStatus(null);
       setMeasures([]);
+      setMemoSummaries([]);
+      setDisplayedMemo(null);
+      lastPlaybackMeasureIdRef.current = null;
+      lastPlaybackStateRef.current = null;
+      setTotalCount(0);
       setScoreRevision(null);
       return;
     }
@@ -232,9 +251,13 @@ function App() {
       // Score reads are not atomic; do not enable controls on a mixed revision.
       for (let attempt = 0; attempt < 3; attempt++) {
         const before = await api.send("getTempoMap");
-        let score: Measure[];
+        let score;
         try {
-          score = await api.listMeasures();
+          const width = canvasRef.current?.clientWidth ?? 360;
+          score = await api.listMeasureRange(
+            { fromOrdinal: 1 },
+            Math.min(1000, 3 * (Math.ceil(width / MEASURE_WIDTH) + 1)),
+          );
         } catch (cause) {
           if (cause instanceof ScoreApiError && cause.code === "RevisionConflict") continue;
           throw cause;
@@ -263,12 +286,14 @@ function App() {
           throw new ScoreApiError("Invalid getTempoMap response");
         if (
           before.revision !== tempo.revision ||
+          score.revision !== tempo.revision ||
           (playback && playback.revision !== tempo.revision)
         ) {
           continue;
         }
         if (!active) return;
-        setMeasures(score);
+        setMeasures(score.measures);
+        setTotalCount(score.totalCount);
         setScoreRevision(tempo.revision as number);
         setStatus(playback);
         setReady(true);
@@ -285,6 +310,75 @@ function App() {
       active = false;
     };
   }, [connected, scoreRevision, status?.revision]);
+
+  useEffect(() => {
+    const first = measuresRef.current[0];
+    if (!connected || !ready || scoreRevision === null || !first) {
+      boundaryRef.current = null;
+      setContinuations(null);
+      return;
+    }
+    if (first.ordinal === 1) {
+      boundaryRef.current = { revision: scoreRevision, measures: measuresRef.current, notes: [] };
+      setContinuations(null);
+      return;
+    }
+    const previous = boundaryRef.current;
+    const previousFirst = previous?.measures[0]?.ordinal;
+    const previousLast = previous?.measures.at(-1)?.ordinal;
+    if (
+      previous &&
+      previous.revision === scoreRevision &&
+      first.ordinal !== undefined &&
+      previousFirst !== undefined &&
+      previousLast !== undefined &&
+      first.ordinal > previousFirst &&
+      first.ordinal <= previousLast + 1
+    ) {
+      const notes = advanceContinuations(previous.measures, previous.notes, first.ordinal);
+      boundaryRef.current = { revision: scoreRevision, measures: measuresRef.current, notes };
+      setContinuations({ id: first.id, notes });
+      return;
+    }
+    let active = true;
+    setContinuations(null);
+    void apiRef
+      .current!.getScoreContinuations(first, scoreRevision)
+      .then((notes) => {
+        if (active) {
+          boundaryRef.current = { revision: scoreRevision, measures: measuresRef.current, notes };
+          setContinuations({ id: first.id, notes });
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
+          setScoreRevision(null);
+        else setError(cause instanceof Error ? cause.message : "継続音を取得できません");
+      });
+    return () => {
+      active = false;
+    };
+  }, [connected, ready, scoreRevision, measures[0]?.id]);
+
+  useEffect(() => {
+    if (!connected || !ready || scoreRevision === null) return;
+    let active = true;
+    void apiRef
+      .current!.listMemoSummaries(scoreRevision)
+      .then((summaries) => {
+        if (active) setMemoSummaries(summaries);
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
+          setScoreRevision(null);
+        else setError(cause instanceof Error ? cause.message : "メモを取得できません");
+      });
+    return () => {
+      active = false;
+    };
+  }, [connected, ready, scoreRevision]);
 
   useEffect(() => {
     if (!connected || !ready) return;
@@ -310,13 +404,107 @@ function App() {
   }, [connected, ready, refreshStatus]);
 
   useLayoutEffect(() => {
-    if (status?.state !== "Playing" || currentMeasureIndex < 0) return;
     const canvas = canvasRef.current;
-    const previous = rowsRef.current?.querySelector<HTMLElement>(
-      `[data-measure-id="${CSS.escape(measures[Math.max(0, currentMeasureIndex - 1)].id)}"]`,
+    if (!canvas) return;
+    const update = () => setViewport({ left: canvas.scrollLeft, width: canvas.clientWidth });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!connected || !ready || scoreRevision === null || totalCount === 0) return;
+    const api = apiRef.current!;
+    const count = Math.max(1, Math.ceil(viewport.width / MEASURE_WIDTH) + 1);
+    const visible = Math.min(
+      totalCount,
+      Math.floor(Math.max(0, viewport.left - 12) / MEASURE_WIDTH) + 1,
     );
-    if (canvas && previous) canvas.scrollLeft = previous.offsetLeft;
-  }, [currentMeasureIndex, measures, status?.state]);
+    const first = Math.max(1, visible - count);
+    const last = Math.min(totalCount, visible + 2 * count - 1);
+    let active = true;
+    void (async () => {
+      let existing = measuresRef.current;
+      const currentFirst = existing[0]?.ordinal ?? 0;
+      const currentLast = existing.at(-1)?.ordinal ?? 0;
+      if (first > currentLast || last < currentFirst || !existing.length) {
+        const page = await api.listMeasureRange({ fromOrdinal: first }, last - first + 1);
+        if (page.revision !== scoreRevision)
+          throw new ScoreApiError("Score changed", "RevisionConflict");
+        existing = page.measures;
+      } else {
+        if (first < currentFirst) {
+          const page = await api.listMeasureRange(
+            { beforeOrderKey: existing[0].orderKey },
+            currentFirst - first,
+          );
+          if (page.revision !== scoreRevision)
+            throw new ScoreApiError("Score changed", "RevisionConflict");
+          existing = [...page.measures, ...existing];
+        }
+        if (last > currentLast) {
+          const page = await api.listMeasureRange(
+            { afterOrderKey: existing.at(-1)!.orderKey },
+            last - currentLast,
+          );
+          if (page.revision !== scoreRevision)
+            throw new ScoreApiError("Score changed", "RevisionConflict");
+          existing = [...existing, ...page.measures];
+        }
+        existing = existing.filter(
+          (measure) => measure.ordinal! >= first && measure.ordinal! <= last,
+        );
+      }
+      if (active) setMeasures(existing);
+    })().catch((cause: unknown) => {
+      if (!active) return;
+      if (cause instanceof ScoreApiError && cause.code === "RevisionConflict") {
+        setScoreRevision(null);
+      } else {
+        setError(cause instanceof Error ? cause.message : "楽譜を取得できません");
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [connected, ready, scoreRevision, totalCount, viewport.left, viewport.width]);
+
+  useEffect(() => {
+    if (
+      !connected ||
+      !ready ||
+      status?.state !== "Playing" ||
+      !status.position ||
+      scoreRevision === null
+    )
+      return;
+    const api = apiRef.current!;
+    const id = status.position.measureId;
+    let active = true;
+    void (async () => {
+      let ordinal = measuresRef.current.find((measure) => measure.id === id)?.ordinal;
+      if (ordinal === undefined) {
+        const measure = await api.getMeasure(id);
+        const before = await api.listMeasureRange({ beforeOrderKey: measure.orderKey }, 1);
+        if (before.revision !== scoreRevision)
+          throw new ScoreApiError("Score changed", "RevisionConflict");
+        ordinal = (before.measures.at(-1)?.ordinal ?? 0) + 1;
+      }
+      if (!active || !canvasRef.current) return;
+      const canvas = canvasRef.current;
+      canvas.scrollLeft = Math.max(0, (ordinal - 2) * MEASURE_WIDTH + (ordinal > 1 ? 12 : 0));
+      setViewport({ left: canvas.scrollLeft, width: canvas.clientWidth });
+    })().catch((cause: unknown) => {
+      if (!active) return;
+      if (cause instanceof ScoreApiError && cause.code === "RevisionConflict")
+        setScoreRevision(null);
+      else setError(cause instanceof Error ? cause.message : "再生位置を取得できません");
+    });
+    return () => {
+      active = false;
+    };
+  }, [connected, ready, scoreRevision, status?.state, status?.position?.measureId]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -352,13 +540,25 @@ function App() {
           return;
         }
         if (measures.length === 0) throw new Error("再生できる小節がありません");
-        const position =
-          status?.state === "WaitingForData" && status.position
-            ? status.position
-            : { measureId: measures[0].id, beatOffset: "0/1" };
+        let position = status?.state === "WaitingForData" ? status.position : null;
+        if (!position) {
+          let first = measures.find((measure) => measure.ordinal === 1);
+          if (!first) {
+            const page = await api.listMeasureRange({ fromOrdinal: 1 }, 1);
+            if (page.revision !== scoreRevision) {
+              const latest = await api.send("getPlaybackStatus");
+              if (!isPlaybackStatus(latest) || latest.revision !== page.revision)
+                throw new ScoreApiError("Score changed", "RevisionConflict");
+              setStatus(latest);
+            }
+            first = page.measures[0];
+          }
+          if (!first) throw new Error("再生できる小節がありません");
+          position = { measureId: first.id, beatOffset: "0/1" };
+        }
         await api.send("startPlayback", { position });
       }),
-    [measures, run, status],
+    [measures, run, scoreRevision, status],
   );
 
   const pause = useCallback(
@@ -386,7 +586,7 @@ function App() {
   );
 
   const seekToMemo = useCallback(
-    (measure: Measure) =>
+    (measure: MeasureSummary) =>
       run(async () => {
         await apiRef.current!.send("seekPlayback", {
           position: { measureId: measure.id, beatOffset: "0/1" },
@@ -436,7 +636,11 @@ function App() {
 
   return (
     <main className="h-dvh bg-body text-primary">
-      <MemoTimeline measures={measures} playbackMemo={displayedMemo?.text} onSelect={seekToMemo}>
+      <MemoTimeline
+        measures={memoSummaries}
+        playbackMemo={displayedMemo?.text}
+        onSelect={seekToMemo}
+      >
         <div className="score-stage flex h-full min-h-0 min-w-0 flex-col">
           <section className="score-panel flex min-h-0 min-w-0 flex-1 flex-col" aria-label="スコア">
             <div
@@ -444,9 +648,18 @@ function App() {
               id="score-canvas"
               ref={canvasRef}
               aria-label="楽譜ビジュアライザ"
+              onScroll={(event) => {
+                const canvas = event.currentTarget;
+                setViewport({ left: canvas.scrollLeft, width: canvas.clientWidth });
+              }}
             >
-              <div className="score-rows relative w-max min-w-full p-3" ref={rowsRef}>
+              <div className="score-rows relative w-max min-w-full p-3">
                 <div className="score-row row-track flex w-max" role="group" aria-label="譜面">
+                  <div
+                    className="shrink-0"
+                    aria-hidden="true"
+                    style={{ width: `${((measures[0]?.ordinal ?? 1) - 1) * MEASURE_WIDTH}px` }}
+                  />
                   {measures.map((measure, index) => {
                     const beats = ratio(beatsPerMeasure(measure.timeSignature));
                     const segments = noteSegmentsByMeasure[index];
@@ -454,12 +667,16 @@ function App() {
                       <article
                         className={`measure relative h-[220px] w-[228px] shrink-0 border-x border-border ${index === currentMeasureIndex ? "bg-card" : ""}`}
                         data-measure-id={measure.id}
+                        data-ordinal={measure.ordinal}
                         data-current={index === currentMeasureIndex}
                         key={measure.id}
-                        aria-label={`小節 ${index + 1}, ${measure.timeSignature}`}
+                        aria-label={`小節 ${measure.ordinal}, ${measure.timeSignature}`}
                       >
                         <header className="measure-head flex h-[29px] items-center justify-between px-2 text-xs text-secondary">
-                          <strong>{String(index + 1).padStart(2, "0")}</strong>
+                          <strong>
+                            {String(measure.ordinal).padStart(2, "0")}
+                            {index === currentMeasureIndex ? ` · ${measure.id.slice(-12)}` : ""}
+                          </strong>
                           <span>{measure.timeSignature}</span>
                         </header>
                         <div className="measure-body relative h-[191px] overflow-hidden">
@@ -520,6 +737,13 @@ function App() {
                       </article>
                     );
                   })}
+                  <div
+                    className="shrink-0"
+                    aria-hidden="true"
+                    style={{
+                      width: `${Math.max(0, totalCount - (measures.at(-1)?.ordinal ?? 0)) * MEASURE_WIDTH}px`,
+                    }}
+                  />
                 </div>
               </div>
             </div>
