@@ -7,6 +7,7 @@
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXSocket.h>
 #include <ixwebsocket/IXSocketFactory.h>
+#include <sqlite3.h>
 
 #include <algorithm>
 #include <chrono>
@@ -55,6 +56,103 @@ public:
 int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        ScoreStream memoStream(":memory:", capabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands memoApi(memoStream, capabilities, stopped, nullptr, true);
+        auto added = memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"first","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto third = added["inserted"][2]["id"].toString().toStdString();
+        memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"memo":"last","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + third + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto firstPage = memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":1,"limit":1})");
+        require(firstPage["measures"].isArray() && firstPage["measures"].getArray()->size() == 1 &&
+                firstPage["measures"][0]["memo"] == "first" &&
+                static_cast<int>(firstPage["measures"][0]["ordinal"]) == 1 &&
+                static_cast<int>(firstPage["totalCount"]) == 2,
+                "memo window reads bounded chronological summaries with score ordinals");
+        const auto lastPage = memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":2,"limit":1})");
+        require(lastPage["measures"][0]["id"].toString().toStdString() == third &&
+                static_cast<int>(lastPage["measures"][0]["ordinal"]) == 3,
+                "memo windows can move in either direction without overlap");
+        const auto centered = memoApi.executeJson(R"({"type":"listMemoWindow","aroundMeasureId":")" + third + R"(","limit":1})");
+        require(static_cast<int>(centered["anchorIndex"]) == 2 &&
+                centered["measures"][0]["id"].toString().toStdString() == third,
+                "playback memo can anchor a window");
+        const auto date = memoApi.executeJson(R"({"type":"listMemoWindow","dayStart":"2100-01-01T00:00:00.000Z","dayEnd":"2100-01-02T00:00:00.000Z","limit":1})");
+        require(static_cast<int>(date["anchorIndex"]) == 2 &&
+                date["measures"][0]["id"].toString().toStdString() == third,
+                "empty day chooses the nearest earlier memo");
+    }
+    {
+        const auto directory = std::filesystem::path("memo-window-fixture-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        require(std::filesystem::create_directory(directory), "create memo fixture directory");
+        const auto path = (directory / "score.db").string();
+        {
+            ScoreStream memoStream(path, capabilities);
+            FakePlayback stopped;
+            stopped.state = "Stopped";
+            ScoreCommands memoApi(memoStream, capabilities, stopped, nullptr, true);
+            const auto empty = memoApi.executeJson(R"({"type":"listMemoWindow","limit":2})");
+            require(empty["measures"].isArray() && empty["measures"].getArray()->isEmpty() &&
+                    static_cast<int>(empty["totalCount"]) == 0, "empty memo history is empty");
+            auto added = memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"one","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+            const auto first = added["inserted"][0]["id"].toString().toStdString();
+            const auto third = added["inserted"][2]["id"].toString().toStdString();
+            const auto fourth = added["inserted"][3]["id"].toString().toStdString();
+            memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"memo":"three","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + third + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"memo":"four","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + fourth + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            sqlite3* db = nullptr;
+            require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "open memo timestamp fixture");
+            const auto sql = "UPDATE measures SET updated_at=CASE WHEN id='" + first +
+                "' THEN '2026-01-03T12:00:00.000Z' ELSE '2026-01-01T12:00:00.000Z' END WHERE memo IS NOT NULL";
+            require(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+                    "set deterministic memo timestamps");
+            sqlite3_close(db);
+            auto page = memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":1,"limit":2})");
+            require(page["measures"].getArray()->size() == 2 &&
+                    page["measures"][0]["id"].toString().toStdString() == third &&
+                    page["measures"][1]["id"].toString().toStdString() == fourth &&
+                    static_cast<int>(page["measures"][0]["ordinal"]) == 3 &&
+                    static_cast<int>(page["measures"][1]["ordinal"]) == 4,
+                    "equal timestamps use score order and full-score ordinals");
+            McpAdapter mcp(memoApi);
+            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"listMemoWindow","arguments":{"fromIndex":1,"limit":1}}})");
+            const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+            require(payload["measures"][0]["id"].toString().toStdString() == third,
+                    "MCP uses the same chronological memo window");
+            const auto beforeFirst = memoApi.executeJson(R"({"type":"listMemoWindow","dayStart":"2025-01-01T00:00:00.000Z","dayEnd":"2025-01-02T00:00:00.000Z","limit":1})");
+            require(beforeFirst["measures"][0]["id"].toString().toStdString() == third,
+                    "a day before all memos chooses the first later memo");
+            const auto between = memoApi.executeJson(R"({"type":"listMemoWindow","dayStart":"2026-01-02T00:00:00.000Z","dayEnd":"2026-01-03T00:00:00.000Z","limit":1})");
+            require(between["measures"][0]["id"].toString().toStdString() == fourth,
+                    "a gap chooses the final earlier memo including ties");
+            const auto sameDay = memoApi.executeJson(R"({"type":"listMemoWindow","dayStart":"2026-01-01T00:00:00.000Z","dayEnd":"2026-01-02T00:00:00.000Z","limit":1})");
+            require(sameDay["measures"][0]["id"].toString().toStdString() == third,
+                    "a populated day chooses its first memo");
+            require(memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":0,"limit":1})")["error"]["code"] == "InvalidArgument" &&
+                    memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":1,"aroundMeasureId":"x","limit":1})")["error"]["code"] == "InvalidArgument",
+                    "memo window rejects invalid or conflicting starts");
+            require(memoApi.executeJson(R"({"type":"listMemoWindow","dayStart":"not-a-date","dayEnd":"tomorrow","limit":1})")["error"]["code"] == "InvalidArgument",
+                    "memo window rejects malformed date bounds");
+            require(sqlite3_open(path.c_str(), &db) == SQLITE_OK, "reopen memo timestamp fixture");
+            const auto legacy = "UPDATE measures SET created_at=NULL,updated_at=NULL WHERE id='" + fourth + "'";
+            require(sqlite3_exec(db, legacy.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+                    "create legacy memo timestamps");
+            sqlite3_close(db);
+            const auto legacyWindow = memoApi.executeJson(R"({"type":"listMemoWindow","aroundMeasureId":")" + fourth + R"(","limit":1})");
+            const auto legacyMeasure = memoApi.executeJson(R"({"type":"getMeasure","measureId":")" + fourth + R"("})");
+            require(legacyWindow["measures"][0]["updatedAt"] == legacyMeasure["measure"]["updatedAt"] &&
+                    legacyWindow["measures"][0]["id"].toString().toStdString() == fourth,
+                    "legacy memo timestamps use the same UUID fallback as getMeasure");
+            memoApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" + third + R"(","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            page = memoApi.executeJson(R"({"type":"listMemoWindow","fromIndex":1,"limit":1})");
+            require(static_cast<int>(page["measures"][0]["ordinal"]) == 4 &&
+                    static_cast<int>(page["revision"]) == 4,
+                    "memo ordinals and revision reflect score insertions");
+        }
+        std::filesystem::remove_all(directory);
+    }
     {
         ScoreStream stream(":memory:", capabilities);
         FakePlayback playback;

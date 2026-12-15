@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
+import { memoWindow } from "./memo-fixture.mjs";
 
 const measures = Array.from({ length: 12 }, (_, index) => ({
   id: `m-${String(index + 1).padStart(2, "0")}`,
@@ -61,6 +62,9 @@ server.on("connection", (socket) => {
     state.commands.push(command);
     const reply = (value) => socket.send(JSON.stringify(value));
     switch (command.type) {
+      case "listMemoWindow":
+        reply(memoWindow(measures, command, state.playback.revision));
+        break;
       case "subscribePcm":
         state.pcmSocket = socket;
         reply({ type: "pcmSubscription", ok: true });

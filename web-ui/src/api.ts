@@ -35,6 +35,18 @@ export type MeasureRange = {
   totalCount: number;
 };
 
+export type MemoWindowAnchor =
+  | { fromIndex: number }
+  | { aroundMeasureId: string }
+  | { dayStart: string; dayEnd: string };
+
+export type MemoWindow = {
+  measures: MeasureSummary[];
+  totalCount: number;
+  startIndex: number;
+  anchorIndex: number | null;
+};
+
 export class ScoreApi {
   private socket: WebSocket | null = null;
   private pending: Pending | null = null;
@@ -136,38 +148,60 @@ export class ScoreApi {
     return normalizeMeasure({ ...measure, notes: response.notes }).notes;
   }
 
-  async listMemoSummaries(revision: number): Promise<MeasureSummary[]> {
+  async listMemoWindow(
+    anchor: MemoWindowAnchor,
+    limit: number,
+    revision: number,
+  ): Promise<MemoWindow> {
+    const page = await this.send("listMemoWindow", { ...anchor, limit });
+    if (page.revision !== revision) throw new ScoreApiError("Score changed", "RevisionConflict");
+    if (
+      !Array.isArray(page.measures) ||
+      !Number.isSafeInteger(page.totalCount) ||
+      Number(page.totalCount) < 0 ||
+      !Number.isSafeInteger(page.startIndex) ||
+      Number(page.startIndex) < 1 ||
+      (page.anchorIndex !== null &&
+        (!Number.isSafeInteger(page.anchorIndex) ||
+          Number(page.anchorIndex) < 1 ||
+          Number(page.anchorIndex) > Number(page.totalCount))) ||
+      page.measures.length > limit ||
+      (page.measures.length > 0 &&
+        Number(page.startIndex) + page.measures.length - 1 > Number(page.totalCount))
+    )
+      throw new ScoreApiError("Invalid memo window");
     const memos: MeasureSummary[] = [];
-    let afterOrderKey: string | undefined;
-    do {
-      const page = await this.send("listMeasures", {
-        summaryOnly: true,
-        limit: 1000,
-        ...(afterOrderKey ? { afterOrderKey } : {}),
-      });
-      if (page.revision !== revision) throw new ScoreApiError("Score changed", "RevisionConflict");
-      if (!Array.isArray(page.measures)) throw new ScoreApiError("Invalid score summaries");
-      for (const raw of page.measures) {
-        if (!raw || typeof raw !== "object") throw new ScoreApiError("Invalid score summary");
-        const item = raw as Record<string, unknown>;
-        if (
-          typeof item.id !== "string" ||
-          typeof item.orderKey !== "string" ||
-          typeof item.createdAt !== "string" ||
-          typeof item.updatedAt !== "string" ||
-          !Number.isSafeInteger(item.ordinal) ||
-          Number(item.ordinal) < 1 ||
-          (item.memo !== undefined && typeof item.memo !== "string")
-        )
-          throw new ScoreApiError("Invalid score summary");
-        if (item.memo) memos.push(item as MeasureSummary);
-      }
-      const next = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
-      if (next && (next === afterOrderKey || page.measures.length === 0))
-        throw new ScoreApiError("Invalid score summary cursor");
-      afterOrderKey = next;
-    } while (afterOrderKey);
-    return memos;
+    for (const raw of page.measures) {
+      if (!raw || typeof raw !== "object") throw new ScoreApiError("Invalid score summary");
+      const item = raw as Record<string, unknown>;
+      if (
+        typeof item.id !== "string" ||
+        typeof item.orderKey !== "string" ||
+        typeof item.createdAt !== "string" ||
+        typeof item.updatedAt !== "string" ||
+        !Number.isSafeInteger(item.ordinal) ||
+        Number(item.ordinal) < 1 ||
+        typeof item.memo !== "string" ||
+        !item.memo ||
+        !Number.isFinite(Date.parse(item.updatedAt)) ||
+        !Number.isFinite(Date.parse(item.createdAt))
+      )
+        throw new ScoreApiError("Invalid score summary");
+      const previous = memos.at(-1);
+      if (
+        previous &&
+        (previous.updatedAt > item.updatedAt ||
+          (previous.updatedAt === item.updatedAt && previous.ordinal >= Number(item.ordinal)))
+      )
+        throw new ScoreApiError("Invalid memo ordering");
+      memos.push(item as MeasureSummary);
+    }
+    return {
+      measures: memos,
+      totalCount: page.totalCount as number,
+      startIndex: page.startIndex as number,
+      anchorIndex: page.anchorIndex as number | null,
+    };
   }
 
   private connect(): void {

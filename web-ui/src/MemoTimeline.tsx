@@ -1,5 +1,5 @@
 import {
-  useMemo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -11,6 +11,7 @@ import {
 import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
 import { Markdown } from "@astryxdesign/core/Markdown";
 import type { MeasureSummary } from "./model";
+import type { MemoWindow, MemoWindowAnchor } from "./api";
 
 type ResizeBoundary = "timeline" | "reader";
 type ResizeDrag = {
@@ -24,6 +25,7 @@ const SCORE_MIN_WIDTH = 360;
 const TIMELINE_MIN_WIDTH = 240;
 const READER_MIN_WIDTH = 320;
 const RESIZER_WIDTH = 8;
+const MEMO_HEIGHT = 104;
 
 function localDate(date: Date): ISODateString {
   const pad = (number: number) => String(number).padStart(2, "0");
@@ -37,12 +39,16 @@ function localTimestamp(value: string): string {
 }
 
 export function MemoTimeline({
-  measures,
+  revision,
+  loadWindow,
+  onLoadError,
   playbackMemo,
   children,
   onSelect,
 }: {
-  measures: MeasureSummary[];
+  revision: number | null;
+  loadWindow: (anchor: MemoWindowAnchor, limit: number, revision: number) => Promise<MemoWindow>;
+  onLoadError: (cause: unknown) => void;
   playbackMemo?: {
     sourceMeasureId: string;
     text: string;
@@ -55,27 +61,28 @@ export function MemoTimeline({
   const [day, setDay] = useState(() => localDate(new Date()));
   const [focusDate, setFocusDate] = useState(day);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedMemo, setSelectedMemo] = useState<MeasureSummary | null>(null);
+  const [windowPage, setWindowPage] = useState<MemoWindow | null>(null);
+  const [listViewport, setListViewport] = useState({ top: 0, height: 104 });
+  const [pendingScroll, setPendingScroll] = useState<number | null>(null);
   const [timelineWidth, setTimelineWidth] = useState(300);
   const [readerWidth, setReaderWidth] = useState(500);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const resizeDrag = useRef<ResizeDrag | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const pendingFollow = useRef<string | null>(null);
-  const memos = useMemo(
-    () =>
-      measures
-        .map((measure, index) => ({ measure, index }))
-        .filter(({ measure }) => Boolean(measure.memo))
-        .sort(
-          (a, b) =>
-            Date.parse(a.measure.updatedAt) - Date.parse(b.measure.updatedAt) || a.index - b.index,
-        ),
-    [measures],
-  );
-  const selected = memos.find(({ measure }) => measure.id === selectedId);
+  const requestId = useRef(0);
+  const pendingNavigation = useRef<number | null>(null);
+  const windowRequestActive = useRef(false);
+  const queuedWindowRequest = useRef<(() => Promise<void>) | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const validatedRevision = useRef<number | null>(null);
+  const memos = windowPage?.measures ?? [];
+  const selected = memos.find((measure) => measure.id === selectedId);
   const readerMemo =
-    selected?.measure ??
+    selected ??
+    (selectedMemo?.id === selectedId ? selectedMemo : null) ??
     (playbackMemo && selectedId === playbackMemo.sourceMeasureId
       ? {
           id: playbackMemo.sourceMeasureId,
@@ -84,24 +91,125 @@ export function MemoTimeline({
           updatedAt: playbackMemo.updatedAt,
         }
       : null);
+  const requestWindow = useCallback(
+    (anchor: MemoWindowAnchor, jump = false, requestedLimit?: number) => {
+      if (revision === null) return;
+      if (!jump && pendingNavigation.current !== null) return;
+      const request = ++requestId.current;
+      if (jump) pendingNavigation.current = request;
+      const height = listRef.current?.clientHeight ?? MEMO_HEIGHT;
+      const limit = Math.min(1000, requestedLimit ?? 3 * (Math.ceil(height / MEMO_HEIGHT) + 1));
+      const read = async () => {
+        try {
+          const page = await loadWindow(anchor, limit, revision);
+          if (request !== requestId.current) return;
+          if (jump && page.anchorIndex !== null) setPendingScroll(page.anchorIndex);
+          else if (jump) pendingNavigation.current = null;
+          if (page.totalCount === 0) {
+            setSelectedId(null);
+            setSelectedMemo(null);
+          }
+          setWindowPage(page);
+        } catch (cause: unknown) {
+          if (request === requestId.current) {
+            pendingNavigation.current = null;
+            onLoadError(cause);
+          }
+        }
+      };
+      if (windowRequestActive.current) {
+        queuedWindowRequest.current = read;
+        return;
+      }
+      windowRequestActive.current = true;
+      void (async () => {
+        let next: (() => Promise<void>) | null = read;
+        while (next) {
+          await next();
+          next = queuedWindowRequest.current;
+          queuedWindowRequest.current = null;
+        }
+        windowRequestActive.current = false;
+      })();
+    },
+    [loadWindow, onLoadError, revision],
+  );
   useEffect(() => {
-    if (!playbackMemo) return;
+    setWindowPage(null);
+    if (revision !== null) requestWindow({ fromIndex: 1 });
+    return () => {
+      requestId.current++;
+      pendingNavigation.current = null;
+      queuedWindowRequest.current = null;
+    };
+  }, [revision, requestWindow]);
+  useEffect(() => {
+    if (!playbackMemo || revision === null) return;
     setSelectedId(playbackMemo.sourceMeasureId);
-    pendingFollow.current = playbackMemo.sourceMeasureId;
+    setSelectedMemo(null);
     const date = localDate(new Date(playbackMemo.updatedAt));
     setDay(date);
     setFocusDate(date);
-  }, [playbackMemo]);
+    requestWindow({ aroundMeasureId: playbackMemo.sourceMeasureId }, true);
+  }, [playbackMemo, revision, requestWindow]);
+  useEffect(() => {
+    if (revision === null || revision === validatedRevision.current) return;
+    validatedRevision.current = revision;
+    const id = selectedIdRef.current;
+    if (!id) return;
+    let active = true;
+    void loadWindow({ aroundMeasureId: id }, 1, revision)
+      .then((page) => {
+        if (!active || selectedIdRef.current !== id) return;
+        if (page.anchorIndex === null) {
+          setSelectedId(null);
+          setSelectedMemo(null);
+        } else {
+          setSelectedMemo(page.measures[0]);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) onLoadError(cause);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadWindow, onLoadError, revision]);
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!list || !pendingFollow.current) return;
-    const item = Array.from(list.querySelectorAll<HTMLElement>("[data-memo-id]")).find(
-      (element) => element.dataset.memoId === pendingFollow.current,
-    );
-    if (!item) return;
-    list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top;
-    pendingFollow.current = null;
-  }, [selectedId, memos]);
+    if (!list) return;
+    const update = () =>
+      setListViewport((previous) =>
+        previous.top === list.scrollTop && previous.height === list.clientHeight
+          ? previous
+          : { top: list.scrollTop, height: list.clientHeight },
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (pendingScroll === null || !listRef.current) return;
+    const list = listRef.current;
+    list.scrollTop = (pendingScroll - 1) * MEMO_HEIGHT;
+    pendingNavigation.current = null;
+    setListViewport({ top: list.scrollTop, height: list.clientHeight });
+    setPendingScroll(null);
+  }, [pendingScroll, windowPage]);
+  useEffect(() => {
+    if (!windowPage || revision === null || pendingScroll !== null) return;
+    const count = Math.ceil(listViewport.height / MEMO_HEIGHT) + 1;
+    const visible = Math.floor(listViewport.top / MEMO_HEIGHT) + 1;
+    const first = Math.max(1, visible - count);
+    const last = Math.min(windowPage.totalCount, visible + 2 * count - 1);
+    if (
+      windowPage.startIndex === first &&
+      windowPage.measures.length === Math.max(0, last - first + 1)
+    )
+      return;
+    requestWindow({ fromIndex: first }, false, Math.max(1, last - first + 1));
+  }, [listViewport, pendingScroll, requestWindow, revision, windowPage]);
   const horizontalOverflow =
     workspaceWidth > 0 &&
     workspaceWidth > (workspaceRef.current?.parentElement?.clientWidth ?? workspaceWidth);
@@ -191,23 +299,12 @@ export function MemoTimeline({
   }
 
   function chooseDay(date: ISODateString) {
-    pendingFollow.current = null;
     setDay(date);
     setFocusDate(date);
-    const list = listRef.current;
-    if (!list) return;
-    const target =
-      memos.find(({ measure }) => localDate(new Date(measure.updatedAt)) === date) ??
-      [...memos].reverse().find(({ measure }) => localDate(new Date(measure.updatedAt)) < date) ??
-      memos[0];
-    const element = target
-      ? Array.from(list.querySelectorAll<HTMLElement>("[data-memo-id]")).find(
-          (item) => item.dataset.memoId === target.measure.id,
-        )
-      : null;
-    list.scrollTop = element
-      ? list.scrollTop + element.getBoundingClientRect().top - list.getBoundingClientRect().top
-      : list.scrollHeight;
+    const [year, month, dayOfMonth] = date.split("-").map(Number);
+    const start = new Date(year, month - 1, dayOfMonth);
+    const end = new Date(year, month - 1, dayOfMonth + 1);
+    requestWindow({ dayStart: start.toISOString(), dayEnd: end.toISOString() }, true);
   }
 
   return (
@@ -236,16 +333,28 @@ export function MemoTimeline({
               onChange={chooseDay}
             />
           </div>
-          <div className="memo-list min-h-0 overflow-y-auto" ref={listRef}>
-            {memos.map(({ measure }) => (
+          <div
+            className="memo-list min-h-0 overflow-y-auto"
+            ref={listRef}
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              setListViewport({ top: list.scrollTop, height: list.clientHeight });
+            }}
+          >
+            <div
+              aria-hidden="true"
+              style={{ height: `${((windowPage?.startIndex ?? 1) - 1) * MEMO_HEIGHT}px` }}
+            />
+            {memos.map((measure) => (
               <button
                 type="button"
-                className="grid w-full cursor-pointer gap-1 border-t border-border p-3 text-left hover:bg-card aria-pressed:bg-card"
+                className="grid h-[104px] w-full cursor-pointer gap-1 overflow-hidden border-t border-border p-3 text-left hover:bg-card aria-pressed:bg-card"
                 data-memo-id={measure.id}
                 key={measure.id}
                 aria-pressed={selectedId === measure.id}
                 onClick={() => {
                   setSelectedId(measure.id);
+                  setSelectedMemo(measure);
                   const date = localDate(new Date(measure.updatedAt));
                   setDay(date);
                   setFocusDate(date);
@@ -261,6 +370,12 @@ export function MemoTimeline({
                 <span className="line-clamp-2 text-xs">{measure.memo}</span>
               </button>
             ))}
+            <div
+              aria-hidden="true"
+              style={{
+                height: `${Math.max(0, (windowPage?.totalCount ?? 0) - (windowPage?.startIndex ?? 1) + 1 - memos.length) * MEMO_HEIGHT}px`,
+              }}
+            />
           </div>
         </section>
         <div
