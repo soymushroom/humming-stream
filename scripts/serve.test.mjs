@@ -337,6 +337,7 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
         if (options.stdio[0] === "ignore" && options.stdio[1] === "pipe") {
           const mcpSource = `
             process.stdout.write("HUMMING_HTTP_MCP_READY http://127.0.0.1:8766/mcp\\n");
+            setInterval(() => {}, 1000);
             process.on("SIGTERM", () => process.exit(0));
           `;
           return spawn(process.execPath, ["-e", mcpSource], options);
