@@ -208,18 +208,28 @@ juce::var ScoreCommands::execute(const juce::var& command)
         }
         else if (type == "listMeasures")
         {
-            fields(command, {"type", "afterOrderKey", "limit"});
+            fields(command, {"type", "afterOrderKey", "beforeOrderKey", "limit"});
             const auto limit = numberInteger(property(command, "limit"));
             if (limit <= 0 || limit > 1000) throw ScoreError("InvalidArgument", "invalid limit");
             std::optional<std::string> cursor;
             auto* obj = command.getDynamicObject();
             if (obj->hasProperty("afterOrderKey") && !obj->getProperty("afterOrderKey").isVoid())
                 cursor = string(obj->getProperty("afterOrderKey"));
-            auto page = stream.listMeasures(cursor, static_cast<std::size_t>(limit));
+            std::optional<std::string> before;
+            if (obj->hasProperty("beforeOrderKey") && !obj->getProperty("beforeOrderKey").isVoid())
+                before = string(obj->getProperty("beforeOrderKey"));
+            auto page = stream.listMeasures(cursor, static_cast<std::size_t>(limit), before);
             A list;
-            for (const auto& m : page.measures) list.add(measureJson(m));
+            for (std::size_t i = 0; i < page.measures.size(); ++i)
+            {
+                auto measure = measureJson(page.measures[i]);
+                put(measure, "ordinal", integer(page.ordinals[i]));
+                list.add(measure);
+            }
             put(result, "measures", V(list));
             put(result, "nextCursor", page.nextCursor ? text(*page.nextCursor) : V());
+            put(result, "revision", integer(page.revision));
+            put(result, "totalCount", integer(page.totalCount));
         }
         else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
         {

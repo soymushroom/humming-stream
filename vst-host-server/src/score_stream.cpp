@@ -747,14 +747,18 @@ Measure ScoreStream::getMeasure(const std::string& id)
     return impl->get(id);
 }
 
-MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit)
+MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, std::size_t limit,
+                                      const std::optional<std::string>& before)
 {
     if (limit == 0 || limit > 1000) throw ScoreError("InvalidArgument", "limit must be 1..1000");
+    if (after && before) throw ScoreError("InvalidArgument", "only one cursor may be supplied");
     std::lock_guard lock(impl->mutex);
+    Transaction transaction(impl->db, false);
     const auto sql = "SELECT " + impl->measureColumns() +
-        " FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?";
+        (before ? " FROM measures WHERE order_key<? ORDER BY order_key DESC LIMIT ?"
+                : " FROM measures WHERE order_key>? ORDER BY order_key LIMIT ?");
     Statement q(impl->db, sql.c_str());
-    q.integer(1, after ? parseKey(*after) : 0);
+    q.integer(1, before ? parseKey(*before) : after ? parseKey(*after) : 0);
     q.integer(2, static_cast<Key>(limit + 1));
     MeasurePage page;
     while (q.step())
@@ -765,6 +769,21 @@ MeasurePage ScoreStream::listMeasures(const std::optional<std::string>& after, s
             decode(q.isNull(2) ? impl->readArchive(q.text(3)) : q.blob(2)),
             createdAt, updatedAt, impl->measureMemo(q)});
     }
+    if (before) std::reverse(page.measures.begin(), page.measures.end());
+    page.revision = impl->revision();
+    Statement count(impl->db, "SELECT count(*) FROM measures");
+    count.step();
+    page.totalCount = count.integer(0);
+    if (!page.measures.empty())
+    {
+        Statement preceding(impl->db, "SELECT count(*) FROM measures WHERE order_key<?");
+        preceding.integer(1, parseKey(page.measures.front().orderKey));
+        preceding.step();
+        auto ordinal = preceding.integer(0) + 1;
+        for (std::size_t i = 0; i < page.measures.size(); ++i)
+            page.ordinals.push_back(ordinal++);
+    }
+    transaction.commit();
     return page;
 }
 

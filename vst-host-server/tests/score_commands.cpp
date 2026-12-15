@@ -466,6 +466,45 @@ articulations:
             (*result["measures"].getArray())[0]["createdAt"] == createdAt &&
             (*result["measures"].getArray())[0]["updatedAt"] == updatedAt,
             "listMeasures response includes measure timestamps");
+    {
+        ScoreStream ranged(":memory:", capabilities);
+        FakePlayback rangePlayback;
+        rangePlayback.state = "Stopped";
+        ScoreCommands rangeApi(ranged, capabilities, rangePlayback, nullptr, true);
+        auto added = rangeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto middleKey = added["inserted"][1]["orderKey"].toString().toStdString();
+        const auto middleId = added["inserted"][1]["id"].toString().toStdString();
+        auto before = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + middleKey + R"(","limit":1})");
+        require(before["measures"].isArray() && static_cast<int>(before["measures"][0]["ordinal"]) == 1,
+                "backward range is exclusive and uses global ordinals");
+        auto after = rangeApi.executeJson(R"({"type":"listMeasures","afterOrderKey":")" + middleKey + R"(","limit":1})");
+        require(after["measures"].isArray() && static_cast<int>(after["measures"][0]["ordinal"]) == 3,
+                "forward range returns global ordinal");
+        rangeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" + middleId + R"(","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+        after = rangeApi.executeJson(R"({"type":"listMeasures","afterOrderKey":")" + middleKey + R"(","limit":1})");
+        require(static_cast<int>(after["measures"][0]["ordinal"]) == 4,
+                "insertion renumbers following measures");
+        const auto lastKey = added["inserted"][2]["orderKey"].toString().toStdString();
+        before = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + lastKey + R"(","limit":1})");
+        require(before["measures"][0]["id"].toString().toStdString() == middleId &&
+                static_cast<int>(before["measures"][0]["ordinal"]) == 3 &&
+                before["nextCursor"] == before["measures"][0]["orderKey"],
+                "backward cursor identifies the earliest returned measure");
+        const auto previousKey = before["nextCursor"].toString().toStdString();
+        before = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + previousKey + R"(","limit":2})");
+        require(before["measures"].getArray()->size() == 2 &&
+                static_cast<int>(before["measures"][0]["ordinal"]) == 1 &&
+                static_cast<int>(before["measures"][1]["ordinal"]) == 2,
+                "backward pages stay in score order without overlap");
+        const auto invalid = rangeApi.executeJson(R"({"type":"listMeasures","beforeOrderKey":")" + lastKey + R"(","afterOrderKey":")" + middleKey + R"(","limit":1})");
+        require(invalid["error"]["code"] == "InvalidArgument", "opposing cursors are rejected");
+        rangeApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middleId + R"(","measureCount":1}]})");
+        after = rangeApi.executeJson(R"({"type":"listMeasures","afterOrderKey":")" + middleKey + R"(","limit":1})");
+        require(static_cast<int>(after["measures"][0]["ordinal"]) == 3 &&
+                static_cast<int>(after["revision"]) == 3 &&
+                static_cast<int>(after["totalCount"]) == 3,
+                "deletion renumbers measures and returns a coherent revision and count");
+    }
     for (const auto* velocity : {"0", "128", "1.5"})
     {
         const auto payload = std::string(
