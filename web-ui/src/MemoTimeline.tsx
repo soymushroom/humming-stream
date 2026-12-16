@@ -12,7 +12,7 @@ import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Markdown } from "@astryxdesign/core/Markdown";
-import { Clock, ClockPlus, Pencil, Tag } from "lucide-react";
+import { Pencil, Plus, Tag } from "lucide-react";
 import type { MeasureSummary, PlaybackState } from "./model";
 import type { MemoWindow, MemoWindowAnchor } from "./api";
 
@@ -396,7 +396,7 @@ export function MemoTimeline({
                 <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
                   {localTimestamp(measure.updatedAt)}
                 </time>
-                <span className="line-clamp-2 text-xs">{measure.memo}</span>
+                <span className="line-clamp-2 self-start text-xs">{measure.memo}</span>
               </button>
             ))}
             <div
@@ -454,7 +454,7 @@ export function MemoTimeline({
                 <Badge
                   role="group"
                   aria-label={`作成日時 ${localTimestamp(readerMemo.createdAt)}`}
-                  icon={<Icon icon={ClockPlus} size="sm" />}
+                  icon={<Icon icon={Plus} size="sm" />}
                   label={
                     <time dateTime={readerMemo.createdAt}>
                       {localTimestamp(readerMemo.createdAt)}
@@ -464,12 +464,7 @@ export function MemoTimeline({
                 <Badge
                   role="group"
                   aria-label={`更新日時 ${localTimestamp(readerMemo.updatedAt)}`}
-                  icon={
-                    <span className="inline-flex items-center gap-0.5">
-                      <Icon icon={Clock} size="sm" />
-                      <Icon icon={Pencil} size="sm" />
-                    </span>
-                  }
+                  icon={<Icon icon={Pencil} size="sm" />}
                   label={
                     <time dateTime={readerMemo.updatedAt}>
                       {localTimestamp(readerMemo.updatedAt)}

@@ -326,6 +326,22 @@ try {
     ["m-02", "m-06", "m-09"],
   );
   assert.equal(await page.locator('[data-memo-id="m-02"] strong').innerText(), "2 · m-02");
+  const previewGeometry = await page.locator('[data-memo-id="m-02"]').evaluate((item) => {
+    const preview = item.querySelector("span");
+    const style = getComputedStyle(preview);
+    return {
+      previewHeight: preview.getBoundingClientRect().height,
+      lineHeight: parseFloat(style.lineHeight),
+      previewBottom: preview.getBoundingClientRect().bottom,
+      contentBottom:
+        item.getBoundingClientRect().bottom - parseFloat(getComputedStyle(item).paddingBottom),
+    };
+  });
+  assert.ok(
+    Math.abs(previewGeometry.previewHeight - previewGeometry.lineHeight * 2) <= 0.1 &&
+      previewGeometry.previewBottom <= previewGeometry.contentBottom + 0.1,
+    `two complete preview lines fit inside the timeline item: ${JSON.stringify(previewGeometry)}`,
+  );
   state.playback = {
     ...state.playback,
     state: "Playing",
@@ -444,6 +460,13 @@ try {
     assert.equal(await chip.count(), 1);
     assert.ok((await chip.locator("svg").count()) >= 1);
   }
+  const createdChip = metadata.getByRole("group", { name: /作成日時/ });
+  const updatedChip = metadata.getByRole("group", { name: /更新日時/ });
+  assert.equal(await createdChip.locator("svg").count(), 1);
+  assert.equal(await createdChip.locator("svg.lucide-plus").count(), 1);
+  assert.equal(await updatedChip.locator("svg").count(), 1);
+  assert.equal(await updatedChip.locator("svg.lucide-pencil").count(), 1);
+  assert.equal(await metadata.locator("svg.lucide-clock, svg.lucide-clock-plus").count(), 0);
   assert.equal(await metadata.locator("button, a, [role=button]").count(), 0);
   const chipBoxes = await metadata.locator("[aria-label]").evaluateAll((chips) =>
     chips.map((chip) => ({
