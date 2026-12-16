@@ -12,6 +12,7 @@ import { parseServeArgs, resolveServePaths, runServeCli, startServe } from "./se
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hostReadyFrame = "HUMMING_HOST_READY\n";
 const hostStoppedFrame = "\x1eHUMMING_HOST_STOPPED\x1f";
+const hostRolledBackFrame = "\x1eHUMMING_HOST_ROLLED_BACK\x1f";
 
 async function syntheticRoot() {
   const root = path.join(repo, "build-vp", `.serve-test-${process.pid}-${randomUUID()}`);
@@ -51,6 +52,15 @@ async function waitForFile(file, timeoutMs) {
   return null;
 }
 
+async function waitForProbe(probe, expected, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await probe()) === expected) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
 class FakeChild extends EventEmitter {
   constructor({
     host,
@@ -75,6 +85,7 @@ class FakeChild extends EventEmitter {
     this.stdin = new EventEmitter();
     this.stdin.destroyed = false;
     this.stdin.writes = [];
+    this.stateSaveRequests = 0;
     this.stdin.write = (text, callback) => {
       this.stdin.writes.push(text);
       if (host && writeError) {
@@ -83,12 +94,15 @@ class FakeChild extends EventEmitter {
           callback?.(writeError);
         });
       } else {
-        if (host && respondToStop && text === "stop\n")
+        if (host && text === "stop\n") this.stateSaveRequests += 1;
+        if (host && respondToStop && (text === "stop\n" || text === "rollback\n"))
           setTimeout(() => {
             const acknowledge =
               acknowledgeStop && ((exitCode === 0 && !hostStopSignal) || acknowledgeWithSignal);
             if (acknowledge && !this.acknowledgeAfterExit) {
-              const chunks = this.acknowledgementChunks ?? [hostStoppedFrame];
+              const chunks = this.acknowledgementChunks ?? [
+                text === "rollback\n" ? hostRolledBackFrame : hostStoppedFrame,
+              ];
               for (const chunk of chunks) this.stdout.emit("data", Buffer.from(chunk));
             }
             this.exitWith(exitCode, hostStopSignal);
@@ -139,6 +153,8 @@ function fakeDependencies({
   hostExitBeforeReady = true,
   mcpExitBeforeReady = true,
   hostAcknowledgesStop = true,
+  uiExitBeforeReady = false,
+  uiExitCode = 1,
   hostAcknowledgesAfterExit = false,
   hostAcknowledgementChunks = null,
   hostStopSignal = null,
@@ -192,11 +208,13 @@ function fakeDependencies({
       if (mcp && !mcpReady && mcpExitBeforeReady) setImmediate(() => child.exitWith(mcpExitCode));
       if (host && !hostReady && hostExitBeforeReady)
         setImmediate(() => child.exitWith(hostExitCode));
+      if (!host && !mcp && uiExitBeforeReady) setImmediate(() => child.exitWith(uiExitCode));
       return child;
     },
     probeUi: async () => portOccupied || uiSpawned,
     writeHostOutput: () => {},
-    uiStartTimeoutMs: 100,
+    uiStartTimeoutMs: 1000,
+    uiReadyStabilityMs: 150,
     hostStartTimeoutMs: 100,
     startupHostStopTimeoutMs: 10,
     hostStopTimeoutMs: 30,
@@ -243,6 +261,44 @@ test("a host completion acknowledgement delivered after exit is consumed before 
     assert.equal(result.code, 0);
     assert.deepEqual(result.errors, []);
     assert.equal(controller.state, "stopped");
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("UI readiness waits for stable responses after a transient startup response", async () => {
+  const root = await syntheticRoot();
+  const { dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  dependencies.uiStartTimeoutMs = 1000;
+  const probeResponses = [false, true, false, true, true];
+  dependencies.probeUi = async () => probeResponses.shift() ?? true;
+  let controller;
+  try {
+    controller = await startServe({}, dependencies);
+    assert.equal(probeResponses.length, 0);
+    assert.equal((await controller.requestStop(true)).code, 0);
+  } finally {
+    if (controller?.state === "running") await controller.requestStop(true);
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("a UI child exit code 1 before readiness fails startup", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies({
+    uiExitBeforeReady: true,
+    uiExitCode: 1,
+  });
+  dependencies.repositoryRoot = root;
+  try {
+    await assert.rejects(
+      startServe({}, dependencies),
+      /Web UI exited before it was ready \(exit code 1\)/,
+    );
+    assert.equal(children.length, 1);
+    assert.equal(children[0].child.exitCode, 1);
+    assert.equal(mcpChildren.length, 0);
   } finally {
     await removeSyntheticRoot(root);
   }
@@ -299,6 +355,7 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
   const root = await syntheticRoot();
   const socket = createServer();
   let controller;
+  let uiChild;
   try {
     await rm(path.join(root, "web-ui", "node_modules", "vite-plus"), { recursive: true });
     await symlink(
@@ -342,16 +399,22 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
           `;
           return spawn(process.execPath, ["-e", mcpSource], options);
         }
-        return spawn(executable, [...args, "--port", String(port)], {
+        uiChild = spawn(executable, [...args, "--port", String(port)], {
           ...options,
           cwd: path.join(repo, "web-ui"),
           stdio: "ignore",
         });
+        return uiChild;
       },
     });
-    assert.equal(await probeUi(), true);
+    assert.equal(
+      await waitForProbe(probeUi, true, 5000),
+      true,
+      `UI did not remain reachable (exit code ${uiChild?.exitCode}, signal ${uiChild?.signalCode})`,
+    );
+    assert.equal(uiChild.exitCode, null, "UI child exited after startup readiness");
     assert.equal((await controller.requestStop(true)).code, 0);
-    assert.equal(await probeUi(), false);
+    assert.equal(await waitForProbe(probeUi, false, 5000), true);
   } finally {
     if (controller?.state === "running") await controller.requestStop(true);
     if (socket.listening) await new Promise((resolve) => socket.close(resolve));
@@ -523,7 +586,7 @@ test("a host startup failure cleans up only the UI process it started", async ()
   }
 });
 
-test("an HTTP MCP startup failure stops only the owned MCP/UI and safely shuts down the host", async () => {
+test("an HTTP MCP startup failure rolls back the owned processes without saving plugin state", async () => {
   const root = await syntheticRoot();
   const { children, mcpChildren, dependencies } = fakeDependencies({
     mcpReady: false,
@@ -537,7 +600,8 @@ test("an HTTP MCP startup failure stops only the owned MCP/UI and safely shuts d
     );
     assert.equal(children.length, 2);
     assert.equal(mcpChildren.length, 1);
-    assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
+    assert.deepEqual(children[1].child.stdin.writes, ["rollback\n"]);
+    assert.equal(children[1].child.stateSaveRequests, 0);
     assert.equal(children[0].child.killCalls.length, 1);
   } finally {
     await removeSyntheticRoot(root);
@@ -771,7 +835,8 @@ test("a UI exit while the host is starting aborts startup and cleans up owned ch
     while (children.length < 2) await new Promise((resolve) => setImmediate(resolve));
     children[0].child.exitWith(2);
     await assert.rejects(starting, /Web UI exited before VST host was ready/);
-    assert.equal(children[1].child.stdin.writes[0], "stop\n");
+    assert.equal(children[1].child.stdin.writes[0], "rollback\n");
+    assert.equal(children[1].child.stateSaveRequests, 0);
     assert.equal(children[0].child.killCalls.length, 0);
   } finally {
     await removeSyntheticRoot(root);
@@ -919,7 +984,7 @@ test(
           windowsHide: options.windowsHide,
           detached: options.detached,
         }));
-        const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => process.exit(23), 150)"], {
+        const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => process.exit(23), 1000)"], {
           ...options,
         });
         if (!host) uiStarted = true;
@@ -1195,7 +1260,8 @@ test("a completed host frame is parsed before stdout closes and does not pin the
     runnerStderr += chunk;
   });
   try {
-    assert.equal(await waitForFile(`${marker}.stop-requested`, 2_000), "yes");
+    const stopRequested = await waitForFile(`${marker}.stop-requested`, 4_000);
+    assert.equal(stopRequested, "yes");
     const result = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve(null), 5_000);
       runner.once("exit", (code, signal) => {

@@ -42,7 +42,7 @@ PCMは48 kHz stereo、512フレーム単位でレンダーし、有限サイズ�
 
 ## プラグイン状態の安全な保存
 
-`savePluginState()`（WebSocketの `saveState`）は `Stopped` の後に限ります。Playing/Paused/WaitingForDataは `PluginStateNotStopped` で拒否します。停止処理の反映、ホストが管理する全ノートの終了、発音する未処理MIDIの消化、stop receiptの確認を待ちます。停止中は `PluginStateBusy`、レンダーや停止状態を確認できない場合は `PluginStateUnavailable` で拒否します。通常終了時の `vp run serve` はホストが停止を要求し、処理済みstop receiptを確認してから保存します。プラグイン出力の無音・非有限値は保存条件ではなく、`Stopped` だけで残響やプラグイン内部の状態まで無音・不変とは保証しません。
+`savePluginState()`（WebSocketの `saveState`）は `Stopped` の後に限ります。Playing/Paused/WaitingForDataは `PluginStateNotStopped` で拒否します。停止処理の反映、ホストが管理する全ノートの終了、発音する未処理MIDIの消化、stop receiptの確認を待ちます。停止中は `PluginStateBusy`、レンダーや停止状態を確認できない場合は `PluginStateUnavailable` で拒否します。通常終了時の `vp run serve` はホストが停止を要求し、処理済みstop receiptを確認してから保存します。起動中にreadinessへ到達できなかった場合はrollback終了を要求し、再生停止と既存の状態保存処理の完了を待って閉じますが、新しい状態保存は開始しません。rollbackと予期しない子プロセス終了はserveを失敗終了させます。実行中の障害では、ホストが応答し安全な停止を確認した場合だけ保存を試みます。プラグイン出力の無音・非有限値は保存条件ではなく、`Stopped` だけで残響やプラグイン内部の状態まで無音・不変とは保証しません。
 
 状態取得中は `processBlock` と並行させず、境界で現在の処理を完了してからメッセージスレッドで状態を取得します。取得中もレンダースレッドは512サンプル単位の無音PCMを作り、サンプル位置を進めます。取得後は次のPCM位置からプラグイン処理を再開し、送信キューの破棄を状態取得による再生位置の進行と取り違えません。再生開始、NoteOff/CC/キースイッチを含む直接MIDI、プラグイン状態変更を `PluginStateBusy` で拒否します。取得が実際に戻るまで排他を解除しません。取得タイムアウトでもプラグイン呼出しを強制終了せず、完了まで再生開始を拒否します。ディスク書込みは取得後の別スレッドで行い、対象ファイルの配置完了後だけ保存成功を返します。保存完了前に別の保存を開始しません。
 

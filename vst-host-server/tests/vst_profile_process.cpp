@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -35,7 +36,8 @@ bool rejected(const std::wstring& host, const std::wstring& plugin,
 
 bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
                         bool parentEof = false, bool renderFailure = false,
-                        std::filesystem::path cwdOverride = {}, bool writeFailure = false)
+                        std::filesystem::path cwdOverride = {}, bool writeFailure = false,
+                        bool rollback = false)
 {
     if (renderFailure &&
         !SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", L"1")) return false;
@@ -130,7 +132,12 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
                 parentInput = nullptr;
             }
             else if (sent)
-                sent = WriteFile(parentInput, "stop\n", 5, &written, nullptr) && written == 5;
+            {
+                const auto command = rollback ? "rollback\n" : "stop\n";
+                const auto commandSize = static_cast<DWORD>(std::strlen(command));
+                sent = WriteFile(parentInput, command, commandSize, &written, nullptr) &&
+                       written == commandSize;
+            }
             const bool exited = sent && WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0;
             if (!exited)
             {
@@ -150,9 +157,23 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
             }
             const auto expectedOutput = renderFailure ? "plugin processing failed" :
                 (writeFailure ? "PluginStateError" : "");
-            const bool acknowledged = output.find("HUMMING_HOST_STOPPED") != std::string::npos;
+            const bool acknowledged =
+                output.find(rollback ? "HUMMING_HOST_ROLLED_BACK" : "HUMMING_HOST_STOPPED") !=
+                std::string::npos;
             const bool stateExists = std::filesystem::exists(statePath);
-            if (renderFailure || writeFailure)
+            if (rollback)
+            {
+                std::string currentState;
+                if (stateExists)
+                {
+                    std::ifstream input(statePath, std::ios::binary);
+                    currentState.assign(std::istreambuf_iterator<char>(input),
+                                        std::istreambuf_iterator<char>());
+                }
+                ok = ready && sent && exited && hasCode && code == 0 && acknowledged &&
+                     hadPriorState && stateExists && currentState == previousState;
+            }
+            else if (renderFailure || writeFailure)
             {
                 std::string currentState;
                 if (hadPriorState)
@@ -188,6 +209,18 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
     if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
     if (writeFailure) SetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", nullptr);
     return ok;
+}
+
+bool controlledStartupRollback(const std::wstring& host, const std::wstring& plugin)
+{
+    const auto cwd = std::filesystem::current_path() /
+        (L"controlled-rollback-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    if (!std::filesystem::create_directory(cwd)) return false;
+    const bool seeded = controlledShutdown(host, plugin, false, false, cwd);
+    const bool preserved = seeded && controlledShutdown(host, plugin, false, false, cwd, false, true);
+    std::filesystem::remove_all(cwd);
+    return preserved;
 }
 
 bool controlledShutdownPreservesStateOnWriteFailure(const std::wstring& host,
@@ -594,6 +627,7 @@ int wmain(int argc, wchar_t** argv)
                     controlledShutdown(argv[1], argv[2]) &&
                     controlledShutdown(argv[1], argv[2], true) &&
                     controlledShutdown(argv[1], argv[2], false, true) &&
+                    controlledStartupRollback(argv[1], argv[2]) &&
                     controlledShutdownPreservesStateOnWriteFailure(argv[1], argv[2], argv[3]) &&
                     controlledShutdownPreservesStateOnStopFailure(argv[1], argv[2]) &&
                     controlledShutdownAfterParentEof(argv[3], argv[2]) &&
