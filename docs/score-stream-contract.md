@@ -128,7 +128,7 @@ MCPではWebSocketの `type` を除いた同じ引数を使います。
 
 ## ホスト操作
 
-`savePluginState()` とWebSocketの `{"type":"saveState"}` は同じ保存処理を呼び出します。停止・無音確認、排他、回復記録とエラーの契約は[アーキテクチャ](architecture.md)に従います。現在の公開APIは直接MIDI送信コマンドを提供しません。MIDI出力は譜面再生から行います。
+`savePluginState()` とWebSocketの `{"type":"saveState"}` は同じ保存処理を呼び出します。停止完了の確認、排他、回復記録とエラーの契約は[アーキテクチャ](architecture.md)に従います。現在の公開APIは直接MIDI送信コマンドを提供しません。MIDI出力は譜面再生から行います。
 
 ## 非同期再生エラー
 

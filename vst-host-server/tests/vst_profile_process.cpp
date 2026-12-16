@@ -34,17 +34,40 @@ bool rejected(const std::wstring& host, const std::wstring& plugin,
 }
 
 bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
-                        bool parentEof = false, bool renderFailure = false)
+                        bool parentEof = false, bool renderFailure = false,
+                        std::filesystem::path cwdOverride = {}, bool writeFailure = false)
 {
     if (renderFailure &&
         !SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", L"1")) return false;
-    const auto cwd = std::filesystem::current_path() /
-        (L"controlled-host-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-         std::to_wstring(GetTickCount64()));
-    const bool ownsDirectory = std::filesystem::create_directory(cwd);
-    if (!ownsDirectory)
+    if (writeFailure && !SetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", L"1"))
     {
         if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
+        return false;
+    }
+    const bool ownsDirectory = cwdOverride.empty();
+    const auto cwd = ownsDirectory ? std::filesystem::current_path() /
+        (L"controlled-host-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64())) : std::move(cwdOverride);
+    const bool directoryReady = ownsDirectory ? std::filesystem::create_directory(cwd) :
+        std::filesystem::is_directory(cwd);
+    if (!directoryReady)
+    {
+        if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
+        if (writeFailure) SetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", nullptr);
+        return false;
+    }
+    std::string previousState;
+    const auto statePath = cwd / L"hummingbird_state.bin";
+    const bool hadPriorState = std::filesystem::exists(statePath);
+    if (hadPriorState)
+    {
+        std::ifstream input(statePath, std::ios::binary);
+        if (!input) return false;
+        previousState.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    if (writeFailure && !hadPriorState)
+    {
+        SetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", nullptr);
         return false;
     }
 
@@ -125,17 +148,33 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
                              std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
                     output.append(buffer, count);
             }
-            const auto expectedOutput = renderFailure ? "plugin processing failed" : "PluginState";
+            const auto expectedOutput = renderFailure ? "plugin processing failed" :
+                (writeFailure ? "PluginStateError" : "");
             const bool acknowledged = output.find("HUMMING_HOST_STOPPED") != std::string::npos;
-            ok = ready && sent && exited && hasCode && code != 0 &&
-                 output.find(expectedOutput) != std::string::npos &&
-                 !acknowledged &&
-                 !std::filesystem::exists(cwd / L"hummingbird_state.bin");
+            const bool stateExists = std::filesystem::exists(statePath);
+            if (renderFailure || writeFailure)
+            {
+                std::string currentState;
+                if (hadPriorState)
+                {
+                    std::ifstream input(statePath, std::ios::binary);
+                    currentState.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+                }
+                const bool statePreserved = hadPriorState
+                    ? stateExists && currentState == previousState : !stateExists;
+                ok = ready && sent && exited && hasCode && code != 0 &&
+                     (!*expectedOutput || output.find(expectedOutput) != std::string::npos) &&
+                     !acknowledged && statePreserved;
+            }
+            else
+                ok = ready && sent && exited && hasCode && code == 0 && acknowledged && stateExists;
             if (!ok)
                 std::cerr << "controlled shutdown failed: parentEof=" << parentEof
-                          << " renderFailure=" << renderFailure << " ready=" << ready
-                          << " sent=" << sent << " exited=" << exited << " code=" << code
-                          << " acknowledged=" << acknowledged << " output=" << output << '\n';
+                          << " renderFailure=" << renderFailure << " writeFailure=" << writeFailure
+                          << " ready=" << ready << " sent=" << sent << " exited=" << exited
+                          << " hasCode=" << hasCode << " code=" << code
+                          << " acknowledged=" << acknowledged << " stateExists=" << stateExists
+                          << " cwd=" << cwd.string() << " output=" << output << '\n';
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
         }
@@ -145,9 +184,52 @@ bool controlledShutdown(const std::wstring& host, const std::wstring& plugin,
     if (parentInput) CloseHandle(parentInput);
     if (parentOutput) CloseHandle(parentOutput);
     if (childOutput) CloseHandle(childOutput);
-    std::filesystem::remove_all(cwd);
+    if (ownsDirectory) std::filesystem::remove_all(cwd);
     if (renderFailure) SetEnvironmentVariableW(L"HUMMING_SYNTHETIC_PROCESS_FAILURE", nullptr);
+    if (writeFailure) SetEnvironmentVariableW(L"HUMMING_TEST_WRITE_FAILURE", nullptr);
     return ok;
+}
+
+bool controlledShutdownPreservesStateOnWriteFailure(const std::wstring& host,
+                                                     const std::wstring& plugin,
+                                                     const std::wstring& testHost)
+{
+    const auto cwd = std::filesystem::current_path() /
+        (L"controlled-save-failure-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    if (!std::filesystem::create_directory(cwd)) return false;
+    const auto prefix = L"Local\\humming-controlled-save-failure-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto started = CreateEventW(nullptr, TRUE, FALSE, (prefix + L"-started").c_str());
+    const auto release = CreateEventW(nullptr, TRUE, TRUE, (prefix + L"-release").c_str());
+    if (!started || !release)
+    {
+        if (started) CloseHandle(started);
+        if (release) CloseHandle(release);
+        std::filesystem::remove_all(cwd);
+        return false;
+    }
+    SetEnvironmentVariableW(L"HUMMING_TEST_PREFIX", prefix.c_str());
+    const bool seeded = controlledShutdown(host, plugin, false, false, cwd);
+    const bool preserved = seeded && controlledShutdown(testHost, plugin, false, false, cwd, true);
+    SetEnvironmentVariableW(L"HUMMING_TEST_PREFIX", nullptr);
+    CloseHandle(started);
+    CloseHandle(release);
+    std::filesystem::remove_all(cwd);
+    return preserved;
+}
+
+bool controlledShutdownPreservesStateOnStopFailure(const std::wstring& host,
+                                                    const std::wstring& plugin)
+{
+    const auto cwd = std::filesystem::current_path() /
+        (L"controlled-stop-failure-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    if (!std::filesystem::create_directory(cwd)) return false;
+    const bool seeded = controlledShutdown(host, plugin, false, false, cwd);
+    const bool preserved = seeded && controlledShutdown(host, plugin, false, true, cwd);
+    std::filesystem::remove_all(cwd);
+    return preserved;
 }
 
 bool controlledShutdownAfterParentEof(const std::wstring& host, const std::wstring& plugin,
@@ -512,6 +594,8 @@ int wmain(int argc, wchar_t** argv)
                     controlledShutdown(argv[1], argv[2]) &&
                     controlledShutdown(argv[1], argv[2], true) &&
                     controlledShutdown(argv[1], argv[2], false, true) &&
+                    controlledShutdownPreservesStateOnWriteFailure(argv[1], argv[2], argv[3]) &&
+                    controlledShutdownPreservesStateOnStopFailure(argv[1], argv[2]) &&
                     controlledShutdownAfterParentEof(argv[3], argv[2]) &&
                     parentEofCollisionPreservesDirectory(argv[3], argv[2]) &&
                     forcedTerminationDuringTeardownHasNoAcknowledgement(argv[3], argv[2]);

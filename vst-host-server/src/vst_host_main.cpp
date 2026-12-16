@@ -332,9 +332,8 @@ public:
                                     if (readiness == humming::SaveReadiness::unavailable) status = GuiStatus::failed;
                                     else if (!server_->playback()->lastError().empty()) status = GuiStatus::playbackError;
                                     else if (readiness == humming::SaveReadiness::notStopped) status = GuiStatus::notStopped;
-                                    else if (readiness == humming::SaveReadiness::ready && render_->observedSilent())
-                                        status = GuiStatus::ready;
-                                    else status = GuiStatus::waiting;
+                                    else if (readiness == humming::SaveReadiness::ready) status = GuiStatus::ready;
+                                    else status = GuiStatus::stopping;
                                 }
                                 guiStatus_ = status;
 #ifdef HUMMING_HOST_TESTING
@@ -776,7 +775,34 @@ private:
     {
         if (controlledShutdownRequested_.exchange(false))
         {
-            saveAndQuit();
+            if (!captureGate_ || !server_ || !server_->playback())
+            {
+                fail("controlled shutdown cannot request playback stop");
+                return;
+            }
+            if (server_->playback()->saveReadiness() != humming::SaveReadiness::ready &&
+                !captureGate_->stopPending())
+                captureGate_->requestStop();
+            controlledShutdownWaitingForStop_ = true;
+        }
+        if (controlledShutdownWaitingForStop_)
+        {
+            if (!server_ || !server_->playback() || !render_ || render_->failed())
+            {
+                fail("controlled shutdown could not confirm playback stop; plugin state was not saved");
+                return;
+            }
+            const auto readiness = server_->playback()->saveReadiness();
+            if (readiness == humming::SaveReadiness::unavailable)
+            {
+                fail("controlled shutdown could not confirm playback stop; plugin state was not saved");
+                return;
+            }
+            if (readiness == humming::SaveReadiness::ready && !captureGate_->stopPending())
+            {
+                controlledShutdownWaitingForStop_ = false;
+                saveAndQuit();
+            }
             return;
         }
 #ifdef HUMMING_HOST_TESTING
@@ -800,7 +826,6 @@ private:
                 {
                     case GuiStatus::notStopped: window_->setStatus("Not stopped: select Stop before saving"); break;
                     case GuiStatus::stopping: window_->setStatus("Stopping"); break;
-                    case GuiStatus::waiting: window_->setStatus("Waiting for silence"); break;
                     case GuiStatus::ready: window_->setStatus("Ready to save (rechecked on save)"); break;
                     case GuiStatus::failed: window_->setStatus("Processing failed: restart required"); break;
                     case GuiStatus::playbackError: window_->setStatus("Playback error: stop or inspect playback status"); break;
@@ -1010,8 +1035,9 @@ private:
     bool controlledShutdownSucceeded_ = false;
     std::atomic<bool> controlledShutdownStopping_{false}, controlledShutdownRequested_{false};
     std::atomic<bool> controlledShutdownAccepted_{false};
+    bool controlledShutdownWaitingForStop_ = false;
     std::thread controlledShutdownThread_;
-    enum class GuiStatus { checking, notStopped, stopping, waiting, ready, failed, playbackError, recovery, saving, unavailable };
+    enum class GuiStatus { checking, notStopped, stopping, ready, failed, playbackError, recovery, saving, unavailable };
     std::atomic<GuiStatus> guiStatus_{GuiStatus::checking};
     std::atomic<bool> statusStopping_{false};
     std::thread statusThread_;

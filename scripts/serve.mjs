@@ -738,7 +738,7 @@ function askToStop(signal) {
     }
     signal?.addEventListener("abort", onAbort, { once: true });
     terminal.question(
-      "Stop HTTP MCP and UI, then request host save/exit? First stop playback in the browser UI and wait for Stopped. The host rechecks every save condition. [y/N] ",
+      "Stop HTTP MCP and UI, then request host save/exit? The host will stop playback, confirm Stopped, then save plugin state. [y/N] ",
       (answer) => finish(/^(y|yes)$/i.test(answer.trim())),
     );
     terminal.once("close", () => finish(false));
