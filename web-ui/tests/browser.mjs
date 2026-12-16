@@ -7,14 +7,14 @@ import { createServer } from "vite";
 import { memoWindow } from "./memo-fixture.mjs";
 
 const measures = Array.from({ length: 12 }, (_, index) => ({
-  id: `m-${String(index + 1).padStart(2, "0")}`,
+  id: index === 3 ? "measure-123456789012" : `m-${String(index + 1).padStart(2, "0")}`,
   orderKey: `order-${String(index + 1).padStart(2, "0")}`,
   ordinal: index + 1,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T12:00:00.000Z`,
   ...(index === 1
     ? {
-        memo: "# Memo heading\n\n- item\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))",
+        memo: "# Memo heading\n\nFirst line\ncontinued line\n\nSecond paragraph.\n\n- item\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))",
       }
     : index === 5
       ? { memo: "Second memo", updatedAt: "2026-01-02T12:00:00.000Z" }
@@ -262,9 +262,63 @@ try {
   assert.equal(await page.getByRole("region", { name: "スコア" }).count(), 1);
   assert.equal(await page.getByRole("region", { name: "選択した生成メモ" }).count(), 1);
   assert.equal(await page.locator(".score-row").count(), 1);
+  assert.equal(
+    await page.locator('[data-measure-id="m-01"] .measure-head strong').innerText(),
+    "01 · m-01",
+  );
+  assert.equal(
+    await page.locator('[data-measure-id="m-02"] .measure-head strong').innerText(),
+    "02 · m-02",
+  );
+  assert.equal(
+    await page.locator('[data-measure-id="measure-123456789012"] .measure-head strong').innerText(),
+    "04 · 123456789012",
+  );
+  const scoreGeometry = () =>
+    page.locator("#score-canvas").evaluate((canvas) => {
+      const measure = canvas.querySelector(".measure");
+      const body = measure.querySelector(".measure-body");
+      const note = body.querySelector(".note");
+      const dock = document.querySelector(".player-dock");
+      return {
+        canvasHeight: canvas.clientHeight,
+        scrollHeight: canvas.scrollHeight,
+        measureHeight: measure.getBoundingClientRect().height,
+        bodyHeight: body.getBoundingClientRect().height,
+        noteHeight: note.getBoundingClientRect().height,
+        noteFontSize: getComputedStyle(note).fontSize,
+        noteTop: note.getBoundingClientRect().top - body.getBoundingClientRect().top,
+        guideTop:
+          body.querySelector("span").getBoundingClientRect().top - body.getBoundingClientRect().top,
+        dockBottom: dock.getBoundingClientRect().bottom,
+      };
+    });
+  const normalScore = await scoreGeometry();
+  assert.ok(Math.abs(normalScore.measureHeight - (normalScore.canvasHeight - 24)) < 2);
+  await page.setViewportSize({ width: 1280, height: 1080 });
+  const tallScore = await scoreGeometry();
+  assert.ok(tallScore.measureHeight > normalScore.measureHeight + 250);
+  assert.ok(tallScore.noteTop > normalScore.noteTop);
+  assert.ok(tallScore.guideTop > normalScore.guideTop);
+  assert.equal(tallScore.noteHeight, normalScore.noteHeight);
+  assert.equal(tallScore.noteFontSize, normalScore.noteFontSize);
+  await page.setViewportSize({ width: 1280, height: 180 });
+  const shortScore = await scoreGeometry();
+  assert.ok(shortScore.measureHeight >= 220);
+  assert.ok(shortScore.scrollHeight > shortScore.canvasHeight);
+  assert.ok(Math.abs(shortScore.dockBottom - 180) < 2);
+  assert.ok(
+    await page.locator("#score-canvas").evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop > 0;
+    }),
+  );
+  assert.ok(Math.abs((await scoreGeometry()).dockBottom - 180) < 2);
+  await page.setViewportSize({ width: 1280, height: 800 });
   assert.equal(await page.getByLabel("単音 C4").count(), 1);
   assert.equal(await page.getByLabel("コード C shape1", { exact: true }).count(), 1);
   assert.equal(await page.getByLabel("Play Key noise").count(), 1);
+  await page.locator('[data-memo-id="m-09"]').waitFor();
   assert.deepEqual(
     await page
       .locator(".memo-list [data-memo-id]")
@@ -291,6 +345,18 @@ try {
   await page.waitForFunction(
     () =>
       document.querySelector('[data-measure-id="m-07"]')?.getAttribute("data-current") === "true",
+  );
+  assert.equal(
+    await page.locator('[data-measure-id="m-07"] .measure-head strong').innerText(),
+    "07 · m-07",
+  );
+  assert.notEqual(
+    await page
+      .locator('[data-measure-id="m-07"]')
+      .evaluate((element) => getComputedStyle(element).backgroundColor),
+    await page
+      .locator('[data-measure-id="m-06"]')
+      .evaluate((element) => getComputedStyle(element).backgroundColor),
   );
   assert.equal(await page.locator('[data-memo-id="m-06"]').getAttribute("aria-pressed"), "true");
   state.playback = { ...state.playback, state: "Stopped", position: null };
@@ -372,11 +438,63 @@ try {
     await page.locator(".memo-reader header").innerText(),
     "m-02\n2026/01/01 09:00\n2026/01/02 21:00",
   );
+  const metadata = page.locator(".memo-reader header");
+  for (const label of ["小節ID m-02", "作成日時 2026/01/01 09:00", "更新日時 2026/01/02 21:00"]) {
+    const chip = metadata.getByRole("group", { name: label, exact: true });
+    assert.equal(await chip.count(), 1);
+    assert.ok((await chip.locator("svg").count()) >= 1);
+  }
+  assert.equal(await metadata.locator("button, a, [role=button]").count(), 0);
+  const chipBoxes = await metadata.locator("[aria-label]").evaluateAll((chips) =>
+    chips.map((chip) => ({
+      x: chip.getBoundingClientRect().x,
+      y: chip.getBoundingClientRect().y,
+    })),
+  );
+  assert.ok(chipBoxes[0].x < chipBoxes[1].x && chipBoxes[1].x < chipBoxes[2].x);
+  assert.equal(chipBoxes[0].y, chipBoxes[2].y);
+  assert.equal(await metadata.evaluate((element) => getComputedStyle(element).flexWrap), "wrap");
+  await metadata.evaluate((element) => {
+    element.style.width = "170px";
+  });
+  const wrappedRows = await metadata
+    .locator('[role="group"]')
+    .evaluateAll((chips) => chips.map((chip) => chip.getBoundingClientRect().y));
+  assert.ok(wrappedRows[2] > wrappedRows[0], "chips wrap at narrow widths");
+  await metadata.evaluate((element) => {
+    element.style.width = "";
+  });
+  const paragraphs = page.locator(".memo-reader").getByRole("paragraph");
+  assert.equal(await paragraphs.nth(0).innerText(), "First line continued line");
+  assert.equal(await paragraphs.nth(1).innerText(), "Second paragraph.");
+  const paragraphGap = await paragraphs
+    .nth(0)
+    .evaluate(
+      (paragraph) =>
+        paragraph.nextElementSibling.getBoundingClientRect().top -
+        paragraph.getBoundingClientRect().bottom,
+    );
+  assert.ok(paragraphGap >= 12, "blank-line paragraphs have visible separation");
   assert.equal(await page.locator(".memo-reader li").innerText(), "item");
   assert.equal(await page.locator(".memo-reader table td").count(), 2);
   assert.equal(await page.locator(".memo-reader script").count(), 0);
   assert.equal(await page.evaluate(() => window.memoAttack), undefined);
   assert.equal(await page.locator('.memo-reader a[href^="javascript:"]').count(), 0);
+  if (process.env.SCORE_UI_SCREENSHOT) {
+    const scrollLeft = await page
+      .locator("#score-canvas")
+      .evaluate((element) => element.scrollLeft);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.locator("#score-canvas").evaluate((element) => {
+      element.scrollLeft = 0;
+    });
+    await page.locator('[data-measure-id="m-01"] .note').first().waitFor();
+    await page.screenshot({ path: process.env.SCORE_UI_SCREENSHOT });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator("#score-canvas").evaluate((element, left) => {
+      element.scrollLeft = left;
+    }, scrollLeft);
+  }
   await page.locator(".memo-list").evaluate((list) => {
     list.style.flex = "0 0 60px";
     list.scrollTop = 0;
