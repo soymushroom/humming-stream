@@ -82,6 +82,7 @@ class FakeChild extends EventEmitter {
   }) {
     super();
     this.stdout = new EventEmitter();
+    this.stderr = new EventEmitter();
     this.stdin = new EventEmitter();
     this.stdin.destroyed = false;
     this.stdin.writes = [];
@@ -173,8 +174,11 @@ function fakeDependencies({
     platform: "win32",
     spawnProcess: (_executable, args, options) => {
       const host = options.stdio[0] === "pipe";
-      const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
-      if (!host && !mcp) uiSpawned = true;
+      const mcp = args.some((arg) => String(arg).endsWith("http-mcp.mjs"));
+      const ui = args.some((arg) =>
+        String(arg).endsWith(`${path.sep}vite-plus${path.sep}bin${path.sep}vp`),
+      );
+      if (ui) uiSpawned = true;
       const child = new FakeChild({
         host,
         readyMarker:
@@ -198,7 +202,7 @@ function fakeDependencies({
         killExitCode: uiKillExitCode,
         killSignal: uiKillSignal,
       });
-      const entry = { child, args, options, host, mcp };
+      const entry = { child, args, options, host, mcp, ui };
       if (mcp) mcpChildren.push(entry);
       else children.push(entry);
       if (mcp && hostExitDuringMcpReadiness) {
@@ -208,7 +212,7 @@ function fakeDependencies({
       if (mcp && !mcpReady && mcpExitBeforeReady) setImmediate(() => child.exitWith(mcpExitCode));
       if (host && !hostReady && hostExitBeforeReady)
         setImmediate(() => child.exitWith(hostExitCode));
-      if (!host && !mcp && uiExitBeforeReady) setImmediate(() => child.exitWith(uiExitCode));
+      if (ui && uiExitBeforeReady) setImmediate(() => child.exitWith(uiExitCode));
       return child;
     },
     probeUi: async () => portOccupied || uiSpawned,
@@ -224,6 +228,35 @@ function fakeDependencies({
   };
   return { children, mcpChildren, dependencies };
 }
+
+test("pipes detached UI output and forwards its stdout and stderr", async () => {
+  const root = await syntheticRoot();
+  const { children, dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  let stdout = "";
+  let stderr = "";
+  dependencies.writeUiOutput = (text) => {
+    stdout += text;
+  };
+  dependencies.writeUiError = (text) => {
+    stderr += text;
+  };
+  let controller;
+  try {
+    controller = await startServe({}, dependencies);
+    const ui = children.find((entry) => entry.ui);
+    assert.ok(ui);
+    assert.deepEqual(ui.options.stdio, ["ignore", "pipe", "pipe"]);
+    ui.child.stdout.emit("data", Buffer.from("Vite startup output\n"));
+    ui.child.stderr.emit("data", Buffer.from("Vite startup diagnostic\n"));
+    assert.equal(stdout, "Vite startup output\n");
+    assert.equal(stderr, "Vite startup diagnostic\n");
+    assert.equal((await controller.requestStop(true)).code, 0);
+  } finally {
+    if (controller?.state === "running") await controller.requestStop(true);
+    await removeSyntheticRoot(root);
+  }
+});
 
 test("parses serve paths and rejects duplicate or unknown options", () => {
   assert.deepEqual(
@@ -391,7 +424,8 @@ test("the launcher starts and stops the real Vite+ UI with a synthetic host", as
       spawnProcess: (executable, args, options) => {
         if (options.stdio[0] === "pipe")
           return spawn(process.execPath, ["-e", hostSource], options);
-        if (options.stdio[0] === "ignore" && options.stdio[1] === "pipe") {
+        const mcp = args.some((arg) => String(arg).endsWith("http-mcp.mjs"));
+        if (mcp) {
           const mcpSource = `
             process.stdout.write("HUMMING_HTTP_MCP_READY http://127.0.0.1:8766/mcp\\n");
             setInterval(() => {}, 1000);
@@ -1016,8 +1050,9 @@ test(
       repositoryRoot: root,
       platform: "win32",
       probeUi: async () => uiStarted,
-      spawnProcess: (_executable, _args, options) => {
+      spawnProcess: (_executable, args, options) => {
         const host = Array.isArray(options.stdio) && options.stdio[0] === "pipe";
+        const mcp = args.some((arg) => String(arg).endsWith("http-mcp.mjs"));
         if (host) console.error("host spawn", JSON.stringify({
           stdio: options.stdio,
           windowsHide: options.windowsHide,
@@ -1026,7 +1061,7 @@ test(
         const child = spawn(process.execPath, ["-e", host ? hostSource : "setTimeout(() => process.exit(23), 1000)"], {
           ...options,
         });
-        if (!host) uiStarted = true;
+        if (!host && !mcp) uiStarted = true;
         return child;
       },
       hostStopTimeoutMs: 100,
@@ -1146,9 +1181,9 @@ for (const scenario of ["stdout", "stderr", "startup-ui-cleanup"]) {
         repositoryRoot: ${JSON.stringify(root)},
         probeUi: async () => uiStarted,
         probeMcpPort: async () => true,
-        spawnProcess: (_exe, _args, options) => {
+        spawnProcess: (_exe, args, options) => {
           const host = options.stdio[0] === "pipe";
-          const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
+          const mcp = args.some((arg) => String(arg).endsWith("http-mcp.mjs"));
           const source = host
             ? ${JSON.stringify(hostSource)}
             : mcp
@@ -1266,9 +1301,9 @@ test("a completed host frame is parsed before stdout closes and does not pin the
       signalEmitter: signals,
       probeUi: async () => uiStarted,
       probeMcpPort: async () => true,
-      spawnProcess: (_executable, _args, options) => {
+      spawnProcess: (_executable, args, options) => {
         const host = options.stdio[0] === "pipe";
-        const mcp = options.stdio[0] === "ignore" && options.stdio[1] === "pipe";
+        const mcp = args.some((arg) => String(arg).endsWith("http-mcp.mjs"));
         const mcpSource = "setInterval(()=>{},1000);process.stdout.write('HUMMING_HTTP_MCP_READY\\\\n');process.on('SIGTERM',()=>process.exit(0));";
         const child = spawn(process.execPath, ["-e", host ? hostSource : mcp ? mcpSource : uiSource], {
           ...options,

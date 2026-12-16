@@ -426,6 +426,7 @@ async function stopUi(life, dependencies) {
       life.child.unref?.();
       life.child.stdin?.unref?.();
       life.child.stdout?.unref?.();
+      life.child.stderr?.unref?.();
     }
   }
   return { outcome, forced };
@@ -549,6 +550,8 @@ async function cleanupOwned(ui, host, httpMcp, dependencies, startupCleanup = fa
 const defaultDependencies = {
   spawnProcess,
   writeHostOutput: (text) => writeOutputSafely(process.stdout, text),
+  writeUiOutput: (text) => writeOutputSafely(process.stdout, text),
+  writeUiError: (text) => writeOutputSafely(process.stderr, text),
   probeUi: async () => {
     try {
       const response = await fetch(uiUrl, { signal: AbortSignal.timeout(750) });
@@ -601,12 +604,14 @@ export async function startServe(options, dependencies = {}) {
       [paths.vite, "dev", "--host", "127.0.0.1", "--strictPort"],
       {
         cwd: path.join(paths.repositoryRoot, "web-ui"),
-        stdio: "inherit",
+        stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         detached: true,
       },
       deps,
     );
+    ui.child.stdout?.on("data", (chunk) => deps.writeUiOutput(chunk));
+    ui.child.stderr?.on("data", (chunk) => deps.writeUiError(chunk));
     await waitForUi(ui, {
       signal,
       probeUi: deps.probeUi,
