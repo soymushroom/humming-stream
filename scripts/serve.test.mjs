@@ -896,6 +896,45 @@ test("unexpected host exit fails the command and cleans up its owned UI", async 
   }
 });
 
+test("an already-exited host is not sent a state-save command during lifecycle cleanup", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    children[1].child.exitWith(2);
+    const result = await controller.done;
+    assert.equal(result.code, 1);
+    assert.match(result.errors[0], /VST host exited unexpectedly \(exit code 2\)/);
+    assert.equal(controller.state, "failed");
+    assert.deepEqual(children[1].child.stdin.writes, []);
+    assert.equal(children[1].child.stateSaveRequests, 0);
+    assert.deepEqual(children[0].child.killCalls, ["SIGTERM"]);
+    assert.deepEqual(mcpChildren[0].child.killCalls, ["SIGTERM"]);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
+test("an unexpected UI exit after readiness fails serve and shuts down the remaining children", async () => {
+  const root = await syntheticRoot();
+  const { children, mcpChildren, dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  try {
+    const controller = await startServe({}, dependencies);
+    children[0].child.exitWith(1);
+    const result = await controller.done;
+    assert.equal(result.code, 1);
+    assert.match(result.errors[0], /Web UI exited unexpectedly \(exit code 1\)/);
+    assert.equal(controller.state, "failed");
+    assert.deepEqual(children[1].child.stdin.writes, ["stop\n"]);
+    assert.equal(children[1].child.exitCode, 0);
+    assert.deepEqual(mcpChildren[0].child.killCalls, ["SIGTERM"]);
+  } finally {
+    await removeSyntheticRoot(root);
+  }
+});
+
 test("an unexpected child exit aborts an open shutdown confirmation", async () => {
   const root = await syntheticRoot();
   const { children, dependencies } = fakeDependencies();
