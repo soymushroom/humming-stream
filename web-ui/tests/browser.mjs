@@ -325,9 +325,112 @@ try {
       .evaluateAll((items) => items.map((item) => item.dataset.memoId)),
     ["m-02", "m-06", "m-09"],
   );
-  assert.equal(await page.locator('[data-memo-id="m-02"] strong').innerText(), "2 · m-02");
+  const timelineItem = page.locator('[data-memo-id="m-02"]');
+  for (const label of [
+    "小節No 2",
+    "小節ID m-02",
+    "作成日時 2026/01/01 09:00",
+    "更新日時 2026/01/02 21:00",
+  ]) {
+    assert.equal(await timelineItem.getByRole("group", { name: label, exact: true }).count(), 1);
+  }
+  assert.equal(await timelineItem.locator(".memo-measure-title").count(), 0);
+  const chipFlow = await timelineItem.locator(".memo-measure-metadata").evaluate((container) => {
+    const chips = [...container.querySelectorAll('[role="group"]')];
+    const rows = Map.groupBy(chips, (chip) => chip.getBoundingClientRect().top);
+    const rowBoxes = [...rows.values()].map((row) =>
+      row.map((chip) => chip.getBoundingClientRect()),
+    );
+    const style = getComputedStyle(container);
+    const preview = container.nextElementSibling.getBoundingClientRect();
+    return {
+      flexWrap: style.flexWrap,
+      count: chips.length,
+      rows: rows.size,
+      rowGap: style.rowGap,
+      columnGap: style.columnGap,
+      chipLineGap:
+        Math.min(...rowBoxes[1].map((box) => box.top)) -
+        Math.max(...rowBoxes[0].map((box) => box.bottom)),
+      chipBodyGap: preview.top - Math.max(...rowBoxes.at(-1).map((box) => box.bottom)),
+    };
+  });
+  assert.equal(chipFlow.flexWrap, "wrap");
+  assert.equal(chipFlow.count, 4);
+  assert.ok(chipFlow.rows > 1, "all timeline chips share one wrapping flow");
+  assert.ok(
+    Math.abs(chipFlow.chipLineGap - parseFloat(chipFlow.columnGap)) < 0.1,
+    `wrapped chip rows use the same gap as adjacent chips: ${JSON.stringify(chipFlow)}`,
+  );
+  assert.ok(
+    Math.abs(chipFlow.chipBodyGap - 17) < 2,
+    `chip-to-body spacing stays unchanged: ${JSON.stringify(chipFlow)}`,
+  );
+  assert.equal(
+    await timelineItem.getByRole("group", { name: "小節No 2" }).locator("svg.lucide-hash").count(),
+    1,
+  );
+  assert.equal(
+    await timelineItem
+      .getByRole("group", { name: /作成日時/ })
+      .locator("svg.lucide-plus")
+      .count(),
+    1,
+  );
+  assert.equal(
+    await timelineItem
+      .getByRole("group", { name: /更新日時/ })
+      .locator("svg.lucide-pencil")
+      .count(),
+    1,
+  );
+  assert.equal(await page.getByRole("separator", { name: "タイムライン幅を変更" }).count(), 0);
+  const calendarGeometry = await page.locator(".memo-calendar").evaluate((wrapper) => {
+    const wrapperBox = wrapper.getBoundingClientRect();
+    const calendarBox = wrapper.firstElementChild.getBoundingClientRect();
+    const style = getComputedStyle(wrapper);
+    const leftPadding = parseFloat(style.paddingLeft);
+    const rightPadding = parseFloat(style.paddingRight);
+    const contentCenter = (wrapperBox.left + leftPadding + wrapperBox.right - rightPadding) / 2;
+    return {
+      paneWidth: wrapper.parentElement.getBoundingClientRect().width,
+      leftPadding,
+      rightPadding,
+      centerOffset: Math.abs((calendarBox.left + calendarBox.right) / 2 - contentCenter),
+      dividerWidth: parseFloat(
+        getComputedStyle(wrapper.parentElement.nextElementSibling).borderLeftWidth,
+      ),
+      gridLeftMargin:
+        wrapper.querySelector('[role="grid"] [role="columnheader"]').getBoundingClientRect().left -
+        wrapper.parentElement.getBoundingClientRect().left,
+      gridRightMargin:
+        wrapper.parentElement.getBoundingClientRect().right -
+        [...wrapper.querySelectorAll('[role="grid"] [role="columnheader"]')]
+          .at(-1)
+          .getBoundingClientRect().right,
+    };
+  });
+  assert.equal(calendarGeometry.paneWidth, 300);
+  assert.equal(calendarGeometry.leftPadding, calendarGeometry.rightPadding);
+  assert.ok(calendarGeometry.centerOffset < 0.1);
+  assert.equal(calendarGeometry.dividerWidth, 1);
+  assert.ok(
+    Math.abs(calendarGeometry.gridLeftMargin - calendarGeometry.gridRightMargin) < 1,
+    `calendar grid has equal side margins: ${JSON.stringify(calendarGeometry)}`,
+  );
+  const timelineChipBoxes = await timelineItem.evaluate((item) => {
+    const itemBox = item.getBoundingClientRect();
+    return [...item.querySelectorAll('[role="group"]')].map((chip) => {
+      const box = chip.getBoundingClientRect();
+      return { left: box.left, right: box.right, itemLeft: itemBox.left, itemRight: itemBox.right };
+    });
+  });
+  assert.ok(
+    timelineChipBoxes.every((box) => box.left >= box.itemLeft && box.right <= box.itemRight),
+    `metadata chips fit the fixed timeline width: ${JSON.stringify(timelineChipBoxes)}`,
+  );
   const previewGeometry = await page.locator('[data-memo-id="m-02"]').evaluate((item) => {
-    const preview = item.querySelector("span");
+    const preview = item.querySelector(".line-clamp-2");
     const style = getComputedStyle(preview);
     return {
       previewHeight: preview.getBoundingClientRect().height,
@@ -546,7 +649,6 @@ try {
   assert.equal(await page.locator(".memo-reader h1").innerText(), "Memo heading");
 
   const workspace = page.locator(".workspace");
-  const timeline = page.getByRole("separator", { name: "タイムライン幅を変更" });
   const widths = () =>
     workspace.evaluate((element) =>
       [".memo-timeline", ".score-column", ".memo-reader"].map(
@@ -554,22 +656,21 @@ try {
       ),
     );
   assert.equal((await widths())[0], 300);
-  const separatorBox = await timeline.boundingBox();
+  const readerSeparator = page.getByRole("separator", { name: "Markdown幅を変更" });
+  const separatorBox = await readerSeparator.boundingBox();
   await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y + 24);
   await page.mouse.down();
   await page.mouse.move(separatorBox.x + separatorBox.width / 2 - 20, separatorBox.y + 24);
   await page.mouse.up();
-  assert.equal((await widths())[0], 280);
-  await timeline.focus();
+  assert.equal((await widths())[2], 520);
+  assert.equal((await widths())[0], 300);
+  await readerSeparator.focus();
   const skipsBeforeResize = state.commands.filter(
     (command) => command.type === "skipPlayback",
   ).length;
   await page.keyboard.press("ArrowLeft");
-  assert.equal((await widths())[0], 260);
-  const readerSeparator = page.getByRole("separator", { name: "Markdown幅を変更" });
-  await readerSeparator.focus();
-  await page.keyboard.press("ArrowLeft");
-  assert.equal((await widths())[2], 520);
+  assert.equal((await widths())[2], 540);
+  assert.equal((await widths())[0], 300);
   assert.equal(
     state.commands.filter((command) => command.type === "skipPlayback").length,
     skipsBeforeResize,
@@ -581,6 +682,7 @@ try {
       .evaluate((element) => element.scrollWidth > element.clientWidth),
   );
   assert.ok((await widths()).every((width) => width > 0));
+  assert.equal((await widths())[0], 300);
   await page.setViewportSize({ width: 1280, height: 800 });
 
   const beforeTimeout = state.commands.length;
