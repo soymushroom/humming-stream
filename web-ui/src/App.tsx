@@ -588,8 +588,12 @@ function App() {
                 setViewport({ left: canvas.scrollLeft, width: canvas.clientWidth });
               }}
             >
-              <div className="score-rows relative w-max min-w-full p-3">
-                <div className="score-row row-track flex w-max" role="group" aria-label="譜面">
+              <div className="score-rows relative h-full min-h-[244px] w-max min-w-full p-3">
+                <div
+                  className="score-row row-track flex h-full w-max"
+                  role="group"
+                  aria-label="譜面"
+                >
                   <div
                     className="shrink-0"
                     aria-hidden="true"
@@ -600,21 +604,21 @@ function App() {
                     const segments = noteSegmentsByMeasure[index];
                     return (
                       <article
-                        className={`measure relative h-[220px] w-[228px] shrink-0 border-x border-border ${index === currentMeasureIndex ? "bg-card" : ""}`}
+                        className={`measure relative flex h-full w-[228px] shrink-0 flex-col border-x border-border ${index === currentMeasureIndex ? "bg-card" : ""}`}
                         data-measure-id={measure.id}
                         data-ordinal={measure.ordinal}
                         data-current={index === currentMeasureIndex}
                         key={measure.id}
                         aria-label={`小節 ${measure.ordinal}, ${measure.timeSignature}`}
                       >
-                        <header className="measure-head flex h-[29px] items-center justify-between px-2 text-xs text-secondary">
+                        <header className="measure-head flex h-[29px] shrink-0 items-center justify-between px-2 text-xs text-secondary">
                           <strong>
                             {String(measure.ordinal).padStart(2, "0")}
-                            {index === currentMeasureIndex ? ` · ${measure.id.slice(-12)}` : ""}
+                            {` · ${measure.id.slice(-12)}`}
                           </strong>
                           <span>{measure.timeSignature}</span>
                         </header>
-                        <div className="measure-body relative h-[191px] overflow-hidden">
+                        <div className="measure-body relative min-h-[191px] flex-1 overflow-hidden">
                           {[23, 33, 43, 53, 63].map((position) => (
                             <span
                               aria-hidden="true"

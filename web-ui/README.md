@@ -62,7 +62,11 @@ memo and aligns the calendar and timeline; measures without memos retain the
 previous selection. At startup the current playback memo is selected if present,
 otherwise the calendar selects today. With no memos both the timeline and
 reader are empty. The reader displays GFM Markdown; embedded HTML is shown as
-text and unsafe links are disabled.
+text and unsafe links are disabled. Blank-line-separated Markdown paragraphs
+are visually separated, without splitting single newlines or changing stored
+memo text. Above the memo, read-only chips show the last 12 characters of the
+measure ID, creation time, and update time, in that order; timestamps use
+local `YYYY/MM/DD HH:mm` format and the chips wrap when needed.
 
 An acknowledged operation followed by a failed status read is reported as
 successful with its subsequent state unconfirmed, not as an unknown operation
@@ -76,7 +80,11 @@ treated as confirmation that playback succeeded or that an error was cleared.
 
 The calendar/timeline, score and Markdown panes are resizable. Narrow windows
 scroll horizontally instead of hiding a pane. The score remains in one row,
-with the transport at the bottom of its pane. Score and memo details are loaded
+using the available height above the transport. Pitch and guide spacing adapt
+to the height without stretching notes or text; on very short screens the
+score scrolls vertically while the transport stays at the bottom. Every
+displayed measure shows its score-wide number and the last 12 characters of
+its ID, and the current measure remains highlighted. Score and memo details are loaded
 in separate bounded windows around the visible ranges, with about one viewport
 on each side. Scrolling reloads evicted details. Score windows follow score
 order; memo windows follow update time with score-order ties. Both use
@@ -86,7 +94,8 @@ measure; manual score scrolling is preserved while paused or stopped.
 `vp run test` runs the real-WebSocket timeout correlation regression and
 launches headless Chrome with a dedicated profile under `.browser-profile`
 and an in-process WebSocket mock. It never connects to a Kontakt instance or
-produces audio.
+produces audio. Set `SCORE_UI_SCREENSHOT` to a file path when running
+`node tests/browser.mjs` to capture a 1920×1080 mock-data screenshot.
 
 On Windows, `vp run test:streaming` uses the Release host and synthetic VST
 already built in `build-vp` to check external HTTP MCP appends, score display,

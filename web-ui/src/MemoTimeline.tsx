@@ -9,7 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Icon } from "@astryxdesign/core/Icon";
 import { Markdown } from "@astryxdesign/core/Markdown";
+import { Pencil, Plus, Tag } from "lucide-react";
 import type { MeasureSummary, PlaybackState } from "./model";
 import type { MemoWindow, MemoWindowAnchor } from "./api";
 
@@ -393,7 +396,7 @@ export function MemoTimeline({
                 <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
                   {localTimestamp(measure.updatedAt)}
                 </time>
-                <span className="line-clamp-2 text-xs">{measure.memo}</span>
+                <span className="line-clamp-2 self-start text-xs">{measure.memo}</span>
               </button>
             ))}
             <div
@@ -441,11 +444,33 @@ export function MemoTimeline({
         >
           {readerMemo && (
             <article>
-              <header>
-                <div>{readerMemo.id.slice(-12)}</div>
-                <time dateTime={readerMemo.createdAt}>{localTimestamp(readerMemo.createdAt)}</time>
-                <br />
-                <time dateTime={readerMemo.updatedAt}>{localTimestamp(readerMemo.updatedAt)}</time>
+              <header className="mb-4 flex flex-wrap items-center gap-2">
+                <Badge
+                  role="group"
+                  aria-label={`小節ID ${readerMemo.id.slice(-12)}`}
+                  icon={<Icon icon={Tag} size="sm" />}
+                  label={readerMemo.id.slice(-12)}
+                />
+                <Badge
+                  role="group"
+                  aria-label={`作成日時 ${localTimestamp(readerMemo.createdAt)}`}
+                  icon={<Icon icon={Plus} size="sm" />}
+                  label={
+                    <time dateTime={readerMemo.createdAt}>
+                      {localTimestamp(readerMemo.createdAt)}
+                    </time>
+                  }
+                />
+                <Badge
+                  role="group"
+                  aria-label={`更新日時 ${localTimestamp(readerMemo.updatedAt)}`}
+                  icon={<Icon icon={Pencil} size="sm" />}
+                  label={
+                    <time dateTime={readerMemo.updatedAt}>
+                      {localTimestamp(readerMemo.updatedAt)}
+                    </time>
+                  }
+                />
               </header>
               <Markdown>{readerMemo.memo ?? ""}</Markdown>
             </article>
