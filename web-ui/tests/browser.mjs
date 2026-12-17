@@ -334,9 +334,19 @@ try {
   ]) {
     assert.equal(await timelineItem.getByRole("group", { name: label, exact: true }).count(), 1);
   }
-  const timelineTitle = await timelineItem.locator(".memo-measure-title").innerText();
-  assert.equal(timelineTitle.replace(/\s+/g, " ").trim(), "2");
-  assert.equal(timelineTitle.includes("m-02"), false);
+  assert.equal(await timelineItem.locator(".memo-measure-title").count(), 0);
+  const chipFlow = await timelineItem.locator(".memo-measure-metadata").evaluate((container) => ({
+    flexWrap: getComputedStyle(container).flexWrap,
+    count: container.querySelectorAll('[role="group"]').length,
+    rows: new Set(
+      [...container.querySelectorAll('[role="group"]')].map(
+        (chip) => chip.getBoundingClientRect().top,
+      ),
+    ).size,
+  }));
+  assert.equal(chipFlow.flexWrap, "wrap");
+  assert.equal(chipFlow.count, 4);
+  assert.ok(chipFlow.rows > 1, "all timeline chips share one wrapping flow");
   assert.equal(
     await timelineItem.getByRole("group", { name: "小節No 2" }).locator("svg.lucide-hash").count(),
     1,

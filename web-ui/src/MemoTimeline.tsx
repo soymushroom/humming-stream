@@ -403,15 +403,13 @@ export function MemoTimeline({
                   onSelect?.(measure);
                 }}
               >
-                <div className="memo-measure-title flex items-center gap-1">
+                <div className="memo-measure-metadata flex flex-wrap gap-1">
                   <Badge
                     role="group"
                     aria-label={`小節No ${measure.ordinal}`}
                     icon={<Icon icon={Hash} size="sm" />}
                     label={measure.ordinal}
                   />
-                </div>
-                <div className="flex flex-wrap gap-1">
                   <MeasureMetadata measure={measure} />
                 </div>
                 <span className="line-clamp-2 self-start text-xs">{measure.memo}</span>
