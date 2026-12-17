@@ -390,7 +390,7 @@ export function MemoTimeline({
             {memos.map((measure) => (
               <button
                 type="button"
-                className="grid h-[144px] w-full cursor-pointer gap-1 overflow-hidden border-t border-border p-2 text-left hover:bg-card aria-pressed:bg-card"
+                className="flex h-[144px] w-full cursor-pointer flex-col overflow-hidden border-t border-border p-2 text-left hover:bg-card aria-pressed:bg-card"
                 data-memo-id={measure.id}
                 key={measure.id}
                 aria-pressed={selectedId === measure.id}
@@ -403,7 +403,7 @@ export function MemoTimeline({
                   onSelect?.(measure);
                 }}
               >
-                <div className="memo-measure-metadata flex flex-wrap gap-1">
+                <div className="memo-measure-metadata flex flex-wrap content-start gap-x-1 gap-y-1">
                   <Badge
                     role="group"
                     aria-label={`小節No ${measure.ordinal}`}
@@ -412,7 +412,7 @@ export function MemoTimeline({
                   />
                   <MeasureMetadata measure={measure} />
                 </div>
-                <span className="line-clamp-2 self-start text-xs">{measure.memo}</span>
+                <span className="mt-4 line-clamp-2 self-start text-xs">{measure.memo}</span>
               </button>
             ))}
             <div

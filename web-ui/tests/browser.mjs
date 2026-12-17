@@ -335,18 +335,37 @@ try {
     assert.equal(await timelineItem.getByRole("group", { name: label, exact: true }).count(), 1);
   }
   assert.equal(await timelineItem.locator(".memo-measure-title").count(), 0);
-  const chipFlow = await timelineItem.locator(".memo-measure-metadata").evaluate((container) => ({
-    flexWrap: getComputedStyle(container).flexWrap,
-    count: container.querySelectorAll('[role="group"]').length,
-    rows: new Set(
-      [...container.querySelectorAll('[role="group"]')].map(
-        (chip) => chip.getBoundingClientRect().top,
-      ),
-    ).size,
-  }));
+  const chipFlow = await timelineItem.locator(".memo-measure-metadata").evaluate((container) => {
+    const chips = [...container.querySelectorAll('[role="group"]')];
+    const rows = Map.groupBy(chips, (chip) => chip.getBoundingClientRect().top);
+    const rowBoxes = [...rows.values()].map((row) =>
+      row.map((chip) => chip.getBoundingClientRect()),
+    );
+    const style = getComputedStyle(container);
+    const preview = container.nextElementSibling.getBoundingClientRect();
+    return {
+      flexWrap: style.flexWrap,
+      count: chips.length,
+      rows: rows.size,
+      rowGap: style.rowGap,
+      columnGap: style.columnGap,
+      chipLineGap:
+        Math.min(...rowBoxes[1].map((box) => box.top)) -
+        Math.max(...rowBoxes[0].map((box) => box.bottom)),
+      chipBodyGap: preview.top - Math.max(...rowBoxes.at(-1).map((box) => box.bottom)),
+    };
+  });
   assert.equal(chipFlow.flexWrap, "wrap");
   assert.equal(chipFlow.count, 4);
   assert.ok(chipFlow.rows > 1, "all timeline chips share one wrapping flow");
+  assert.ok(
+    Math.abs(chipFlow.chipLineGap - parseFloat(chipFlow.columnGap)) < 0.1,
+    `wrapped chip rows use the same gap as adjacent chips: ${JSON.stringify(chipFlow)}`,
+  );
+  assert.ok(
+    Math.abs(chipFlow.chipBodyGap - 17) < 2,
+    `chip-to-body spacing stays unchanged: ${JSON.stringify(chipFlow)}`,
+  );
   assert.equal(
     await timelineItem.getByRole("group", { name: "小節No 2" }).locator("svg.lucide-hash").count(),
     1,
