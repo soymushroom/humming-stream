@@ -258,6 +258,53 @@ test("pipes detached UI output and forwards its stdout and stderr", async () => 
   }
 });
 
+test("forwards output from a real detached UI child through captured streams", async () => {
+  const root = await syntheticRoot();
+  const { dependencies } = fakeDependencies();
+  dependencies.repositoryRoot = root;
+  let uiSpawned = false;
+  dependencies.probeUi = async () => uiSpawned;
+  let stdout = "";
+  let stderr = "";
+  dependencies.writeUiOutput = (text) => {
+    stdout += text.toString();
+  };
+  dependencies.writeUiError = (text) => {
+    stderr += text.toString();
+  };
+  const fakeSpawnProcess = dependencies.spawnProcess;
+  dependencies.spawnProcess = (executable, args, options) => {
+    const ui = args.some((arg) =>
+      String(arg).endsWith(`${path.sep}vite-plus${path.sep}bin${path.sep}vp`),
+    );
+    if (ui) {
+      uiSpawned = true;
+      const source = `
+        process.stdout.write("real UI stdout\\n");
+        process.stderr.write("real UI stderr\\n");
+        setInterval(() => {}, 1000);
+      `;
+      return spawn(process.execPath, ["-e", source], options);
+    }
+    return fakeSpawnProcess(executable, args, options);
+  };
+  let controller;
+  try {
+    controller = await startServe({}, dependencies);
+    assert.ok(
+      await waitForProbe(
+        async () => stdout.includes("real UI stdout") && stderr.includes("real UI stderr"),
+        true,
+        1000,
+      ),
+    );
+    assert.equal((await controller.requestStop(true)).code, 0);
+  } finally {
+    if (controller?.state === "running") await controller.requestStop(true);
+    await removeSyntheticRoot(root);
+  }
+});
+
 test("parses serve paths and rejects duplicate or unknown options", () => {
   assert.deepEqual(
     parseServeArgs(["--project", "projects/demo", "--plugin", "C:\\Plugins\\test.vst3"]),

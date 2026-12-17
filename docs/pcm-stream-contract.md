@@ -53,10 +53,11 @@ ctest --test-dir build -C Debug -R "^humming_pcm_backpressure$" --output-on-fail
 
 Use `-C Release` for the Release build. The test has a 90-second deadline.
 
-The host integration is based on the safe-capture layer of #26, including the
-mandatory profile, shared stop/capture gate, real-output silence observation and
-shutdown ownership. Artificial capture silence never counts toward the 94-block
-real-output save-readiness test. Queue lifetime covers both renderer and sender
+The host integration includes the mandatory profile, shared stop/capture gate
+and shutdown ownership. Save readiness checks the processed stop receipt,
+host-managed note cleanup and pending sounding MIDI; plugin-output silence is
+not an admission condition. Artificial capture silence is transport output, not
+evidence of playback state. Queue lifetime covers both renderer and sender
 threads; rendering never waits for the state writer or WebSocket delivery.
 
 `humming_plugin_pcm_save` checks actual queue positions across normal rendering,

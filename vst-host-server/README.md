@@ -266,7 +266,7 @@ $project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::Ne
 New-Item -ItemType Directory -Path $project | Out-Null
 Set-Location -LiteralPath $project
 & $hostExe --gui --serve --profile $profile
-# Stop, wait for save readiness and close the editor; later start in this project with:
+# Stop, confirm Stopped/Ready, then close the editor; later start in this project with:
 & $hostExe --serve --profile $profile
 ```
 
