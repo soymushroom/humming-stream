@@ -12,23 +12,20 @@ import { Calendar, type ISODateString } from "@astryxdesign/core/Calendar";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Markdown } from "@astryxdesign/core/Markdown";
-import { Pencil, Plus, Tag } from "lucide-react";
+import { Hash, Pencil, Plus, Tag } from "lucide-react";
 import type { MeasureSummary, PlaybackState } from "./model";
 import type { MemoWindow, MemoWindowAnchor } from "./api";
 
-type ResizeBoundary = "timeline" | "reader";
 type ResizeDrag = {
-  boundary: ResizeBoundary;
   startX: number;
-  timelineWidth: number;
   readerWidth: number;
 };
 
 const SCORE_MIN_WIDTH = 360;
-const TIMELINE_MIN_WIDTH = 240;
+const TIMELINE_WIDTH = 300;
 const READER_MIN_WIDTH = 320;
 const RESIZER_WIDTH = 8;
-const MEMO_HEIGHT = 104;
+const MEMO_HEIGHT = 144;
 
 function localDate(date: Date): ISODateString {
   const pad = (number: number) => String(number).padStart(2, "0");
@@ -39,6 +36,45 @@ function localTimestamp(value: string): string {
   const date = new Date(value);
   const pad = (number: number) => String(number).padStart(2, "0");
   return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function MeasureId({ measure }: { measure: MeasureSummary }) {
+  return (
+    <Badge
+      role="group"
+      aria-label={`小節ID ${measure.id.slice(-12)}`}
+      icon={<Icon icon={Tag} size="sm" />}
+      label={measure.id.slice(-12)}
+    />
+  );
+}
+
+function MeasureDates({ measure }: { measure: MeasureSummary }) {
+  return (
+    <>
+      <Badge
+        role="group"
+        aria-label={`作成日時 ${localTimestamp(measure.createdAt)}`}
+        icon={<Icon icon={Plus} size="sm" />}
+        label={<time dateTime={measure.createdAt}>{localTimestamp(measure.createdAt)}</time>}
+      />
+      <Badge
+        role="group"
+        aria-label={`更新日時 ${localTimestamp(measure.updatedAt)}`}
+        icon={<Icon icon={Pencil} size="sm" />}
+        label={<time dateTime={measure.updatedAt}>{localTimestamp(measure.updatedAt)}</time>}
+      />
+    </>
+  );
+}
+
+function MeasureMetadata({ measure }: { measure: MeasureSummary }) {
+  return (
+    <>
+      <MeasureId measure={measure} />
+      <MeasureDates measure={measure} />
+    </>
+  );
 }
 
 export function MemoTimeline({
@@ -65,7 +101,6 @@ export function MemoTimeline({
   const [windowPage, setWindowPage] = useState<MemoWindow | null>(null);
   const [listViewport, setListViewport] = useState({ top: 0, height: 104 });
   const [pendingScroll, setPendingScroll] = useState<number | null>(null);
-  const [timelineWidth, setTimelineWidth] = useState(300);
   const [readerWidth, setReaderWidth] = useState(500);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -242,20 +277,12 @@ export function MemoTimeline({
   const horizontalOverflow =
     workspaceWidth > 0 &&
     workspaceWidth > (workspaceRef.current?.parentElement?.clientWidth ?? workspaceWidth);
-  const timelineMaxWidth = horizontalOverflow
-    ? undefined
-    : workspaceWidth > 0
-      ? Math.max(
-          TIMELINE_MIN_WIDTH,
-          workspaceWidth - SCORE_MIN_WIDTH - readerWidth - RESIZER_WIDTH * 2,
-        )
-      : undefined;
   const readerMaxWidth = horizontalOverflow
     ? undefined
     : workspaceWidth > 0
       ? Math.max(
           READER_MIN_WIDTH,
-          workspaceWidth - SCORE_MIN_WIDTH - timelineWidth - RESIZER_WIDTH * 2,
+          workspaceWidth - SCORE_MIN_WIDTH - TIMELINE_WIDTH - RESIZER_WIDTH,
         )
       : undefined;
 
@@ -271,33 +298,23 @@ export function MemoTimeline({
     return () => observer.disconnect();
   }, []);
 
-  function resize(boundary: ResizeBoundary, delta: number, startWidth?: number) {
+  function resizeReader(delta: number, startWidth = readerWidth) {
     const workspace = workspaceRef.current;
     if (!workspace) return;
-    const currentWidth = startWidth ?? (boundary === "timeline" ? timelineWidth : readerWidth);
     const overflowing = Boolean(
       workspace.parentElement && workspace.parentElement.clientWidth < workspace.clientWidth,
     );
     const maximum = overflowing
       ? Number.POSITIVE_INFINITY
-      : workspace.clientWidth -
-        SCORE_MIN_WIDTH -
-        (boundary === "timeline" ? readerWidth : timelineWidth) -
-        RESIZER_WIDTH * 2;
-    if (boundary === "timeline") {
-      setTimelineWidth(Math.max(TIMELINE_MIN_WIDTH, Math.min(currentWidth + delta, maximum)));
-    } else {
-      setReaderWidth(Math.max(READER_MIN_WIDTH, Math.min(currentWidth - delta, maximum)));
-    }
+      : workspace.clientWidth - SCORE_MIN_WIDTH - TIMELINE_WIDTH - RESIZER_WIDTH;
+    setReaderWidth(Math.max(READER_MIN_WIDTH, Math.min(startWidth - delta, maximum)));
   }
 
-  function beginResize(boundary: ResizeBoundary, event: PointerEvent<HTMLDivElement>) {
+  function beginResize(event: PointerEvent<HTMLDivElement>) {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     resizeDrag.current = {
-      boundary,
       startX: event.clientX,
-      timelineWidth,
       readerWidth,
     };
   }
@@ -305,11 +322,7 @@ export function MemoTimeline({
   function moveResize(event: PointerEvent<HTMLDivElement>) {
     const drag = resizeDrag.current;
     if (!drag) return;
-    resize(
-      drag.boundary,
-      event.clientX - drag.startX,
-      drag.boundary === "timeline" ? drag.timelineWidth : drag.readerWidth,
-    );
+    resizeReader(event.clientX - drag.startX, drag.readerWidth);
   }
 
   function endResize(event: PointerEvent<HTMLDivElement>) {
@@ -319,11 +332,11 @@ export function MemoTimeline({
     resizeDrag.current = null;
   }
 
-  function resizeFromKeyboard(boundary: ResizeBoundary, event: KeyboardEvent<HTMLDivElement>) {
+  function resizeFromKeyboard(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       const direction = event.key === "ArrowRight" ? 1 : -1;
-      resize(boundary, direction * 20);
+      resizeReader(direction * 20);
     }
   }
 
@@ -346,15 +359,15 @@ export function MemoTimeline({
         className="workspace grid h-full min-h-0 min-w-[936px]"
         ref={workspaceRef}
         style={{
-          width: `max(100%, ${timelineWidth + readerWidth + 376}px)`,
-          gridTemplateColumns: `${timelineWidth}px 8px minmax(360px, 1fr) 8px ${readerWidth}px`,
+          width: `max(100%, ${TIMELINE_WIDTH + readerWidth + SCORE_MIN_WIDTH + RESIZER_WIDTH}px)`,
+          gridTemplateColumns: `${TIMELINE_WIDTH}px minmax(${SCORE_MIN_WIDTH}px, 1fr) ${RESIZER_WIDTH}px ${readerWidth}px`,
         }}
       >
         <section
           className="memo-timeline flex min-h-0 min-w-0 flex-col overflow-hidden"
           aria-label="生成メモのタイムライン"
         >
-          <div className="memo-calendar shrink-0 p-2">
+          <div className="memo-calendar flex shrink-0 justify-center p-2">
             <Calendar
               value={day}
               focusDate={focusDate}
@@ -377,7 +390,7 @@ export function MemoTimeline({
             {memos.map((measure) => (
               <button
                 type="button"
-                className="grid h-[104px] w-full cursor-pointer gap-1 overflow-hidden border-t border-border p-3 text-left hover:bg-card aria-pressed:bg-card"
+                className="grid h-[144px] w-full cursor-pointer gap-1 overflow-hidden border-t border-border p-2 text-left hover:bg-card aria-pressed:bg-card"
                 data-memo-id={measure.id}
                 key={measure.id}
                 aria-pressed={selectedId === measure.id}
@@ -390,12 +403,17 @@ export function MemoTimeline({
                   onSelect?.(measure);
                 }}
               >
-                <strong>
-                  {measure.ordinal} · {measure.id.slice(-12)}
-                </strong>
-                <time className="text-xs text-secondary" dateTime={measure.updatedAt}>
-                  {localTimestamp(measure.updatedAt)}
-                </time>
+                <div className="memo-measure-title flex items-center gap-1">
+                  <Badge
+                    role="group"
+                    aria-label={`小節No ${measure.ordinal}`}
+                    icon={<Icon icon={Hash} size="sm" />}
+                    label={measure.ordinal}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <MeasureMetadata measure={measure} />
+                </div>
                 <span className="line-clamp-2 self-start text-xs">{measure.memo}</span>
               </button>
             ))}
@@ -407,22 +425,9 @@ export function MemoTimeline({
             />
           </div>
         </section>
-        <div
-          className="workspace-resizer z-10 cursor-col-resize touch-none bg-border hover:bg-border-strong focus-visible:bg-border-strong"
-          role="separator"
-          aria-label="タイムライン幅を変更"
-          aria-orientation="vertical"
-          aria-valuemin={TIMELINE_MIN_WIDTH}
-          aria-valuemax={timelineMaxWidth}
-          aria-valuenow={timelineWidth}
-          tabIndex={0}
-          onPointerDown={(event) => beginResize("timeline", event)}
-          onPointerMove={moveResize}
-          onPointerUp={endResize}
-          onPointerCancel={endResize}
-          onKeyDown={(event) => resizeFromKeyboard("timeline", event)}
-        />
-        <div className="score-column flex min-h-0 min-w-0 flex-col">{children}</div>
+        <div className="score-column flex min-h-0 min-w-0 flex-col border-l border-border">
+          {children}
+        </div>
         <div
           className="workspace-resizer z-10 cursor-col-resize touch-none bg-border hover:bg-border-strong focus-visible:bg-border-strong"
           role="separator"
@@ -432,11 +437,11 @@ export function MemoTimeline({
           aria-valuemax={readerMaxWidth}
           aria-valuenow={readerWidth}
           tabIndex={0}
-          onPointerDown={(event) => beginResize("reader", event)}
+          onPointerDown={beginResize}
           onPointerMove={moveResize}
           onPointerUp={endResize}
           onPointerCancel={endResize}
-          onKeyDown={(event) => resizeFromKeyboard("reader", event)}
+          onKeyDown={resizeFromKeyboard}
         />
         <section
           className="memo-reader min-h-0 min-w-0 overflow-auto p-4 break-words"
@@ -445,32 +450,7 @@ export function MemoTimeline({
           {readerMemo && (
             <article>
               <header className="mb-4 flex flex-wrap items-center gap-2">
-                <Badge
-                  role="group"
-                  aria-label={`小節ID ${readerMemo.id.slice(-12)}`}
-                  icon={<Icon icon={Tag} size="sm" />}
-                  label={readerMemo.id.slice(-12)}
-                />
-                <Badge
-                  role="group"
-                  aria-label={`作成日時 ${localTimestamp(readerMemo.createdAt)}`}
-                  icon={<Icon icon={Plus} size="sm" />}
-                  label={
-                    <time dateTime={readerMemo.createdAt}>
-                      {localTimestamp(readerMemo.createdAt)}
-                    </time>
-                  }
-                />
-                <Badge
-                  role="group"
-                  aria-label={`更新日時 ${localTimestamp(readerMemo.updatedAt)}`}
-                  icon={<Icon icon={Pencil} size="sm" />}
-                  label={
-                    <time dateTime={readerMemo.updatedAt}>
-                      {localTimestamp(readerMemo.updatedAt)}
-                    </time>
-                  }
-                />
+                <MeasureMetadata measure={readerMemo} />
               </header>
               <Markdown>{readerMemo.memo ?? ""}</Markdown>
             </article>
