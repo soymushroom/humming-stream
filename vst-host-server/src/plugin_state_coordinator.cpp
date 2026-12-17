@@ -55,7 +55,7 @@ const char* PluginStateCoordinator::reservationError(CaptureGate::ReserveFailure
     {
         case SaveReadiness::unavailable: return "PluginStateUnavailable";
         case SaveReadiness::notStopped: return "PluginStateNotStopped";
-        default: return "PluginStateNotSilent";
+        default: return "PluginStateBusy";
     }
 }
 
@@ -431,9 +431,9 @@ void PluginStateCoordinator::timerCallback()
         const auto readiness = playback_->saveReadiness(false);
         if (readiness == SaveReadiness::unavailable) { finishSafely("PluginStateUnavailable"); return; }
         if (readiness == SaveReadiness::notStopped) { finishSafely("PluginStateNotStopped"); return; }
-        if (readiness != SaveReadiness::ready || !render_.observedSilent())
+        if (readiness != SaveReadiness::ready)
         {
-            finishSafely("PluginStateNotSilent");
+            finishSafely("PluginStateBusy");
             return;
         }
     }
@@ -446,15 +446,14 @@ void PluginStateCoordinator::timerCallback()
         const auto readiness = playback_->saveReadiness();
         if (readiness == SaveReadiness::unavailable) { finishSafely("PluginStateUnavailable"); return; }
         if (readiness == SaveReadiness::notStopped) { finishSafely("PluginStateNotStopped"); return; }
-        if (readiness != SaveReadiness::ready || !render_.observedSilent())
+        if (readiness != SaveReadiness::ready)
         {
-            finishSafely("PluginStateNotSilent");
+            finishSafely("PluginStateBusy");
             return;
         }
         if (!request->reservation->tryBeginCapture())
         { finishSafely(reservationError(CaptureGate::ReserveFailure::stopBarrier)); return; }
         if (render_.failed()) { finishSafely("PluginStateUnavailable"); return; }
-        if (!render_.observedSilent()) { finishSafely("PluginStateNotSilent"); return; }
     }
     juce::MemoryBlock state;
     bool captured = false;
@@ -466,11 +465,6 @@ void PluginStateCoordinator::timerCallback()
     {
         shutdownDeferred_ = false;
         shutdown();
-        return;
-    }
-    if (captured && request->reservation && !render_.observedSilent())
-    {
-        finishSafely("PluginStateNotSilent");
         return;
     }
     try

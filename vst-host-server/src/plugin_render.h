@@ -4,7 +4,6 @@
 #include <atomic>
 #include <thread>
 #include "playback_runtime.h"
-#include "plugin_silence.h"
 #include "failure_quit_gate.h"
 #include "render_observer.h"
 
@@ -12,7 +11,7 @@ namespace humming
 {
 // The message thread owns the processor and may access its state only while
 // the render thread has acknowledged suspension.
-class PluginRender : private juce::AudioProcessorListener
+class PluginRender
 {
 public:
     static constexpr int blockSize = 512;
@@ -30,14 +29,8 @@ public:
     void resume() noexcept;
     std::uint64_t blocks() const noexcept { return blocks_.load(); }
     std::uint64_t refusedBlocks() const noexcept { return refused_.load(); }
-    // Audio observation only; save acceptance also needs transport, queued
-    // MIDI, mutation and render-fence checks.
-    bool observedSilent() const noexcept { return !failed() && silence_.silent(); }
-    void invalidateSilence() noexcept { silence_.invalidate(); }
 
 private:
-    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { invalidateSilence(); }
-    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override { invalidateSilence(); }
     void run() noexcept;
     void runImpl();
     void reportFailure() noexcept;
@@ -52,7 +45,6 @@ private:
     FailureQuitGate& quitGate_;
     std::atomic<std::uint64_t> blocks_{0};
     std::atomic<std::uint64_t> refused_{0};
-    PluginSilence silence_;
     std::thread thread_;
     void* stopEvent_ = nullptr;
     void* timer_ = nullptr;

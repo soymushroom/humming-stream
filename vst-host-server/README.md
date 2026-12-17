@@ -266,7 +266,7 @@ $project = Join-Path (Split-Path $repo -Parent) ('humming-project-' + [guid]::Ne
 New-Item -ItemType Directory -Path $project | Out-Null
 Set-Location -LiteralPath $project
 & $hostExe --gui --serve --profile $profile
-# Stop, wait for save readiness and close the editor; later start in this project with:
+# Stop, confirm Stopped/Ready, then close the editor; later start in this project with:
 & $hostExe --serve --profile $profile
 ```
 
@@ -281,6 +281,8 @@ thread acknowledges suspension; concurrent requests return `PluginStateBusy`.
 The adapter waits at most 15 seconds. `PluginStateTimeout` has an indeterminate
 outcome: a plugin may still complete an in-flight save, so inspect state before
 retrying. GUI-close saves use the same coordinator.
+During controlled `vp run serve` shutdown, the host requests playback stop and
+waits for its processed receipt and cleanup before saving.
 
 `PluginRender` accepts the composition's optional injected `PlaybackRuntime`:
 it sends profile initialization and sample-offset MIDI to the plugin. A refused or
@@ -306,8 +308,9 @@ host cannot guarantee third-party internals are nonblocking.
 
 The render thread emits silent PCM while plugin processing is suspended, and
 state-file replacement runs on a separate thread after capture. Admission requires
-the processed stop receipt and 94 consecutive silent plugin blocks; capture and
-playback mutations are mutually excluded. GUI save failures can be retried.
+a processed stop receipt and settled playback cleanup; plugin output silence is
+not a save condition. Capture and playback mutations are mutually excluded. GUI
+save failures can be retried.
 Do not apply the experimental path to original instruments or patches.
 
 The synthetic `AudioProcessor` diagnostic below checks for silent PCM during
