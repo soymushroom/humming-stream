@@ -1,5 +1,10 @@
 # Limited real Kontakt score/save/restore cycle
 
+This is a historical record of the save gate before issue #134. Current saves
+still require a processed stop receipt and settled playback cleanup, but plugin
+output silence is no longer an admission condition; see
+[`architecture.md`](../architecture.md).
+
 ## Scope and environment
 
 Integration commit `9040513` combines the initial-append/position fixes with

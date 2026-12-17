@@ -17,8 +17,6 @@
 #define NOMINMAX
 #include <windows.h>
 
-bool testPluginSilence();
-
 namespace
 {
 class FakePlugin final : public juce::AudioProcessor
@@ -832,7 +830,7 @@ bool testStopDuringNoteOnAndSuspend(bool failProcess)
     return ok;
 }
 
-bool testSilenceStartsAfterStopReceipt()
+bool testStopReadinessRequiresProcessedReceipt()
 {
     using namespace humming;
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
@@ -844,15 +842,66 @@ bool testSilenceStartsAfterStopReceipt()
     plugin.prepareToPlay(48000, 512);
     PluginRender render(plugin, &runtime);
     render.start();
-    bool ok = waitFor([&] { return render.observedSilent(); }, 5000);
     plugin.hold = true;
-    ok &= waitFor([&] { return plugin.active.load(); });
+    bool ok = waitFor([&] { return plugin.active.load(); });
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
-    ok &= render.observedSilent() && !runtime.shutdownReady();
+    ok &= !runtime.shutdownReady();
     plugin.hold = false;
     ok &= waitFor([&] { return runtime.shutdownReady(); });
-    ok &= !render.observedSilent();
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
+    render.stop();
+    plugin.releaseResources();
+    return ok;
+}
+
+bool testNonSilentStoppedCapture()
+{
+    using namespace humming;
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    CaptureGate gate;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16}, nullptr, &gate);
+    FakePlugin plugin;
+    plugin.prepareToPlay(48000, 512);
+    VoiceOutputObserver observer;
+    PluginRender render(plugin, &runtime, &observer);
+    std::atomic<int> writes{0};
+    PluginStateCoordinator state(plugin, render, juce::File::createTempFile(".state"),
+        [&](const juce::MemoryBlock&, const juce::File&) {
+            ++writes;
+            return PluginStateWriteResult(true);
+        }, &runtime, &gate);
+    render.start();
+
+    const auto save = [&] {
+        std::atomic<bool> done{false};
+        std::string error;
+        std::thread thread([&] {
+            try { state.save(); }
+            catch (const ScoreError& failure) { error = failure.code; }
+            done = true;
+        });
+        const bool finished = waitFor([&] { return done.load(); }, 5000);
+        thread.join();
+        return finished ? error : "timeout";
+    };
+    const auto initialError = save();
+    const auto stop = runtime.commands().executeJson(R"({"type":"stopPlayback"})");
+    const bool stopped = waitFor([&] {
+        if (!runtime.shutdownReady()) return false;
+        auto mutation = gate.tryMutation();
+        return mutation.has_value();
+    }, 5000);
+    const auto saveError = save();
+    const bool ok = initialError == "PluginStateNotStopped" &&
+                    stop["error"].isVoid() && stopped &&
+                    observer.audibleBlocks.load() > 0 &&
+                    saveError.empty() && plugin.stateCalls == 1 && writes == 1;
+    if (!ok) std::cerr << "non-silent capture failed; initial=" << initialError
+                       << " stopError=" << stop["error"].toString()
+                       << " stopped=" << stopped << " audible=" << observer.audibleBlocks.load()
+                       << " save=" << saveError << " captures=" << plugin.stateCalls.load()
+                       << " writes=" << writes.load() << '\n';
     render.stop();
     plugin.releaseResources();
     return ok;
@@ -917,22 +966,14 @@ bool testSafeCaptureGate()
     auto laterStop = gate.tryMutation();
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
     const auto pendingStopped = save();
-    if (pendingStopped != "PluginStateNotSilent") std::cerr << "pending stopped: " << pendingStopped << '\n';
-    ok &= laterStop.has_value() && pendingStopped == "PluginStateNotSilent";
+    if (pendingStopped != "PluginStateBusy") std::cerr << "pending stopped: " << pendingStopped << '\n';
+    ok &= laterStop.has_value() && pendingStopped == "PluginStateBusy";
     std::string closeError;
     state.saveAndClose([&](const std::string& code, const std::string&) { closeError = code; });
-    ok &= closeError == "PluginStateNotSilent";
-    if (closeError != "PluginStateNotSilent") std::cerr << "pending close: " << closeError << '\n';
+    ok &= closeError == "PluginStateBusy";
+    if (closeError != "PluginStateBusy") std::cerr << "pending close: " << closeError << '\n';
     laterStop.reset();
     ok &= waitFor([&] { return runtime.shutdownReady() && gate.tryMutation().has_value(); }, 5000);
-    const auto silentError = save();
-    if (silentError != "PluginStateNotSilent" || plugin.stateCalls != 0)
-        std::cerr << "silence capture error: " << silentError << '\n';
-    ok &= silentError == "PluginStateNotSilent" && plugin.stateCalls == 0;
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
-    plugin.parameter->setValueNotifyingHost(0.5f);
-    ok &= !render.observedSilent() && save() == "PluginStateNotSilent" && plugin.stateCalls == 0;
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
     const auto successError = save();
     if (!successError.empty() || plugin.stateCalls != 1 || writes != 1)
         std::cerr << "ready capture error: " << successError << '\n';
@@ -950,10 +991,9 @@ bool testSafeCaptureGate()
     prior.reset();
     ok &= waitFor([&] { return cancelledDone.load(); }, 5000);
     cancelledSave.join();
-    ok &= cancelledError == "PluginStateNotSilent" && plugin.stateCalls == 1 && writes == 1;
-    if (cancelledError != "PluginStateNotSilent") std::cerr << "cancelled save: " << cancelledError << '\n';
+    ok &= cancelledError == "PluginStateBusy" && plugin.stateCalls == 1 && writes == 1;
+    if (cancelledError != "PluginStateBusy") std::cerr << "cancelled save: " << cancelledError << '\n';
     ok &= waitFor([&] { return runtime.shutdownReady() && gate.tryMutation().has_value(); }, 5000);
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
     plugin.stateEntered = false;
     plugin.holdState = true;
     plugin.pumpState = true;
@@ -1026,7 +1066,7 @@ bool testPcmSaveContinuity(bool writeFailure)
         }, &runtime, &gate);
     render.start();
     bool ok = runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid() &&
-              waitFor([&] { return runtime.shutdownReady() && render.observedSilent(); }, 6000);
+              waitFor([&] { return runtime.shutdownReady(); }, 6000);
     if (!ok)
     {
         state.shutdown();
@@ -1160,7 +1200,7 @@ bool testCaptureShutdown()
     render.start();
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
     ok &= waitFor([&] { return runtime.shutdownReady() && gate.tryMutation().has_value(); }, 5000);
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
+    ok &= waitFor([&] { return runtime.shutdownReady(); }, 5000);
     PluginStateCoordinator state(plugin, render, juce::File::createTempFile(".state"), writer, &runtime, &gate);
     plugin.holdState = true;
     plugin.pumpState = true;
@@ -1193,58 +1233,6 @@ bool testCaptureShutdown()
     save.join();
     ok &= held && error == "PluginStateUnavailable" && !plugin.stateOverlap &&
           writes == 0 && gate.tryMutation().has_value();
-    state.shutdown();
-    render.stop();
-    plugin.releaseResources();
-    return ok;
-}
-
-bool testCaptureChangeNotification()
-{
-    using namespace humming;
-    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
-    HummingbirdMidi converter(profile);
-    ScoreStream stream(":memory:", converter.capabilities());
-    CaptureGate gate;
-    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16}, nullptr, &gate);
-    FakePlugin plugin;
-    plugin.silentOutput = true;
-    plugin.prepareToPlay(48000, 512);
-    PluginRender render(plugin, &runtime);
-    std::atomic<int> writes{0};
-    PluginStateCoordinator state(plugin, render, juce::File::createTempFile(".state"),
-        [&](const juce::MemoryBlock&, const juce::File&) {
-            ++writes;
-            return PluginStateWriteResult(true);
-        }, &runtime, &gate);
-    render.start();
-    bool ok = runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
-    ok &= waitFor([&] { return runtime.shutdownReady() && gate.tryMutation().has_value(); }, 5000);
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
-    plugin.notifyDuringState = true;
-    std::atomic<bool> done{false};
-    std::string error;
-    std::thread save([&] {
-        try { state.save(); }
-        catch (const ScoreError& e) { error = e.code; }
-        done = true;
-    });
-    ok &= waitFor([&] { return done.load(); }, 5000);
-    save.join();
-    ok &= error == "PluginStateNotSilent" && writes == 0 && plugin.stateCalls == 1;
-    if (!ok) std::cerr << "capture notification error=" << error << " writes=" << writes << '\n';
-    plugin.notifyDuringState = false;
-    ok &= waitFor([&] { return render.observedSilent(); }, 5000);
-    done = false;
-    error.clear();
-    std::thread retry([&] {
-        try { state.save(); }
-        catch (const ScoreError& e) { error = e.code; }
-        done = true;
-    });
-    ok &= waitFor([&] { return done.load(); }, 5000);
-    retry.join();
-    ok &= error.empty() && writes == 1 && plugin.stateCalls == 2;
     state.shutdown();
     render.stop();
     plugin.releaseResources();
@@ -1806,8 +1794,6 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && std::string(argv[1]) == "--state-lock")
         return testStateLock() ? 0 : 1;
-    if (argc == 2 && std::string(argv[1]) == "--silence")
-        return testPluginSilence() ? 0 : 1;
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 2 && std::string(argv[1]) == "--partial-block")
         return testPartialPlaybackBlock(0) && testPartialPlaybackBlock(1) &&
@@ -1842,10 +1828,12 @@ int main(int argc, char** argv)
         return testContinuousWorkerOwnership() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--fractional-continuous")
         return testFractionalContinuousPluginTiming() ? 0 : 1;
-    if (argc == 2 && std::string(argv[1]) == "--stop-silence")
-        return testSilenceStartsAfterStopReceipt() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--stop-receipt")
+        return testStopReadinessRequiresProcessedReceipt() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--non-silent-save")
+        return testNonSilentStoppedCapture() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--safe-capture")
-        return testSafeCaptureGate() && testCaptureShutdown() && testCaptureChangeNotification() ? 0 : 1;
+        return testSafeCaptureGate() && testCaptureShutdown() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--pcm-save")
         return testPcmSaveContinuity(false) && testPcmSaveContinuity(true) ? 0 : 1;
     FakePlugin plugin;
@@ -1898,21 +1886,6 @@ int main(int argc, char** argv)
                testRecoveryBeforeNormalCloseIsReported(0) &&
                testRecoveryBeforeNormalCloseIsReported(1) &&
                testRecoveryBeforeNormalCloseIsReported(2) ? 0 : 1;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--notifications")
-    {
-        plugin.silentOutput = true;
-        render.start();
-        bool ok = waitFor([&] { return render.observedSilent(); }, 5000);
-        plugin.updateHostDisplay();
-        ok &= !render.observedSilent();
-        ok &= waitFor([&] { return render.observedSilent(); }, 5000);
-        plugin.parameter->setValueNotifyingHost(0.5f);
-        ok &= !render.observedSilent();
-        ok &= waitFor([&] { return render.observedSilent(); }, 5000);
-        render.stop();
-        plugin.releaseResources();
-        return ok ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--async-write")
     {

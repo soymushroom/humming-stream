@@ -777,8 +777,8 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     {
         if (prepareViaStopHook)
         {
-            // The test host must request stop through the shared gate and signal only
-            // after its receipt and silence checks, without capturing or writing state.
+            // The test host signals only after its stop receipt is processed, without
+            // capturing or writing state.
             const auto prepared = WaitForSingleObject(process.stopReady, 15000);
             if (prepared != WAIT_OBJECT_0 || process.exited())
             {
@@ -896,7 +896,7 @@ bool mcpRun(const std::wstring& host, const std::wstring& plugin, const std::wst
     ok &= response.find("mcp-stdout-probe") == std::string::npos;
     if (!failProcessing)
         for (int i = 0; i < 150 &&
-             (response.find("PluginStateNotSilent") != std::string::npos ||
+             (response.find("PluginStateBusy") != std::string::npos ||
               response.find("PluginStateNotStopped") != std::string::npos); ++i)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1099,7 +1099,7 @@ articulations:
         saved = call(3 + i, "savePluginState");
         if (saved.find("\"result\"") != std::string::npos &&
             saved.find("\"isError\"") == std::string::npos) break;
-        if (saved.find("PluginStateNotSilent") == std::string::npos &&
+        if (saved.find("PluginStateBusy") == std::string::npos &&
             saved.find("PluginStateNotStopped") == std::string::npos) break;
     }
     ok &= saved.find("\"result\"") != std::string::npos &&

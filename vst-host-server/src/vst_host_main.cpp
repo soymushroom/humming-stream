@@ -332,9 +332,8 @@ public:
                                     if (readiness == humming::SaveReadiness::unavailable) status = GuiStatus::failed;
                                     else if (!server_->playback()->lastError().empty()) status = GuiStatus::playbackError;
                                     else if (readiness == humming::SaveReadiness::notStopped) status = GuiStatus::notStopped;
-                                    else if (readiness == humming::SaveReadiness::ready && render_->observedSilent())
-                                        status = GuiStatus::ready;
-                                    else status = GuiStatus::waiting;
+                                    else if (readiness == humming::SaveReadiness::ready) status = GuiStatus::ready;
+                                    else status = GuiStatus::stopping;
                                 }
                                 guiStatus_ = status;
 #ifdef HUMMING_HOST_TESTING
@@ -395,7 +394,11 @@ public:
         if (controlledShutdownSucceeded_)
         {
             static constexpr char stopped[] = "\x1e" "HUMMING_HOST_STOPPED" "\x1f";
-            if (!writeControlMessage(stopped, static_cast<DWORD>(sizeof(stopped) - 1)))
+            static constexpr char rolledBack[] = "\x1e" "HUMMING_HOST_ROLLED_BACK" "\x1f";
+            const auto* completion = controlledShutdownRolledBack_ ? rolledBack : stopped;
+            const auto completionSize = static_cast<DWORD>(
+                controlledShutdownRolledBack_ ? sizeof(rolledBack) - 1 : sizeof(stopped) - 1);
+            if (!writeControlMessage(completion, completionSize))
                 setApplicationReturnValue(1);
         }
     }
@@ -410,17 +413,20 @@ private:
         controlledShutdownStopping_ = false;
         controlledShutdownThread_ = std::thread([this, input] {
             std::string command;
-            const auto requestShutdown = [this] {
+            const auto requestShutdown = [this](bool saveState) {
                 bool expected = false;
                 if (controlledShutdownAccepted_.compare_exchange_strong(expected, true))
+                {
+                    controlledShutdownSave_ = saveState;
                     controlledShutdownRequested_ = true;
+                }
             };
             while (!controlledShutdownStopping_)
             {
                 DWORD available = 0;
                 if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr))
                 {
-                    requestShutdown();
+                    requestShutdown(true);
                     break;
                 }
                 if (available == 0)
@@ -433,7 +439,7 @@ private:
                 if (!ReadFile(input, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))),
                               &count, nullptr) || count == 0)
                 {
-                    requestShutdown();
+                    requestShutdown(true);
                     break;
                 }
                 for (DWORD i = 0; i < count; ++i)
@@ -441,8 +447,8 @@ private:
                     if (buffer[i] == '\n')
                     {
                         if (!command.empty() && command.back() == '\r') command.pop_back();
-                        if (command == "stop")
-                            requestShutdown();
+                        if (command == "stop" || command == "rollback")
+                            requestShutdown(command == "stop");
                         else if (!command.empty()) std::cerr << "unknown controlled shutdown command\n";
                         command.clear();
                     }
@@ -776,7 +782,57 @@ private:
     {
         if (controlledShutdownRequested_.exchange(false))
         {
-            saveAndQuit();
+            if (!captureGate_ || !server_ || !server_->playback())
+            {
+                fail("controlled shutdown cannot request playback stop");
+                return;
+            }
+            if (server_->playback()->saveReadiness() != humming::SaveReadiness::ready &&
+                !captureGate_->stopPending())
+                captureGate_->requestStop();
+            controlledShutdownWaitingForStop_ = true;
+        }
+        if (controlledShutdownWaitingForStop_)
+        {
+            if (!server_ || !server_->playback() || !render_ || render_->failed())
+            {
+                fail("controlled shutdown could not confirm playback stop; plugin state was not saved");
+                return;
+            }
+            const auto readiness = server_->playback()->saveReadiness();
+            if (readiness == humming::SaveReadiness::unavailable)
+            {
+                fail("controlled shutdown could not confirm playback stop; plugin state was not saved");
+                return;
+            }
+            if (readiness == humming::SaveReadiness::ready && !captureGate_->stopPending())
+            {
+                controlledShutdownWaitingForStop_ = false;
+                if (controlledShutdownSave_)
+                {
+                    saveAndQuit();
+                    return;
+                }
+                if (!state_)
+                {
+                    fail("startup rollback cannot close plugin state");
+                    return;
+                }
+                if (!state_->finishPendingAndClose([this](const std::string& code, const std::string& message) {
+                        if (!code.empty())
+                        {
+                            std::cerr << code << ": " << message << '\n';
+                            setApplicationReturnValue(1);
+                        }
+                        else
+                        {
+                            controlledShutdownSucceeded_ = true;
+                            controlledShutdownRolledBack_ = true;
+                        }
+                        quit();
+                    }, true))
+                    fail("startup rollback could not finish pending plugin state operations");
+            }
             return;
         }
 #ifdef HUMMING_HOST_TESTING
@@ -800,7 +856,6 @@ private:
                 {
                     case GuiStatus::notStopped: window_->setStatus("Not stopped: select Stop before saving"); break;
                     case GuiStatus::stopping: window_->setStatus("Stopping"); break;
-                    case GuiStatus::waiting: window_->setStatus("Waiting for silence"); break;
                     case GuiStatus::ready: window_->setStatus("Ready to save (rechecked on save)"); break;
                     case GuiStatus::failed: window_->setStatus("Processing failed: restart required"); break;
                     case GuiStatus::playbackError: window_->setStatus("Playback error: stop or inspect playback status"); break;
@@ -1007,11 +1062,13 @@ private:
     bool guiAnswerEventPending_ = false, guiCancelEventPending_ = false;
     bool guiRenderNoticeSettled_ = false, guiQuitCommitted_ = false;
     bool serve_ = false, mcp_ = false, netReady_ = false, controlledShutdown_ = false;
-    bool controlledShutdownSucceeded_ = false;
+    bool controlledShutdownSucceeded_ = false, controlledShutdownRolledBack_ = false;
     std::atomic<bool> controlledShutdownStopping_{false}, controlledShutdownRequested_{false};
     std::atomic<bool> controlledShutdownAccepted_{false};
+    std::atomic<bool> controlledShutdownSave_{true};
+    bool controlledShutdownWaitingForStop_ = false;
     std::thread controlledShutdownThread_;
-    enum class GuiStatus { checking, notStopped, stopping, waiting, ready, failed, playbackError, recovery, saving, unavailable };
+    enum class GuiStatus { checking, notStopped, stopping, ready, failed, playbackError, recovery, saving, unavailable };
     std::atomic<GuiStatus> guiStatus_{GuiStatus::checking};
     std::atomic<bool> statusStopping_{false};
     std::thread statusThread_;

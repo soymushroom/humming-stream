@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hostReadyMarker = "HUMMING_HOST_READY";
 const hostStoppedMarker = "\x1eHUMMING_HOST_STOPPED\x1f";
+const hostRolledBackMarker = "\x1eHUMMING_HOST_ROLLED_BACK\x1f";
 const uiUrl = "http://127.0.0.1:5173/";
 const httpMcpReadyMarker = "HUMMING_HTTP_MCP_READY";
 const hostStartTimeoutMs = 120_000;
@@ -171,6 +172,7 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     child,
     outcome: null,
     completionAcknowledged: false,
+    rollbackAcknowledged: false,
     outputEnded: false,
     onExit: null,
     controlError: null,
@@ -216,15 +218,27 @@ function makeChild(executable, args, options, dependencies, readyMarker = null) 
     const handleOutput = (text = "", flush = false) => {
       output += text;
       let frameAt;
-      while ((frameAt = output.indexOf(hostStoppedMarker)) !== -1) {
+      let frame;
+      while (true) {
+        const stoppedAt = output.indexOf(hostStoppedMarker);
+        const rolledBackAt = output.indexOf(hostRolledBackMarker);
+        if (stoppedAt === -1 && rolledBackAt === -1) break;
+        if (stoppedAt !== -1 && (rolledBackAt === -1 || stoppedAt < rolledBackAt)) {
+          frameAt = stoppedAt;
+          frame = hostStoppedMarker;
+        } else {
+          frameAt = rolledBackAt;
+          frame = hostRolledBackMarker;
+        }
         const preceding = output.slice(0, frameAt);
         const lines = preceding.split(/\r?\n/);
         const partial = lines.pop() ?? "";
         for (const line of lines) handleLine(line);
         if (partial) handleLine(partial);
         life.completionAcknowledged = true;
+        life.rollbackAcknowledged ||= frame === hostRolledBackMarker;
         resolveCompletion(true);
-        output = output.slice(frameAt + hostStoppedMarker.length);
+        output = output.slice(frameAt + frame.length);
       }
       const lines = output.split(/\r?\n/);
       output = lines.pop() ?? "";
@@ -254,17 +268,28 @@ function failedOutcome(outcome, allowSignal = false) {
   );
 }
 
-function missingHostCompletion(outcome, life) {
-  return outcome?.code === 0 && !life.completionAcknowledged;
+function missingHostCompletion(outcome, life, startupCleanup = false) {
+  return (
+    outcome?.code === 0 &&
+    (startupCleanup
+      ? !life.rollbackAcknowledged
+      : !life.completionAcknowledged || life.rollbackAcknowledged)
+  );
 }
 
-async function waitForUi(life, { signal, probeUi, timeoutMs }) {
+async function waitForUi(life, { signal, probeUi, timeoutMs, stableMs }) {
   const deadline = Date.now() + timeoutMs;
+  let healthySince = null;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new Error("Startup interrupted.");
     if (life.outcome)
-      throw new Error(`UI exited before it was ready (${describeOutcome(life.outcome)}).`);
-    if (await probeUi()) return;
+      throw new Error(`Web UI exited before it was ready (${describeOutcome(life.outcome)}).`);
+    if (await probeUi()) {
+      healthySince ??= Date.now();
+      if (Date.now() - healthySince >= stableMs) return;
+    } else {
+      healthySince = null;
+    }
     await delay(150, undefined, { signal }).catch(() => {
       if (signal?.aborted) throw new Error("Startup interrupted.");
     });
@@ -401,6 +426,7 @@ async function stopUi(life, dependencies) {
       life.child.unref?.();
       life.child.stdin?.unref?.();
       life.child.stdout?.unref?.();
+      life.child.stderr?.unref?.();
     }
   }
   return { outcome, forced };
@@ -419,10 +445,13 @@ async function stopHost(life, dependencies, startupCleanup = false) {
     await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
   if (life.outcome) {
     releaseHostOutput(life);
+    const missingCompletion = missingHostCompletion(life.outcome, life, startupCleanup);
     return {
       outcome: life.outcome,
-      error: missingHostCompletion(life.outcome, life)
-        ? "VST host exited without confirming successful state save and close."
+      error: missingCompletion
+        ? startupCleanup
+          ? "VST host exited without confirming startup rollback and close."
+          : "VST host exited without confirming successful state save and close."
         : null,
     };
   }
@@ -434,7 +463,9 @@ async function stopHost(life, dependencies, startupCleanup = false) {
     try {
       const writeResult = await Promise.race([
         new Promise((resolve) => {
-          life.child.stdin.write("stop\n", (cause) => resolve(cause ?? null));
+          life.child.stdin.write(startupCleanup ? "rollback\n" : "stop\n", (cause) =>
+            resolve(cause ?? null),
+          );
         }),
         new Promise((resolve) => {
           writeTimer = setTimeout(
@@ -473,8 +504,13 @@ async function stopHost(life, dependencies, startupCleanup = false) {
   if (outcome?.code === 0 && !life.completionAcknowledged)
     await waitForHostCompletion(life, dependencies.hostAckDrainTimeoutMs);
   if (outcome) releaseHostOutput(life);
-  if (missingHostCompletion(outcome, life))
-    error = [error, "VST host exited without confirming successful state save and close."]
+  if (missingHostCompletion(outcome, life, startupCleanup))
+    error = [
+      error,
+      startupCleanup
+        ? "VST host exited without confirming startup rollback and close."
+        : "VST host exited without confirming successful state save and close.",
+    ]
       .filter(Boolean)
       .join(" ");
   return { outcome, error };
@@ -514,6 +550,8 @@ async function cleanupOwned(ui, host, httpMcp, dependencies, startupCleanup = fa
 const defaultDependencies = {
   spawnProcess,
   writeHostOutput: (text) => writeOutputSafely(process.stdout, text),
+  writeUiOutput: (text) => writeOutputSafely(process.stdout, text),
+  writeUiError: (text) => writeOutputSafely(process.stderr, text),
   probeUi: async () => {
     try {
       const response = await fetch(uiUrl, { signal: AbortSignal.timeout(750) });
@@ -529,6 +567,7 @@ const defaultDependencies = {
       probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
     }),
   uiStartTimeoutMs,
+  uiReadyStabilityMs: 750,
   hostStartTimeoutMs,
   httpMcpStartTimeoutMs,
   hostStopTimeoutMs,
@@ -565,13 +604,20 @@ export async function startServe(options, dependencies = {}) {
       [paths.vite, "dev", "--host", "127.0.0.1", "--strictPort"],
       {
         cwd: path.join(paths.repositoryRoot, "web-ui"),
-        stdio: "inherit",
+        stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         detached: true,
       },
       deps,
     );
-    await waitForUi(ui, { signal, probeUi: deps.probeUi, timeoutMs: deps.uiStartTimeoutMs });
+    ui.child.stdout?.on("data", (chunk) => deps.writeUiOutput(chunk));
+    ui.child.stderr?.on("data", (chunk) => deps.writeUiError(chunk));
+    await waitForUi(ui, {
+      signal,
+      probeUi: deps.probeUi,
+      timeoutMs: deps.uiStartTimeoutMs,
+      stableMs: deps.uiReadyStabilityMs,
+    });
 
     state = "starting-host";
     host = makeChild(
@@ -738,7 +784,7 @@ function askToStop(signal) {
     }
     signal?.addEventListener("abort", onAbort, { once: true });
     terminal.question(
-      "Stop HTTP MCP and UI, then request host save/exit? First stop playback in the browser UI and wait for Stopped. The host rechecks every save condition. [y/N] ",
+      "Stop HTTP MCP and UI, then request host save/exit? The host will stop playback, confirm Stopped, then save plugin state. [y/N] ",
       (answer) => finish(/^(y|yes)$/i.test(answer.trim())),
     );
     terminal.once("close", () => finish(false));

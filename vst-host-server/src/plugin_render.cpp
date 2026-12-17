@@ -22,12 +22,10 @@ PluginRender::PluginRender(juce::AudioProcessor& processor, PlaybackRuntime* pla
         CloseHandle(static_cast<HANDLE>(stopEvent_));
         throw std::runtime_error("cannot create render timer");
     }
-    processor_.addListener(this);
 }
 PluginRender::~PluginRender()
 {
     stop();
-    processor_.removeListener(this);
     CloseHandle(static_cast<HANDLE>(timer_));
     CloseHandle(static_cast<HANDLE>(stopEvent_));
 }
@@ -42,13 +40,11 @@ void PluginRender::start()
     ResetEvent(static_cast<HANDLE>(stopEvent_));
     stopping_ = false;
     state_ = 0;
-    silence_.invalidate();
     thread_ = std::thread(&PluginRender::run, this);
 }
 void PluginRender::stop()
 {
     stopping_ = true;
-    silence_.invalidate();
     SetEvent(static_cast<HANDLE>(stopEvent_));
     if (thread_.joinable()) thread_.join();
 }
@@ -108,8 +104,6 @@ void PluginRender::runImpl()
                         throw std::runtime_error("cannot enqueue initialization MIDI");
                 initialized = true;
             }
-            bool hadMidi = false;
-            const auto silenceToken = silence_.beginBlock();
             int offset = 0;
             while (offset < blockSize)
             {
@@ -132,7 +126,6 @@ void PluginRender::runImpl()
                     }
                 }
                 else if (playback_) ++refused_;
-                hadMidi |= !midi.isEmpty();
                 // Cleanup or refusal advances the plugin through the remainder
                 // without advancing the score clock or retrying in this block.
                 const int frames = consumed ? static_cast<int>(consumed) : remaining;
@@ -148,13 +141,11 @@ void PluginRender::runImpl()
                 }
                 if (receipt)
                 {
-                    if (playback_->confirmsStop(receipt)) silence_.invalidate();
                     playback_->acknowledgeProcessed(receipt);
                 }
                 midi.clear();
                 offset += frames;
             }
-            silence_.observe(audio, processor_.getTotalNumOutputChannels(), hadMidi, silenceToken);
             if (observer_) observer_->rendered(audio);
             ++blocks_;
         }
