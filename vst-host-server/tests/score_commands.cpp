@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <string>
 #include <thread>
 
 using namespace humming;
@@ -53,8 +54,67 @@ public:
     std::size_t skipCount = 0;
 };
 
-int main()
+int main(int argc, char** argv)
 {
+    {
+        NotationCapabilities fxCapabilities;
+        fxCapabilities.fx["harmonicsFx"].insert("35");
+        ScoreStream fxStream(":memory:", fxCapabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands fxApi(fxStream, fxCapabilities, stopped, nullptr, true);
+        fxApi.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto written = fxApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"35","articulation":"harmonicsFx","velocity":83}]}]}]})");
+        const auto measureId = written["inserted"][0]["id"].toString().toStdString();
+        const auto read = fxApi.executeJson(R"({"type":"getMeasure","measureId":")" + measureId + R"("})");
+        require(read["measure"]["notes"][0]["kind"] == "fx" &&
+                read["measure"]["notes"][0]["notation"] == "35" &&
+                read["measure"]["notes"][0]["articulation"] == "harmonicsFx" &&
+                static_cast<int>(read["measure"]["notes"][0]["velocity"]) == 83,
+                "score API persists and reads FX kind, numeric notation, articulation, and velocity");
+        const auto rejected = fxApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"36","articulation":"harmonicsFx"}]}]}]})");
+        require(rejected["error"]["code"] == "UnsupportedNotation" && fxStream.revision() == 1,
+                "score API rejects an unmapped FX combination atomically");
+        const auto feature = fxApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(feature["fx"]["harmonicsFx"][0] == "35",
+                "score API advertises profile-backed FX combinations");
+        McpAdapter fxMcp(fxApi);
+        const auto mcpReply = fxMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"35","articulation":"harmonicsFx"}]}]}]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*mcpReply)["result"]["content"][0]["text"].toString());
+        require(mcpPayload["inserted"][0]["notes"][0]["kind"] == "fx" &&
+                mcpPayload["inserted"][0]["notes"][0]["notation"] == "35",
+                "MCP persists and returns FX notation through the shared score API");
+
+        const auto toolsReply = fxMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":10,"method":"tools/list"})");
+        const auto toolsJson = juce::JSON::parse(*toolsReply);
+        const auto tools = toolsJson["result"]["tools"].getArray();
+        require(tools != nullptr, "MCP returns its tool list");
+        for (const auto* toolName : {"applyScoreBatch", "applyScoreTempoBatch"})
+        {
+            const auto tool = std::find_if(tools->begin(), tools->end(), [toolName](const auto& item) {
+                return item["name"] == toolName;
+            });
+            require(tool != tools->end(), "MCP lists both score mutation tools");
+            const auto noteSchema = (*tool)["inputSchema"]["$defs"]["measure"]["properties"]
+                ["notes"]["items"];
+            const auto variants = noteSchema["oneOf"].getArray();
+            const auto fxVariant = std::find_if(variants->begin(), variants->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "fx";
+            });
+            require(fxVariant != variants->end() &&
+                    (*fxVariant)["properties"]["notation"]["pattern"] == "^[0-9]+$" &&
+                    (*fxVariant)["properties"]["articulation"]["enum"].isArray() &&
+                    (*fxVariant)["not"]["required"][0] == "shape",
+                    "MCP restricts FX events to numeric notation and no chord shape");
+        }
+    }
+    if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;
+
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
     {
         ScoreStream memoStream(":memory:", capabilities);
@@ -719,10 +779,22 @@ articulations:
         const auto fields = schema["required"].getArray();
         require(kinds && std::any_of(kinds->begin(), kinds->end(), [](const auto& item) {
             return item == "playKey";
+        }) && std::any_of(kinds->begin(), kinds->end(), [](const auto& item) {
+            return item == "fx";
         }) && fields && std::none_of(fields->begin(), fields->end(), [](const auto& item) {
             return item == "articulation";
-        }) && schema["properties"]["shape"]["type"] == "string" && schema["oneOf"].isArray(),
+        }) && schema["properties"]["shape"]["type"] == "string" &&
+              schema["oneOf"].isArray() && schema["oneOf"].getArray()->size() == 4,
                 "MCP advertises kind-specific score events");
+        const auto fxVariant = std::find_if(schema["oneOf"].getArray()->begin(),
+            schema["oneOf"].getArray()->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "fx";
+            });
+        require(fxVariant != schema["oneOf"].getArray()->end() &&
+                (*fxVariant)["properties"]["notation"]["pattern"] == "^[0-9]+$" &&
+                (*fxVariant)["properties"]["articulation"]["enum"].isArray() &&
+                (*fxVariant)["not"]["required"][0] == "shape",
+                "MCP requires numeric FX notation and forbids chord shape");
     }
     const auto memoSchema = (*applyTool)["inputSchema"]["properties"]["memo"];
     const auto applyRequired = (*applyTool)["inputSchema"]["required"].getArray();

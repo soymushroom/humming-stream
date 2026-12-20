@@ -45,7 +45,7 @@ HummingbirdProfile parse(const YAML::Node& root)
 {
     keys(root, {"schemaVersion", "instrumentId", "midi", "notationMappings",
                 "logicalActions", "articulations", "chordAllowedShapes", "chordAllowedArticulations",
-                "chordAllowedShapeArticulations"});
+                "chordAllowedShapeArticulations", "fxMappings"});
     if (root["schemaVersion"].as<int>() != 2)
         throw std::invalid_argument("unsupported profile version; version 1 pitch ranges must not be migrated automatically");
     expect(root["instrumentId"], "hummingbird");
@@ -136,6 +136,26 @@ HummingbirdProfile parse(const YAML::Node& root)
         const auto key = item.second["triggerKey"].as<std::string>();
         if (!midi["strumKeys"][key]) throw std::invalid_argument("undefined strum key: " + key);
         result.strumKeys.emplace(name, midi["strumKeys"][key].as<int>());
+    }
+    const auto fxMappings = root["fxMappings"];
+    if (fxMappings.IsDefined())
+    {
+        uniqueKeys(fxMappings);
+        static const std::set<std::string> fxArticulations{
+            "harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"
+        };
+        for (const auto& articulation : fxMappings)
+        {
+            const auto name = articulation.first.as<std::string>();
+            if (!fxArticulations.contains(name))
+                throw std::invalid_argument("unknown FX articulation: " + name);
+            keys(articulation.second, {"selectionKey", "noteMappings"});
+            auto& action = result.fxMappings[name];
+            action.selectionKey = articulation.second["selectionKey"].as<int>();
+            uniqueKeys(articulation.second["noteMappings"]);
+            for (const auto& input : articulation.second["noteMappings"])
+                action.noteMappings.emplace(input.first.as<std::string>(), input.second.as<int>());
+        }
     }
     for (const auto& mapping : {midi["strumKeys"], midi["chordShapeKeys"]})
         for (const auto& entry : mapping)

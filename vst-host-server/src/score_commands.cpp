@@ -500,6 +500,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
         {
             fields(command, {"type"});
             A chords, pitches, articulations, shapes, playKeys;
+            auto fx = object();
             std::set<std::string> all;
             for (const auto& [name, values] : capabilities.chords)
             {
@@ -526,9 +527,16 @@ juce::var ScoreCommands::execute(const juce::var& command)
             for (const auto& a : all) articulations.add(text(a));
             for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
             for (const auto& key : capabilities.playKeys) playKeys.add(text(key));
+            for (const auto& [articulation, notations] : capabilities.fx)
+            {
+                A values;
+                for (const auto& notation : notations) values.add(text(notation));
+                put(fx, articulation.c_str(), V(values));
+            }
             put(result, "chords", V(chords)); put(result, "singleNotes", V(pitches)); put(result, "articulations", V(articulations));
             put(result, "chordShapes", V(shapes));
             put(result, "playKeys", V(playKeys));
+            put(result, "fx", V(fx));
             if (!capabilities.chordAllowedShapes.empty())
             {
                 auto allowedShapes = object();

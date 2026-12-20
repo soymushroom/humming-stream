@@ -2807,6 +2807,74 @@ articulations:
     triggerKey: arpeggioString2
   arpeggioString1:
     triggerKey: arpeggioString1
+fxMappings:
+  harmonicsFx:
+    selectionKey: 37
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
+      "80": 80
+      "81": 81
+      "82": 82
+      "83": 83
+      "84": 84
+      "85": 85
+      "86": 86
+      "87": 87
+      "88": 88
+      "89": 89
+      "90": 90
+      "91": 91
+      "92": 92
+      "93": 93
+      "94": 94
+      "95": 95
+      "96": 96
+      "97": 97
+      "98": 98
+      "99": 99
+      "100": 100
+      "101": 101
+      "102": 102
+      "103": 103
+      "104": 104
+      "105": 105
+  percussionFx:
+    selectionKey: 39
+    noteMappings: {"64": 64, "67": 67, "72": 72, "84": 84}
+  glissFx:
+    selectionKey: 35
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
 chordAllowedShapeArticulations:
   "C":
     shape1: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp, arpeggioString6, arpeggioString5, arpeggioString4, arpeggioString3, arpeggioString2, arpeggioString1]

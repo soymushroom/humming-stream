@@ -1,5 +1,6 @@
 #include "hummingbird_midi.h"
 
+#include <algorithm>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -61,6 +62,20 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
         check(!name.empty() && midiByte(key), "invalid Play Key mapping");
+    static const std::set<std::string> fxArticulations{
+        "harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"
+    };
+    for (const auto& [articulation, action] : profile_.fxMappings)
+    {
+        check(fxArticulations.contains(articulation), "invalid FX articulation");
+        check(midiByte(action.selectionKey), "invalid FX selection key");
+        for (const auto& [notation, key] : action.noteMappings)
+        {
+            check(!notation.empty() && std::all_of(notation.begin(), notation.end(),
+                      [](char c) { return c >= '0' && c <= '9'; }) && midiByte(key),
+                  "invalid FX input mapping");
+        }
+    }
     if (!profile_.chordAllowedShapeArticulations.empty())
     {
         check(profile_.chordAllowedShapes.empty() && profile_.chordAllowedArticulations.empty(),
@@ -144,6 +159,9 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
             result.chordShapes.insert(shapes.begin(), shapes.end());
     for (const auto& [name, key] : profile_.playKeyMappings)
         result.playKeys.insert(name);
+    for (const auto& [articulation, action] : profile_.fxMappings)
+        for (const auto& [notation, key] : action.noteMappings)
+            result.fx[articulation].insert(notation);
     result.singleNoteArticulations.insert("normal");
     for (const auto& [notation, key] : profile_.singleNoteMappings)
         result.singleNotes.insert(notation);
@@ -204,11 +222,19 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
         out.push_back({message, role, profile_.channel, key,
                        velocity, anchor, offset});
     };
-    const auto gap = note.kind == "singleNote" ? profile_.stageGap : profile_.chordStageGap;
+    const auto gap = note.kind == "singleNote" || note.kind == "fx" ?
+        profile_.stageGap : profile_.chordStageGap;
     int trigger;
     if (note.kind == "playKey")
     {
         trigger = profile_.playKeyMappings.at(note.notation);
+    }
+    else if (note.kind == "fx")
+    {
+        const auto& action = profile_.fxMappings.at(note.articulation);
+        emit(MidiMessage::noteOn, MidiRole::selection, action.selectionKey, MidiAnchor::onset, -gap);
+        emit(MidiMessage::noteOff, MidiRole::selection, action.selectionKey, MidiAnchor::onset, {});
+        trigger = action.noteMappings.at(note.notation);
     }
     else if (note.kind == "singleNote")
     {

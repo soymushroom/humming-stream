@@ -235,6 +235,16 @@ std::vector<ValidationError> validateMeasure(
             if (!capabilities.playKeys.contains(note.notation))
                 fail("unsupported Play Key", ValidationFailure::unsupportedNotation);
         }
+        else if (note.kind == "fx")
+        {
+            if (note.shape) fail("shape is only valid for chords");
+            if (note.notation.empty() || !std::all_of(note.notation.begin(), note.notation.end(),
+                [](char c) { return c >= '0' && c <= '9'; }))
+                fail("FX notation must be a numeric string", ValidationFailure::unsupportedNotation);
+            const auto mapped = capabilities.fx.find(note.articulation);
+            if (mapped == capabilities.fx.end() || !mapped->second.contains(note.notation))
+                fail("unsupported FX input or articulation", ValidationFailure::unsupportedNotation);
+        }
         else
             fail("unsupported note kind");
     }

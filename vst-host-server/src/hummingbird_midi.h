@@ -20,6 +20,12 @@ struct ChordAction
     std::optional<int> normalKey;
 };
 
+struct FxAction
+{
+    int selectionKey = -1;
+    std::map<std::string, int> noteMappings;
+};
+
 // Values are supplied explicitly; this type does not imply hardware verification.
 struct HummingbirdProfile
 {
@@ -42,6 +48,7 @@ struct HummingbirdProfile
     std::map<std::string, std::set<std::string>> chordAllowedShapes;
     std::map<std::string, std::set<std::string>> chordAllowedArticulations;
     std::map<std::string, std::map<std::string, std::set<std::string>>> chordAllowedShapeArticulations;
+    std::map<std::string, FxAction> fxMappings;
 };
 
 enum class MidiMessage { noteOn, noteOff, controlChange };

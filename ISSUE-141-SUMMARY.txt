@@ -1,0 +1,17 @@
+Issue 141: FX score events
+
+Implementation
+- Added `kind: fx` with numeric-string notation and profile-defined selection/input-key mappings.
+- Exposed supported FX articulation/notation combinations through notation capabilities and MCP schemas.
+- Kept general Play Keys unchanged; unsupported FX mappings, picking noise, muted brush, and same-key repeat remain unavailable in the production profile.
+- Bundled mappings: Natural Harmonics 64-105, sparse percussion 64/67/72/84, and FX1 as `glissFx` 64-79.
+- Updated the score contract and server README. No Kontakt/PCM live-audio verification was performed.
+
+Validation
+- Configure: `cmake -S vst-host-server -B build-issue-141 -DBUILD_TESTING=ON`
+- Build: `cmake --build build-issue-141 --config Debug --target humming_hummingbird_profile_test humming_score_types_test humming_score_commands_test`
+- Tests: `ctest --test-dir build-issue-141 -C Debug --output-on-failure -R "^(humming_hummingbird_profile|humming_score_types|humming_score_commands_fx)$"` (3 passed)
+- Schema: `python -c "import json, pathlib; json.loads(pathlib.Path('vst-host-server/schemas/mcp-tools.json').read_text(encoding='utf-8'))"`
+- Whitespace: `git diff --check`
+
+The full legacy `humming_score_commands` test was not completed; it exceeded seven minutes without diagnostics and was stopped. The new focused FX API/MCP test passes.
