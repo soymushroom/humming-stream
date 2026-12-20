@@ -93,4 +93,24 @@ int main()
     require(!validateMeasure(measure, capabilities).empty(), "oversized rational must fail");
     measure.data.notes[0].beatOffset = std::string(128, '0') + "/1";
     require(validateMeasure(measure, capabilities).empty(), "rational limit must be inclusive");
+
+    NotationCapabilities fxCapabilities;
+    fxCapabilities.fx["harmonicsFx"].insert("35");
+    measure.data.notes[0] = {"0/1", "1/1", "fx", "35", "harmonicsFx"};
+    require(validateMeasure(measure, fxCapabilities).empty(),
+            "profile-supported numeric FX notation is valid");
+    measure.data.notes[0].notation = "thirty-five";
+    require(!validateMeasure(measure, fxCapabilities).empty(),
+            "FX notation must be a numeric string");
+    measure.data.notes[0].notation = "36";
+    require(!validateMeasure(measure, fxCapabilities).empty(),
+            "unmapped FX input is not inferred");
+    measure.data.notes[0].notation = "35";
+    measure.data.notes[0].articulation = "brushStrokeFx";
+    require(!validateMeasure(measure, fxCapabilities).empty(),
+            "FX input cannot be used with an unsupported articulation");
+    measure.data.notes[0].articulation = "harmonicsFx";
+    measure.data.notes[0].shape = "shape1";
+    require(!validateMeasure(measure, fxCapabilities).empty(),
+            "FX notation does not accept a chord shape");
 }

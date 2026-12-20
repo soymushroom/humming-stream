@@ -43,6 +43,17 @@ int main() try
             capabilities.playKeys == std::set<std::string>{"fingerReleaseFretNoise", "glissDown",
                                                           "fretPositionChangeNoise"},
             "target exposes 20832 chord combinations and three Play Keys");
+    require(capabilities.fx.size() == 3 &&
+            capabilities.fx.at("harmonicsFx").size() == 42 &&
+            capabilities.fx.at("harmonicsFx").contains("64") &&
+            capabilities.fx.at("harmonicsFx").contains("105") &&
+            !capabilities.fx.at("harmonicsFx").contains("63") &&
+            capabilities.fx.at("percussionFx") == std::set<std::string>{"64", "67", "72", "84"} &&
+            capabilities.fx.at("glissFx").size() == 16 &&
+            capabilities.fx.at("glissFx").contains("64") &&
+            capabilities.fx.at("glissFx").contains("79") &&
+            !capabilities.fx.contains("brushStrokeFx"),
+            "target publishes only the profile-mapped FX input ranges");
     const auto firstSingle = target.convert({"0/1", "1/1", "singleNote", "E3", "normal"});
     const auto lastSingle = target.convert({"0/1", "1/1", "singleNote", "C7", "normal"});
     require(firstSingle.size() == 4 && firstSingle[0].number == 40 &&
@@ -61,6 +72,23 @@ int main() try
                 connected[3].number == firstSingle[3].number,
                 "single-note connections use overlapping Normal Keys without extra MIDI controls");
     }
+    const auto harmonicsFx = target.convert({"0/1", "1/1", "fx", "64", "harmonicsFx"});
+    require(harmonicsFx.size() == 4 && harmonicsFx[0].number == 37 &&
+            harmonicsFx[0].role == MidiRole::selection && harmonicsFx[0].offset == -50ms &&
+            harmonicsFx[1].message == MidiMessage::noteOff &&
+            harmonicsFx[2].number == 64 && harmonicsFx[2].role == MidiRole::trigger &&
+            harmonicsFx[3].anchor == MidiAnchor::end,
+            "bundled profile selects Natural Harmonics before its mapped note");
+    const auto glissFx = target.convert({"0/1", "1/1", "fx", "79", "glissFx"});
+    const auto percussionFx = target.convert({"0/1", "1/1", "fx", "67", "percussionFx"});
+    require(glissFx[0].number == 35 && glissFx[2].number == 79 &&
+            percussionFx[0].number == 39 && percussionFx[2].number == 67,
+            "bundled profile selects each supported FX instrument before its note");
+    rejects([&] { target.convert({"0/1", "1/1", "fx", "80", "glissFx"}); },
+            "FX1 keys outside its captured range are rejected");
+    const auto existingPlayKey = target.convert({"0/1", "1/1", "playKey", "glissDown", ""});
+    require(existingPlayKey.size() == 2 && existingPlayKey[0].number == 30,
+            "existing general Play Keys remain independently playable");
     const auto cStrum = target.convert({"0/1", "1/1", "chord", "C", "strumDown"});
     const auto gStrum = target.convert({"0/1", "1/1", "chord", "G", "strumDown"});
     require(cStrum.size() == 10 && cStrum[0].number == 0 && cStrum[0].offset == -20ms &&
@@ -87,6 +115,8 @@ int main() try
             "an arpeggio failing the middle-window measurement is not released");
     rejects([&] { target.convert({"0/1", "1/1", "playKey", "pickingNoise", ""}); },
             "failed independent Play Key is not released");
+    rejects([&] { target.convert({"0/1", "1/1", "playKey", "mutedBrushNoise", ""}); },
+            "unverified muted brush remains outside the production profile");
     rejects([&] { target.convert({"0/1", "1/1", "playKey", "repeatSameNote", ""}); },
             "a Play Key failing the middle-window measurement is not released");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "normal"}); },
@@ -119,8 +149,44 @@ logicalActions:
 articulations:
   normal: {trigger: normalKey}
   strumDown: {triggerKey: fullDown}
+fxMappings:
+  harmonicsFx: {selectionKey: 13, noteMappings: {"35": 55}}
+  percussionFx: {selectionKey: 14, noteMappings: {"40": 56}}
+  glissFx: {selectionKey: 15, noteMappings: {"41": 57}}
+  brushStrokeFx: {selectionKey: 16, noteMappings: {"42": 58}}
 )yaml";
     const HummingbirdMidi synthetic(parseHummingbirdProfile(fixture));
+    require(synthetic.capabilities().fx ==
+                std::map<std::string, std::set<std::string>>{
+                    {"brushStrokeFx", {"42"}}, {"glissFx", {"41"}},
+                    {"harmonicsFx", {"35"}}, {"percussionFx", {"40"}}},
+            "profile mappings define supported FX notation by articulation");
+    const auto fx = synthetic.convert({"0/1", "1/2", "fx", "35", "harmonicsFx", 83});
+    require(fx.size() == 4 && fx[0].message == MidiMessage::noteOn &&
+            fx[0].role == MidiRole::selection && fx[0].number == 13 &&
+            fx[0].channel == 5 && fx[0].offset == -10ms &&
+            fx[1].message == MidiMessage::noteOff && fx[1].number == 13 &&
+            fx[2].message == MidiMessage::noteOn && fx[2].role == MidiRole::trigger &&
+            fx[2].number == 55 && fx[2].value == 83 &&
+            fx[3].message == MidiMessage::noteOff && fx[3].number == 55 &&
+            fx[3].anchor == MidiAnchor::end,
+            "FX selects the profile instrument before its mapped note and preserves velocity");
+    require(synthetic.convert({"0/1", "1/1", "fx", "40", "percussionFx"})[2].number == 56 &&
+            synthetic.convert({"0/1", "1/1", "fx", "41", "glissFx"})[2].number == 57 &&
+            synthetic.convert({"0/1", "1/1", "fx", "42", "brushStrokeFx"})[2].number == 58,
+            "each configured FX articulation uses its own profile key");
+    rejects([&] { synthetic.convert({"0/1", "1/1", "fx", "43", "glissFx"}); },
+            "unmapped numeric FX key is rejected");
+    rejects([&] { synthetic.convert({"0/1", "1/1", "fx", "35", "pickingNoise"}); },
+            "unverified picking noise is not an FX articulation");
+    auto invalidFxProfile = parseHummingbirdProfile(fixture);
+    invalidFxProfile.fxMappings["pickingNoise"] = {16, {{"35", 55}}};
+    rejects([&] { HummingbirdMidi invalid(invalidFxProfile); },
+            "profile cannot configure picking noise as an FX articulation");
+    invalidFxProfile = parseHummingbirdProfile(fixture);
+    invalidFxProfile.fxMappings["harmonicsFx"].noteMappings["thirty-five"] = 55;
+    rejects([&] { HummingbirdMidi invalid(invalidFxProfile); },
+            "profile cannot configure nonnumeric FX notation");
     const auto chord = synthetic.convert({"0/1", "1/1", "chord", "C", "strumDown"});
     require(chord.size() == 10 && chord[0].number == 18 && chord[6].number == 19 &&
             chord[8].number == 25 && chord[0].channel == 5 &&
@@ -130,7 +196,8 @@ articulations:
     auto arpeggioFixture = fixture;
     arpeggioFixture.replace(arpeggioFixture.find("strumKeys: {fullDown: 25}"), 25,
                             "strumKeys: {fullDown: 25, string6: 52}");
-    arpeggioFixture += "  arpeggioString6: {triggerKey: string6}\n";
+    arpeggioFixture.insert(arpeggioFixture.find("fxMappings:"),
+                           "  arpeggioString6: {triggerKey: string6}\n");
     const HummingbirdMidi arpeggio(parseHummingbirdProfile(arpeggioFixture));
     const auto arpeggioActions = arpeggio.convert({"0/1", "1/1", "chord", "C", "arpeggioString6"});
     require(arpeggioActions[8].number == 52 && arpeggioActions[8].role == MidiRole::trigger,
@@ -161,14 +228,19 @@ articulations:
             "shape restrictions require articulation restrictions");
     rejects([&] { parseHummingbirdProfile(fixture + "\nchordAllowedShapes: {}\n"); },
             "explicit empty restrictions cannot disable validation");
+    auto invalidFxMappings = fixture;
+    const auto fxMappingsStart = invalidFxMappings.find("fxMappings:");
+    invalidFxMappings.replace(fxMappingsStart, invalidFxMappings.size() - fxMappingsStart, "fxMappings: []\n");
+    rejects([&] { parseHummingbirdProfile(invalidFxMappings); }, "FX mappings must be a mapping");
 
     auto shapeSpecific = fixture;
     shapeSpecific.replace(shapeSpecific.find("chordShapeKeys: {shape1: 19}"), 28,
                           "chordShapeKeys: {shape1: 19, shape2: 20}");
     shapeSpecific.replace(shapeSpecific.find("strumKeys: {fullDown: 25}"), 25,
                           "strumKeys: {fullDown: 25, string5: 53}");
-    shapeSpecific += "  arpeggioString5: {triggerKey: string5}\n"
-                     "chordAllowedShapeArticulations:\n"
+    shapeSpecific.insert(shapeSpecific.find("fxMappings:"),
+                         "  arpeggioString5: {triggerKey: string5}\n");
+    shapeSpecific += "chordAllowedShapeArticulations:\n"
                      "  C:\n"
                      "    shape1: [strumDown, arpeggioString5]\n"
                      "    shape2: [strumDown]\n";
