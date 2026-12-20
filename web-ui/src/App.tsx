@@ -139,21 +139,21 @@ function App() {
     const unseen = warnings.filter((warning) => !seenPlaybackWarnings.current.has(warning.id));
     seenPlaybackWarnings.current.clear();
     for (const warning of warnings) seenPlaybackWarnings.current.add(warning.id);
-    const warning = unseen.at(-1);
-    if (!warning) return;
-    const position = ` ${errorPositionLabel(warning.position)}`;
-    const details = warning.details
-      .map(
-        (detail) =>
-          `${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason}`,
-      )
-      .join(" ");
-    toast({
-      type: "info",
-      body: `警告 ${warning.code}: ${warning.message}${position} ${details} 該当イベントをスキップして再生を継続しました。`,
-      isAutoHide: true,
-      autoHideDuration: 4000,
-    });
+    for (const warning of unseen) {
+      const position = ` ${errorPositionLabel(warning.position)}`;
+      const details = warning.details
+        .map(
+          (detail) =>
+            `${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason}`,
+        )
+        .join(" ");
+      toast({
+        type: "info",
+        body: `警告 ${warning.code}: ${warning.message}${position} ${details} 該当イベントをスキップして再生を継続しました。`,
+        isAutoHide: true,
+        autoHideDuration: 4000,
+      });
+    }
   }, [status?.warnings, toast]);
   useEffect(() => {
     if (pcmState.state === "error") setError(pcmState.message ?? "音声開始に失敗しました");
@@ -677,9 +677,17 @@ function App() {
                                 ? `${note.notation}${note.shape ? ` ${note.shape}` : ""}`
                                 : note.notation;
                             const lane = note.kind === "singleNote" ? pitchLane(note.notation) : 50;
+                            const kindLabel =
+                              note.kind === "chord"
+                                ? "コード"
+                                : note.kind === "singleNote"
+                                  ? "単音"
+                                  : note.kind === "fx"
+                                    ? "FX"
+                                    : "Play Key";
                             return (
                               <div
-                                className={`note absolute z-10 flex h-5 min-w-[5px] items-center overflow-hidden border px-1 text-[10px] whitespace-nowrap ${note.kind === "singleNote" ? "single-note border-blue-ring bg-blue-subtle text-primary" : "chord-note border-border-strong bg-accent-bg text-on-accent"} ${segment.continuesFromPrevious ? "continues-in border-l-0" : ""} ${segment.continuesToNext ? "continues-out border-r-0" : ""}`}
+                                className={`note absolute z-10 flex h-5 min-w-[5px] items-center overflow-hidden border px-1 text-[10px] whitespace-nowrap ${note.kind === "singleNote" ? "single-note border-blue-ring bg-blue-subtle text-primary" : note.kind === "fx" ? "fx-note border-border-strong bg-accent-bg text-on-accent" : "chord-note border-border-strong bg-accent-bg text-on-accent"} ${segment.continuesFromPrevious ? "continues-in border-l-0" : ""} ${segment.continuesToNext ? "continues-out border-r-0" : ""}`}
                                 data-continues-from-previous={segment.continuesFromPrevious}
                                 data-continues-to-next={segment.continuesToNext}
                                 key={`${index}-${noteIndex}-${note.beatOffset}-${note.notation}`}
@@ -688,7 +696,7 @@ function App() {
                                   width: `${segment.width}%`,
                                   top: note.kind === "singleNote" ? `${lane}%` : "46%",
                                 }}
-                                aria-label={`${note.kind === "chord" ? "コード" : note.kind === "singleNote" ? "単音" : "Play Key"} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
+                                aria-label={`${kindLabel} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
                               >
                                 {!segment.continuesFromPrevious && mark && (
                                   <span className="note-mark" aria-hidden="true">

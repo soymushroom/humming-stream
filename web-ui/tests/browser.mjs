@@ -35,6 +35,13 @@ const measures = Array.from({ length: 12 }, (_, index) => ({
             shape: "shape1",
           },
           { beatOffset: "1/1", duration: "1/4", kind: "playKey", notation: "noise" },
+          {
+            beatOffset: "3/1",
+            duration: "1/4",
+            kind: "fx",
+            notation: "64",
+            articulation: "harmonicsFx",
+          },
         ]
       : [],
 }));
@@ -318,6 +325,7 @@ try {
   assert.equal(await page.getByLabel("単音 C4").count(), 1);
   assert.equal(await page.getByLabel("コード C shape1", { exact: true }).count(), 1);
   assert.equal(await page.getByLabel("Play Key noise").count(), 1);
+  assert.equal(await page.getByLabel("FX 64").count(), 1);
   await page.locator('[data-memo-id="m-09"]').waitFor();
   assert.deepEqual(
     await page
@@ -736,19 +744,47 @@ try {
 
   state.playback = {
     ...state.playback,
-    warnings: [{
-      id: 1,
-      code: "UnsupportedNotation",
-      message: "skipped unsupported score event",
-      revision: 0,
-      position: { measureId: "m-02", beatOffset: "1/2" },
-      details: [{ measureId: "m-02", noteIndex: 1, reason: "unmapped pitch" }],
-    }],
+    warnings: [
+      {
+        id: 1,
+        code: "UnsupportedNotation",
+        message: "skipped unsupported score event",
+        revision: 0,
+        position: { measureId: "m-02", beatOffset: "1/2" },
+        details: [{ measureId: "m-02", noteIndex: 1, reason: "unmapped pitch" }],
+      },
+    ],
   };
   await page
     .getByRole("region", { name: "Notifications" })
     .getByText(/警告 UnsupportedNotation.*skipped unsupported score event/)
     .waitFor({ timeout: 5000 });
+  const notifications = page.getByRole("region", { name: "Notifications" });
+  state.playback = {
+    ...state.playback,
+    warnings: [
+      ...state.playback.warnings,
+      {
+        id: 2,
+        code: "UnsupportedNotation",
+        message: "second skipped score event",
+        revision: 0,
+        position: { measureId: "m-03", beatOffset: "1/2" },
+        details: [{ measureId: "m-03", noteIndex: 2, reason: "unmapped pitch" }],
+      },
+      {
+        id: 3,
+        code: "UnsupportedNotation",
+        message: "third skipped score event",
+        revision: 0,
+        position: { measureId: "m-04", beatOffset: "1/2" },
+        details: [{ measureId: "m-04", noteIndex: 3, reason: "unmapped pitch" }],
+      },
+    ],
+  };
+  await notifications.getByText(/second skipped score event/).waitFor({ timeout: 5000 });
+  await notifications.getByText(/third skipped score event/).waitFor({ timeout: 5000 });
+  assert.equal(await notifications.getByText(/skipped unsupported score event/).count(), 1);
   assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), false);
 
   state.playback = {
