@@ -207,7 +207,7 @@ export function normalizeMeasure(raw: unknown): Measure {
       (note.kind === "chord" && typeof note.articulation !== "string") ||
       (note.kind === "fx" &&
         (!/^\d+$/.test(note.notation) ||
-          !["harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"].includes(
+          !["harmonicsFx", "percussionFx", "glissFx", "noiseFx"].includes(
             String(note.articulation),
           ))) ||
       (note.articulation !== undefined && typeof note.articulation !== "string") ||

@@ -63,8 +63,16 @@ keys 64–105 remain profile-only. FX1 `harmonicsFx` (key 35, inputs 64–79),
 FX2 `percussionFx` (key 39, inputs 64–97), FX3 `glissFx` (key 34, inputs
 64–81), and FX4 `noiseFx` (key 33, inputs 64–83) use numeric-string notation.
 Per-articulation single-note ranges and supported FX inputs are exposed through
-`getNotationCapabilities`. Picking Noise, Muted Brush, Trill, and same-key
-repeat are not enabled in the production profile.
+`getNotationCapabilities`. The user approved, after listening, Picking Noise
+(`pickingNoise`, Play Key 44), Muted Brush (`mutedBrush`, Play Key 45), and
+`trill` for publication. `trill` is a single-note articulation across the whole
+Normal Key range E3–C7 that shares the hammer-on / pull-off selection key 38
+(manual p. 18; there is no separate Trill key) and, like those connectors,
+requires an adjacent overlapping single note. Kontakt CC #44–#46 are not sent,
+so a Kontakt key assignment that differs from the manual defaults must be
+reflected in the profile. This approves the sounds, not their pitch or
+instrument identity beyond the listening; no same-key repeat or aftertouch
+(#142) is enabled.
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.

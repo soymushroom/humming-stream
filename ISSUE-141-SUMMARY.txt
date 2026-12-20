@@ -3,8 +3,8 @@ Issue 141: FX score events and Natural Harmonics notation
 Implementation
 - Natural Harmonics is a `singleNote` using Hummingbird labels E3–A6 and the `naturalHarmonics` articulation. Selection key 37 and input-key mappings 64–105 stay in the Hummingbird profile.
 - FX1 is `harmonicsFx` (selection key 35, inputs 64–79); FX2 is `percussionFx` (key 39, inputs 64–97); FX3 is `glissFx` (key 34, inputs 64–81); FX4 is `noiseFx` (key 33, inputs 64–83).
-- Capabilities expose constrained single-note articulation ranges and profile-backed FX inputs. Picking Noise, Muted Brush, Trill, and same-key repeat remain unavailable.
-- No live Kontakt/PCM audio verification was performed.
+- Capabilities expose constrained single-note articulation ranges and profile-backed FX inputs. User-approved Picking Noise (Play Key `pickingNoise`, 44), Muted Brush (`mutedBrush`, 45), and `trill` (single note, E3–C7, shared selection key 38, overlap-connected like hammer-on/pull-off) are published; same-key repeat and #142 stay excluded. CC #44–#46 are not sent; Kontakt assignment was not re-verified in the GUI.
+- No live Kontakt/PCM audio verification was performed for these implementation changes; evidence is the earlier user listening approval, and RMS is not tone identification.
 
 Validation
 - Configure: `cmake -S vst-host-server -B vst-host-server/build-issue-141 -DBUILD_TESTING=ON`

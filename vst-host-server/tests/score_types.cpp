@@ -54,11 +54,11 @@ int main()
     require(!validateMeasure(measure, capabilities).empty(), "accidental crossing MIDI lower bound must fail");
     measure.data.notes[0].notation = "C4";
     const std::set<std::string> legatoArticulations{
-        "normal", "legatoSlide", "hammerOn", "pullOff"
+        "normal", "legatoSlide", "hammerOn", "pullOff", "trill"
     };
     auto legatoCapabilities = capabilities;
     legatoCapabilities.singleNoteArticulations = legatoArticulations;
-    for (const auto& articulation : {"legatoSlide", "hammerOn", "pullOff"})
+    for (const auto& articulation : {"legatoSlide", "hammerOn", "pullOff", "trill"})
     {
         measure.data.notes[0].articulation = articulation;
         require(validateMeasure(measure, legatoCapabilities).empty(),

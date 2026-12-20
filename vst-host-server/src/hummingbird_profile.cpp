@@ -128,7 +128,7 @@ HummingbirdProfile parse(const YAML::Node& root)
     uniqueKeys(articulations);
     keys(articulations["normal"], {"trigger"});
     expect(articulations["normal"]["trigger"], "normalKey");
-    const std::set<std::string> singleNoteConnections{"legatoSlide", "hammerOn", "pullOff"};
+    const std::set<std::string> singleNoteConnections{"legatoSlide", "hammerOn", "pullOff", "trill"};
     for (const auto& item : articulations)
     {
         const auto name = item.first.as<std::string>();

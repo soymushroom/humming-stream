@@ -121,14 +121,15 @@ bool knownArticulation(const std::string& articulation)
         "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp",
         "arpeggioString1", "arpeggioString2", "arpeggioString3",
         "arpeggioString4", "arpeggioString5", "arpeggioString6",
-        "legatoSlide", "hammerOn", "pullOff"
+        "legatoSlide", "hammerOn", "pullOff", "trill"
     };
     return supported.contains(articulation);
 }
 
 bool singleNoteConnectionArticulation(const std::string& articulation)
 {
-    return articulation == "legatoSlide" || articulation == "hammerOn" || articulation == "pullOff";
+    return articulation == "legatoSlide" || articulation == "hammerOn" || articulation == "pullOff" ||
+           articulation == "trill";
 }
 
 std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy)

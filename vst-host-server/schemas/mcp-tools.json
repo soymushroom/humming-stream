@@ -190,7 +190,7 @@
                     "properties": {
                       "kind": { "const": "singleNote" },
                       "articulation": {
-                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "naturalHarmonics"]
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "trill", "naturalHarmonics"]
                       }
                     },
                     "not": {
@@ -413,7 +413,7 @@
                     "properties": {
                       "kind": { "const": "singleNote" },
                       "articulation": {
-                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "naturalHarmonics"]
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "trill", "naturalHarmonics"]
                       }
                     },
                     "not": {

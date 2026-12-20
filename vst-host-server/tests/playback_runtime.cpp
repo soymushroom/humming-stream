@@ -1082,10 +1082,50 @@ void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& ela
     }
 }
 
+void approvedPlayKeysAndTrillRoundTrip()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+    const auto capabilities = runtime.commands().executeJson(R"({"type":"getNotationCapabilities"})");
+    const auto contains = [](const juce::var& list, const char* value) {
+        const auto* array = list.getArray();
+        return array && std::any_of(array->begin(), array->end(),
+                                    [&](const auto& entry) { return entry == value; });
+    };
+    require(contains(capabilities["playKeys"], "pickingNoise") &&
+            contains(capabilities["playKeys"], "mutedBrush") &&
+            !contains(capabilities["playKeys"], "mutedBrushNoise") &&
+            contains(capabilities["articulations"], "trill"),
+            "capabilities advertise the approved Play Keys and Trill");
+    require(runtime.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"pickingNoise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"mutedBrush"},{"beatOffset":"2/1","duration":"1/1","kind":"playKey","notation":"mutedBrushNoise"}]}]}]})")["error"]["code"] ==
+                "UnsupportedNotation" && stream.revision() == 0,
+            "unapproved Play Key names are rejected atomically");
+    const auto added = runtime.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"pickingNoise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"mutedBrush"},{"beatOffset":"2/1","duration":"1/1","kind":"singleNote","notation":"E3"},{"beatOffset":"5/2","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"trill"}]}]}]})");
+    require(added["error"].isVoid(), "approved noise Play Keys and Trill are accepted");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    const auto read = runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
+    const auto& notes = *read["measure"]["notes"].getArray();
+    require(notes[0]["notation"] == "pickingNoise" && notes[1]["notation"] == "mutedBrush" &&
+            notes[3]["articulation"] == "trill", "approved notation reads back unchanged");
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "approved notation playback starts");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 192000, elapsed, events);
+    std::vector<int> onsets;
+    for (const auto& [sample, event] : events)
+        if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+            onsets.push_back(event.number);
+    require(onsets == std::vector<int>{44, 45, 64, 108},
+            "Play Keys 44 and 45 and Trill Normal Keys reach the render stream");
+}
+
 void crossMeasureConnections()
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
-    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff"})
+    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff", "trill"})
     {
         HummingbirdMidi converter(profile);
         ScoreStream stream(":memory:", converter.capabilities());
@@ -5527,6 +5567,7 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--cross-measure-connections")
     {
         crossMeasureConnections();
+        approvedPlayKeysAndTrillRoundTrip();
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--delete-played")
