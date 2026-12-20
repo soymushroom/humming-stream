@@ -1082,6 +1082,49 @@ void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& ela
     }
 }
 
+void crossMeasureConnections()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff"})
+    {
+        HummingbirdMidi converter(profile);
+        ScoreStream stream(":memory:", converter.capabilities());
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const bool descending = std::string(articulation) == "pullOff";
+        const auto firstNote = descending ? "G3" : "E3";
+        const auto secondNote = descending ? "E3" : "G3";
+        const auto command = std::string(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":")") +
+            firstNote + R"("}]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":")" +
+            secondNote + R"(","articulation":")" + articulation + R"("}]}]}]})";
+        auto disconnected = command;
+        disconnected.replace(disconnected.find(R"("duration":"3/2")"), 16, R"("duration":"1/1")");
+        require(runtime.commands().executeJson(disconnected)["error"]["code"] == "InvalidScore" &&
+                stream.revision() == 0,
+                "non-overlapping cross-measure connector is rejected atomically");
+        const auto added = runtime.commands().executeJson(command);
+        require(added["error"].isVoid(), "cross-measure connector is accepted");
+        const auto first = added["inserted"][0]["id"].toString().toStdString();
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                first + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "cross-measure connector playback starts");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 51000, elapsed, events);
+        std::vector<std::pair<MidiMessage, int>> triggers;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger)
+                triggers.emplace_back(event.message, event.number);
+        const int source = descending ? 67 : 64;
+        const int destination = descending ? 64 : 67;
+        require(triggers == std::vector<std::pair<MidiMessage, int>>{
+                    {MidiMessage::noteOn, source}, {MidiMessage::noteOn, destination},
+                    {MidiMessage::noteOff, source}, {MidiMessage::noteOff, destination}},
+                "cross-measure connection holds the source across the destination onset");
+        require(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+                "cross-measure connector playback stays healthy");
+    }
+}
+
 void futureRangeConflict(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -5446,6 +5489,11 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--cross-measure-connections")
+    {
+        crossMeasureConnections();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--delete-played")
     {
         playedDeletionRejectsHeldConflict(profile, 0);
