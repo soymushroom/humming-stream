@@ -13,6 +13,12 @@ export type PlaybackError = {
   details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
 };
 
+export type PlaybackWarning = PlaybackError & {
+  id: number;
+  revision: number;
+  position: PlaybackPosition;
+};
+
 export type MeasureNote = {
   beatOffset: string;
   duration: string;
@@ -44,6 +50,7 @@ export type PlaybackStatus = {
   position: PlaybackPosition | null;
   revision: number;
   lastError: PlaybackError | null;
+  warnings: PlaybackWarning[];
 };
 
 export type Fraction = {

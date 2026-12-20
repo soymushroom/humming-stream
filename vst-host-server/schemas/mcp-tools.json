@@ -1,7 +1,7 @@
 [
   {
     "name": "getPlaybackStatus",
-    "description": "Get playback state, position and revision",
+    "description": "Get playback state, position, revision, fatal lastError, and bounded recoverable warning history",
     "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
   },
   {

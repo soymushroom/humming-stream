@@ -29,7 +29,13 @@ server.on("connection", (socket) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ newReply: true }));
       }, 400);
     } else {
-      socket.send(JSON.stringify({ state: "Stopped", position: null, revision: 3 }));
+      socket.send(JSON.stringify({
+        state: "Stopped",
+        position: null,
+        revision: 3,
+        lastError: null,
+        warnings: [],
+      }));
     }
   });
 });
@@ -40,8 +46,24 @@ try {
   const { ScoreApi, isPlaybackStatus } = await vite.ssrLoadModule("/src/api.ts");
   const playback = { state: "Stopped", position: null, revision: 3 };
   assert.equal(isPlaybackStatus(playback), false, "missing lastError is not a successful status");
-  assert.equal(isPlaybackStatus({ ...playback, lastError: null }), true);
-  assert.equal(isPlaybackStatus({ ...playback, lastError: { code: "Bad" } }), false);
+  const validStatus = { ...playback, lastError: null, warnings: [] };
+  assert.equal(isPlaybackStatus(validStatus), true);
+  assert.equal(isPlaybackStatus({ ...validStatus, warnings: undefined }), false);
+  assert.equal(isPlaybackStatus({ ...validStatus, lastError: { code: "Bad" } }), false);
+  assert.equal(
+    isPlaybackStatus({
+      ...validStatus,
+      warnings: [{
+        id: 1,
+        code: "UnsupportedNotation",
+        message: "skipped unsupported score event",
+        revision: 3,
+        position: { measureId: "m1", beatOffset: "0/1" },
+        details: [{ measureId: "m1", noteIndex: 0, reason: "unsupported" }],
+      }],
+    }),
+    true,
+  );
   const { noteSegments, ratio, fraction } = await vite.ssrLoadModule("/src/model.ts");
   assert.ok(
     ratio(fraction("1/100000000000000000")) > 0,

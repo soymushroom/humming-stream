@@ -222,7 +222,7 @@ std::unique_ptr<PlaybackRuntime::ContinuousSlot> PlaybackRuntime::buildContinuou
         std::move(plan), std::move(clock), std::move(read.snapshot), origin,
         std::move(continuous.nextPosition), std::move(continuous.nextSamplePhase),
         std::move(endPosition), std::move(endGuard),
-        static_cast<std::uint64_t>(continuous.absoluteEnd), generation, 0});
+        static_cast<std::uint64_t>(continuous.absoluteEnd), generation, 0, std::move(read.warnings)});
 }
 
 std::string PlaybackRuntime::lastError() const
@@ -836,7 +836,6 @@ bool PlaybackRuntime::serviceContinuous(std::uint64_t& attempted)
     const auto origin = *continuousNext_;
     const auto phase = continuousNextPhase_;
     const auto epoch = boundary_.clockEpoch_;
-    const auto revision = active_->revision;
     const auto guard = boundary_.control_.editGuard().currentMeasureId;
     std::unique_ptr<ContinuousSlot> slot;
     std::exception_ptr failure;
@@ -844,8 +843,9 @@ bool PlaybackRuntime::serviceContinuous(std::uint64_t& attempted)
     try
     {
         if (options_.beforeContinuationRead) options_.beforeContinuationRead();
+        const auto revision = stream_.revision();
         slot = buildContinuousSlot(origin, phase, PlanMode::continuation, 0, generation, guard);
-        if (slot->plan->revision != revision)
+        if (slot->plan->revision != revision || stream_.revision() != revision)
             throw ScoreError("RevisionConflict", "continuous successor revision changed");
         if (options_.beforeContinuationPublish) options_.beforeContinuationPublish();
     }
@@ -869,6 +869,7 @@ bool PlaybackRuntime::serviceContinuous(std::uint64_t& attempted)
                 end.channel, end.note, end.sample - continuousLength_, end.phase, end.sourceMeasureId});
         }
     slot->epoch = epoch + 1;
+    boundary_.recordWarnings(slot->warnings);
     readySlot_ = std::move(slot);
     publishedSlot_.store(readySlot_.get(), std::memory_order_release);
     needsContinuousRead_.store(false, std::memory_order_release);
@@ -915,8 +916,17 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
         const auto phase = boundary_.waitingTail_ ? waitingSamplePhase_ : "0/1";
         stream_.validatePlaybackRange(position, revision,
             [&](double bpm, const CandidateNext& next) {
-                validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate, position, phase);
+                validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate,
+                                      position, phase, {}, true);
             });
+        if (state == PlaybackState::Paused)
+        {
+            auto read = readContinuousScore(stream_, converter_, position, options_.maxMeasures,
+                                            options_.sampleRate, phase, 512, ScoreReadBudget(options_.maxEvents));
+            if (read.snapshot->revision != revision || stream_.revision() != revision)
+                throw ScoreError("RevisionConflict", "score changed while validating playback seek");
+            boundary_.recordWarnings(read.warnings);
+        }
         boundary_.pendingSeekValidation_.reset();
     }
     if (state == PlaybackState::Stopped)
@@ -1173,7 +1183,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 stream_.validatePlaybackRange(firstPosition, snapshot->revision,
                     [&](double bpm, const CandidateNext& next) {
                         validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate,
-                                              firstPosition, waitingSamplePhase_);
+                                              firstPosition, waitingSamplePhase_, {}, true);
                     });
             }
             auto slot = buildContinuousSlot(firstPosition, waitingSamplePhase_, PlanMode::waitingContinuation, 0,
@@ -1223,6 +1233,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             std::size_t written = 0;
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install waiting continuation");
+            boundary_.recordWarnings(slot->warnings);
             active_ = std::move(plan);
             cleanupCount_ = written;
             waitingBpm_ = nextBpm;
@@ -1295,7 +1306,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 const auto capabilities = stream_.compatibleCapabilities(converter_.capabilities());
                 stream_.validatePlaybackRange(position, snapshot->revision,
                     [&](double bpm, const CandidateNext& next) {
-                        validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate, position);
+                        validateScoreSchedule(bpm, next, converter_, capabilities, options_.sampleRate,
+                                              position, "0/1", {}, true);
                     });
                 auto slot = buildContinuousSlot(position, "0/1", mode, requestedPreRoll,
                                                 boundary_.generation_.load(std::memory_order_acquire),
@@ -1305,6 +1317,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 std::size_t written = 0;
                 if (!installScorePlan(renderer_, *slot->plan, snapshot->revision, cleanup_, written))
                     throw ScoreError("PlaybackScheduleConflict", "cannot install playback plan");
+                boundary_.recordWarnings(slot->warnings);
                 active_ = std::move(slot->plan);
                 cleanupCount_ = written;
                 boundary_.configureClockLocked(*slot->snapshot, position, options_.sampleRate,
@@ -1405,6 +1418,7 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
             std::size_t written = 0;
             if (!installScorePlan(renderer_, *plan, snapshot->revision, cleanup_, written))
                 throw ScoreError("PlaybackScheduleConflict", "cannot install playback plan");
+            boundary_.recordWarnings(slot->warnings);
             active_ = std::move(plan);
             cleanupCount_ = written;
             boundary_.configureClockLocked(*slot->snapshot, position, options_.sampleRate, preRoll, phase);

@@ -5,6 +5,8 @@
 #include "score_read_budget.h"
 
 #include <memory>
+#include <set>
+#include <utility>
 
 namespace humming
 {
@@ -44,6 +46,8 @@ struct ContinuousScoreRead
     std::int64_t sampleRate;
     std::size_t measuresPerWindow;
     ScoreReadBudget budget;
+    std::vector<ScoreError> warnings;
+    std::set<std::pair<std::string, std::size_t>> skippedEvents;
 };
 ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
                                         const ScorePosition& origin, std::size_t measuresPerWindow,

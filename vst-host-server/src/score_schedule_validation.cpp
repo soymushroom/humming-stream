@@ -144,7 +144,8 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                            const HummingbirdMidi& converter, const NotationCapabilities& capabilities,
                            std::int64_t sampleRate, const std::optional<ScorePosition>& start,
                            const std::string& samplePhase,
-                           const std::vector<SoundingValidationVoice>& sounding)
+                           const std::vector<SoundingValidationVoice>& sounding,
+                           bool skipRecoverableEvents)
 {
     if (sampleRate <= 0) throw ScoreError("PlaybackLimitReached", "invalid sample rate");
     auto bpm = defaultBpm;
@@ -232,6 +233,15 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                     compareOffsets(measure.data.notes[*error.noteIndex].beatOffset, start->beatOffset) < 0;
             });
         }
+        std::vector<bool> skippedNotes(measure.data.notes.size());
+        if (skipRecoverableEvents && !candidate->operationIndex)
+        {
+            std::erase_if(errors, [&](const ValidationError& error) {
+                if (!error.noteIndex || *error.noteIndex >= measure.data.notes.size()) return false;
+                skippedNotes[*error.noteIndex] = true;
+                return true;
+            });
+        }
         if (!errors.empty())
         {
             for (auto& error : errors)
@@ -258,8 +268,9 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         std::vector<Event> events;
         events.reserve(measure.data.notes.size() + candidate->tempoPoints.size());
         for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
-            if (!start || measure.id != start->measureId ||
-                compareOffsets(measure.data.notes[i].beatOffset, start->beatOffset) >= 0)
+            if (!skippedNotes[i] &&
+                (!start || measure.id != start->measureId ||
+                 compareOffsets(measure.data.notes[i].beatOffset, start->beatOffset) >= 0))
                 events.push_back({measure.data.notes[i].beatOffset, i, false});
         for (std::size_t i = 0; i < candidate->tempoPoints.size(); ++i)
         {

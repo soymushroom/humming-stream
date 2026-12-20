@@ -165,6 +165,15 @@ V errorJson(const ScoreError& e)
     }
     put(error, "details", V(details)); put(o, "error", error); return o;
 }
+V warningJson(const PlaybackStatus::Warning& warning)
+{
+    ScoreError error(warning.code, warning.message, warning.details);
+    auto value = errorJson(error)["error"];
+    put(value, "id", unsignedInteger(warning.id));
+    put(value, "revision", integer(warning.revision));
+    put(value, "position", positionJson(warning.position));
+    return value;
+}
 std::vector<ScoreOperation> operations(const V& v)
 {
     std::vector<ScoreOperation> result;
@@ -452,6 +461,9 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "state", text(status.state));
             put(result, "position", status.position ? positionJson(*status.position) : V());
             put(result, "revision", integer(stream.revision()));
+            A warnings;
+            for (const auto& warning : status.warnings) warnings.add(warningJson(warning));
+            put(result, "warnings", V(warnings));
             if (status.lastError)
             {
                 auto failure = errorJson(*status.lastError)["error"];

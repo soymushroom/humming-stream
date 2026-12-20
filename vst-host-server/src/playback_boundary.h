@@ -9,8 +9,13 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <mutex>
+#include <set>
+#include <string>
+#include <tuple>
 
 namespace humming
 {
@@ -83,6 +88,7 @@ private:
     void configureClockLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t,
                               const std::string& samplePhase = "0/1");
     void failLocked(const ScoreError&);
+    void recordWarnings(const std::vector<ScoreError>&);
     void reachedEndLocked();
     bool completeAppendedLocked(const ReadAhead&, const ScorePosition&, std::int64_t, std::uint64_t,
                                 const std::string& samplePhase = "0/1");
@@ -112,6 +118,10 @@ private:
     std::function<void()> enqueueStop_;
     CaptureGate* captureGate_ = nullptr;
     std::optional<ScoreError> lastError_;
+    std::vector<PlaybackStatus::Warning> warningHistory_;
+    std::set<std::tuple<std::int64_t, std::string, std::string, std::string, std::size_t>> currentPlaybackWarnings_;
+    std::uint64_t nextWarningId_ = 1;
+    static constexpr std::size_t warningHistoryCapacity = 32;
     bool clearErrorOnStop_ = false;
     bool confirmedPositionEnabled_ = false;
     bool pausedSeekPosition_ = false;

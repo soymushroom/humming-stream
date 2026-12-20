@@ -118,7 +118,7 @@ PlaybackStatus ScorePlaybackBoundary::status()
 {
     if (failureGate_.failureReported())
         return {"Stopped", confirmedPositionEnabled_ ? confirmedPosition_ : control_.position(),
-                ScoreError("InternalError", "plugin processing failed; restart required")};
+                ScoreError("InternalError", "plugin processing failed; restart required"), warningHistory_};
     const bool selectedPosition = !lastError_ && (control_.state() == PlaybackState::Stopped ||
                                   (control_.state() == PlaybackState::Paused && pausedSeekPosition_) ||
                                   (control_.state() == PlaybackState::Playing && waitingResumePosition_));
@@ -126,7 +126,34 @@ PlaybackStatus ScorePlaybackBoundary::status()
     if (!lastError_ && selectedSeekPosition_ &&
         (control_.state() == PlaybackState::Playing || control_.state() == PlaybackState::Paused))
         position = selectedSeekPosition_;
-    return {name(control_.state()), std::move(position), lastError_};
+    return {name(control_.state()), std::move(position), lastError_, warningHistory_};
+}
+void ScorePlaybackBoundary::recordWarnings(const std::vector<ScoreError>& warnings)
+{
+    const auto keyFor = [](std::int64_t revision, const std::string& code, const ScorePosition& position,
+                           const std::vector<ValidationError>& details) {
+        const auto noteIndex = details.empty() || !details.front().noteIndex
+            ? std::numeric_limits<std::size_t>::max() : *details.front().noteIndex;
+        return std::make_tuple(revision, code, position.measureId, position.beatOffset, noteIndex);
+    };
+    for (const auto& warning : warnings)
+    {
+        if (!warning.revision || !warning.position) continue;
+        const auto key = keyFor(*warning.revision, warning.code, *warning.position, warning.details);
+        if (!currentPlaybackWarnings_.insert(key).second) continue;
+        if (warningHistory_.size() == warningHistoryCapacity)
+        {
+            const auto& oldest = warningHistory_.front();
+            const auto oldestKey = keyFor(oldest.revision, oldest.code, oldest.position, oldest.details);
+            warningHistory_.erase(warningHistory_.begin());
+            if (std::none_of(warningHistory_.begin(), warningHistory_.end(), [&](const auto& retained) {
+                    return keyFor(retained.revision, retained.code, retained.position, retained.details) == oldestKey;
+                }))
+                currentPlaybackWarnings_.erase(oldestKey);
+        }
+        warningHistory_.push_back({nextWarningId_++, warning.code, warning.what(), *warning.revision,
+                                   *warning.position, warning.details});
+    }
 }
 std::string ScorePlaybackBoundary::errorMessage() const
 {
@@ -173,6 +200,7 @@ void ScorePlaybackBoundary::start(const ScorePosition& position)
         throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.start(position);
+    currentPlaybackWarnings_.clear();
     pausedSeekPosition_ = false;
     waitingTail_.reset();
     detachedWaiting_ = false;
@@ -236,6 +264,7 @@ void ScorePlaybackBoundary::skip(SkipDirection direction, std::size_t count)
         return;
     bool clamped = false;
     const auto effects = control_.skip(direction, count, &clamped);
+    currentPlaybackWarnings_.clear();
     if (previousState == PlaybackState::Playing && direction == SkipDirection::next && clamped)
     {
         const auto tail = control_.position()->measureId;
@@ -272,6 +301,7 @@ void ScorePlaybackBoundary::seek(const ScorePosition& position)
         throw ScoreError("InvalidPlaybackState", "stop to acknowledge playback failure");
     if (!room()) throw ScoreError("PlaybackLimitReached", "playback notice queue is full");
     const auto effects = control_.seek(position);
+    currentPlaybackWarnings_.clear();
     pausedSeekPosition_ = control_.state() == PlaybackState::Paused;
     waitingTail_.reset();
     detachedWaiting_ = false;

@@ -729,7 +729,6 @@ bool testPlaybackReceipt(bool failProcess)
     ok &= noteOnEntered && runtime.lastError().empty();
     try
     {
-        // Simulate a later storage change after preflight while the first NoteOn is in flight.
         if (noteOnEntered)
             stream.applyScoreBatch({ReplaceMeasureRange{measures.inserted[1].id, 1, {
                 {"1/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
@@ -745,16 +744,22 @@ bool testPlaybackReceipt(bool failProcess)
     }
     releaseRead = true;
     plugin.holdNoteOn = false;
-    ok &= waitFor([&] { return plugin.noteOnReturned && !runtime.lastError().empty(); }, 6000);
+    ok &= waitFor([&] {
+        const auto status = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+        return plugin.noteOnReturned && status["warnings"].isArray() && status["warnings"].size() == 1;
+    }, 6000);
     ok &= waitFor([&] { return plugin.noteOffEntered.load(); }, 6000);
-    const auto failed = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
-    ok &= failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
-          static_cast<int>(failed["lastError"]["revision"]) == 2 &&
-          failed["lastError"]["details"][0]["measureId"] == juce::String(measures.inserted[1].id) &&
+    const auto warned = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+    const bool warningAvailable = warned["warnings"].isArray() && warned["warnings"].size() == 1;
+    ok &= warningAvailable && warned["lastError"].isVoid() &&
           !plugin.noteOffReturned && !plugin.laterNoteOn && plugin.noteOffBlockSize > 0 &&
-          plugin.noteOffBlockSize <= 512 && plugin.noteOffOffset == 0;
+          plugin.noteOffBlockSize <= 512 && plugin.noteOffOffset < plugin.noteOffBlockSize;
+    if (warningAvailable)
+        ok &= warned["warnings"][0]["code"] == "UnsupportedNotation" &&
+        static_cast<int>(warned["warnings"][0]["revision"]) == 2 &&
+              warned["warnings"][0]["details"][0]["measureId"] == juce::String(measures.inserted[1].id);
     ok &= runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid();
-    ok &= runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"]["code"] == "UnsupportedNotation" &&
+    ok &= runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid() &&
           !plugin.noteOffReturned && !runtime.shutdownReady();
     plugin.holdNoteOff = false;
     if (failProcess)

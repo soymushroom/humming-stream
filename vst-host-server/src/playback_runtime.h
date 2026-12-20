@@ -79,6 +79,7 @@ private:
         std::uint64_t length;
         std::uint64_t generation;
         std::uint64_t epoch;
+        std::vector<ScoreError> warnings;
     };
     std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
                                                          PlanMode, std::int64_t, std::uint64_t,

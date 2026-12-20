@@ -39,7 +39,7 @@ const measures = Array.from({ length: 12 }, (_, index) => ({
       : [],
 }));
 const state = {
-  playback: { state: "Stopped", position: null, revision: 0, lastError: null },
+  playback: { state: "Stopped", position: null, revision: 0, lastError: null, warnings: [] },
   commands: [],
   pcmSocket: null,
   apiSocket: null,
@@ -733,6 +733,23 @@ try {
     .getByText(/接続が切断/)
     .waitFor({ timeout: 5000 });
   await page.locator(".measure").first().waitFor({ timeout: 10000 });
+
+  state.playback = {
+    ...state.playback,
+    warnings: [{
+      id: 1,
+      code: "UnsupportedNotation",
+      message: "skipped unsupported score event",
+      revision: 0,
+      position: { measureId: "m-02", beatOffset: "1/2" },
+      details: [{ measureId: "m-02", noteIndex: 1, reason: "unmapped pitch" }],
+    }],
+  };
+  await page
+    .getByRole("region", { name: "Notifications" })
+    .getByText(/警告 UnsupportedNotation.*skipped unsupported score event/)
+    .waitFor({ timeout: 5000 });
+  assert.equal(await page.getByRole("button", { name: "再生", exact: true }).isDisabled(), false);
 
   state.playback = {
     ...state.playback,
