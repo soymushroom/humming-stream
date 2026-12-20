@@ -39,7 +39,7 @@ The manual gives A#7 = MIDI 118 for the string/chord-shape key switch [M p.25] a
 
 - Muted Strum Keys 3 and 4 strike strings 4–6 muted and **stop** strings 1–3. Keys 5–8 neither stop nor strum the other strings. [M p.22]
 - Strum Key, Play Key and Instrument Select assignments are customizable in the Options tab. Instrument Select is also configurable by CC #44–46. [M p.22, p.24, p.38–40, p.54]
-- Default Instrument Select assignments are on [M p.18]. Examples: E0 = major, D#0 = minor, G0 = 7th, D0 = add9, F0 = sus4, E1 = single note no legato. Some instruments appear unassigned by default, and the extracted text does not show which. Check the picture before relying on it.
+- Default Instrument Select assignments are on [M p.18]. Single-note modes are C0 = legato slide (MIDI 24), D1 = hammer-on & pull-off / trill (MIDI 38), and E1 = no legato (MIDI 40); the MIDI values are converted from the note labels using the manual's key map on p.132. Other examples include E0 = major, D#0 = minor, G0 = 7th, D0 = add9, and F0 = sus4. Instrument Select assignments are customizable, so verify the loaded Kontakt patch before relying on defaults.
 - **Chord recognition.** Playing a chord's notes inside the key-switch range selects that chord instrument. [M p.26, p.38] The intervals are on [M p.103 onward], images.
 
 ## 3. Articulations / MIDI CC (all from the manual)

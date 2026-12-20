@@ -2781,10 +2781,13 @@ articulations:
     trigger: normalKey
   legatoSlide:
     trigger: normalKey
+    selectionKey: 24
   hammerOn:
     trigger: normalKey
+    selectionKey: 38
   pullOff:
     trigger: normalKey
+    selectionKey: 38
   naturalHarmonics:
     selectionKey: 37
     noteMappings:

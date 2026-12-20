@@ -61,6 +61,9 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
     for (const auto& name : profile_.singleNoteArticulations)
         check((name == "legatoSlide" || name == "hammerOn" || name == "pullOff") &&
               !profile_.strumKeys.contains(name), "invalid single-note articulation");
+    for (const auto& [name, key] : profile_.singleNoteArticulationSelectionKeys)
+        check(profile_.singleNoteArticulations.contains(name) && midiByte(key),
+              "invalid single-note articulation selection key");
     for (const auto& [name, key] : profile_.chordShapeKeys)
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
@@ -259,8 +262,11 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
     else if (note.kind == "singleNote")
     {
         const auto articulation = profile_.singleNoteArticulationMappings.find(note.articulation);
-        const auto key = articulation == profile_.singleNoteArticulationMappings.end() ?
-            profile_.singleInstrumentKey : articulation->second.selectionKey;
+        const auto selection = profile_.singleNoteArticulationSelectionKeys.find(note.articulation);
+        const auto key = articulation != profile_.singleNoteArticulationMappings.end() ?
+            articulation->second.selectionKey :
+            (selection != profile_.singleNoteArticulationSelectionKeys.end() ?
+                 selection->second : profile_.singleInstrumentKey);
         emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -gap);
         emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, {});
         if (articulation != profile_.singleNoteArticulationMappings.end())

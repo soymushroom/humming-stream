@@ -93,7 +93,7 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
 - `vst-host-server/instruments/hummingbird.yaml` にHummingbird用プロファイルを定義すること。コード名は論理アクションIDへ対応させること。単音の楽譜音高はアダプターで実音測定済みの対応に従ってMIDI入力番号へ変換し、単音楽器のNormal Keyで発音すること。論理アクションはコードと単音楽器の選択を行い、`articulation` は発音トリガーを選ぶ。両者から、順序付きMIDIアクションを生成すること。キースイッチ、ノート、CCを区別して扱うこと。対応していない記譜やアクションは推測せず、明示的なエラーを返すこと。
 - MIDI発音のNoteOnにはイベント単位の `velocity` を使い、省略時はHummingbirdプロファイルの値（現在100）を使うこと。キースイッチなどイベントの発音トリガー以外のNoteOnはプロファイル値を維持すること。
 - Hummingbirdのコード楽器では、コード選択後に一つのNormal Key、Strum Key、またはArpeggio Keyで発音をトリガーする。Strum Key一回が一回のストロークとなる。単音楽器ではStrum Keyが同じ音の再トリガーになるため、コード楽器以外にはストラム記譜を公開しないこと。
-- 単音記譜は `{ kind: "singleNote", notation: "C4" }` のように楽譜音高を表し、単音楽器を選択してから実音測定済みの入力番号のNormal Keyで発音すること。楽譜音高と入力番号の対応および対応音域はプロファイルに記録し、キーラベルや標準MIDI音高の換算だけから推定しないこと。未確認のオクターブ補正は実装しないこと。コードと単音はリリース条件を満たした範囲で同じ楽譜に混在できること。Hummingbirdの既定Instrument Select割り当て `E1` は単音・レガートなしであり、プロファイルに既定値として記録すること。この `E1` はキーラベルであり、楽譜音高E1の発音指定ではない。Instrument Selectは次のノートにだけ適用されるため、各単音の直前に選択キーを送ること。選択キーとNormal Keyには小さな時間差を付けること。割り当てはKontakt上で変更できるため、実際の設定を優先すること。単音奏法はプロファイルで確認できたものだけを公開すること。
+- 単音記譜は `{ kind: "singleNote", notation: "C4" }` のように楽譜音高を表し、articulationに対応する単音Instrument Selectキーを選んでからNormal Keyで発音すること。既定キーは `normal` = E1/MIDI 40、`legatoSlide` = C0/MIDI 24、`hammerOn` / `pullOff` = D1/MIDI 38（公式マニュアルp.18、キー番号はp.132の対応表から換算）。選択キーとNormal Keyには小さな時間差を付けること。楽譜音高と入力番号の対応および対応音域はプロファイルに記録し、キーラベルや標準MIDI音高の換算だけから推定しないこと。未確認のオクターブ補正は実装しないこと。コードと単音はリリース条件を満たした範囲で同じ楽譜に混在できること。キー割当はKontakt上で変更できるため、実際の設定を優先すること。単音奏法はプロファイルで確認できたものだけを公開すること。
 - `ScoreNote` の `articulation` はコードの発音トリガー選択と単音の奏法を表す。単音の `normal`、`legatoSlide`、`hammerOn`、`pullOff` はNormal Keyを使い、接続奏法は直前の単音を次音の開始後も保持する。接続先が一意でない場合、単音以外への指定、重なりのない接続は拒否する。ストラム奏法はコードにだけ適用し、単音にストラム奏法を指定するなど、記譜と奏法の組み合わせが不正なら拒否すること。ストラムパターンは拍位置と奏法を持つ複数の `ScoreNote` として表し、VSTに未確認のパターン再生機能を仮定しないこと。Hummingbirdの自動ストローク方向はホストの再生位置情報が必要なため、初期実装では方向を明示するStrum Keyを使うこと。自動方向を使う場合は、再生中のTransport状態と拍位置をVSTへ渡すこと。
 - Hummingbirdの入力順は、楽器またはコードの選択、既定のコード形状キーまたは設定済みUser Chordの選択、発音トリガーとすること。コード段階間隔は10 msを運用値として選択する。今回の聴取ではgapごとの音声差を確認できなかったための判断であり、全条件で実機確認された最短値やマニュアル上の時間差の最小値を証明しない。単音用段階間隔50 msは独立して維持する。根拠と未確認範囲は[Issue #100の判断記録](verification/issue-100-chord-stage-gap-decision.md)を参照すること。楽譜には任意のフレット形状を設けず、Hummingbird側で選択できるコード形状だけを扱うこと。
 - コード再生はHybridに固定し、起動時にCC #24へ0を送ること。ストローク速度や弦ごとの設定は変更しないこと。
@@ -162,10 +162,13 @@ articulations:
     trigger: normalKey
   legatoSlide:
     trigger: normalKey
+    selectionKey: 24 # C0, single legato slide
   hammerOn:
     trigger: normalKey
+    selectionKey: 38 # D1, hammer-on & pull-off / trill
   pullOff:
     trigger: normalKey
+    selectionKey: 38
   strumDown:
     triggerKey: fullDown
   strumUp:
@@ -184,7 +187,7 @@ articulations:
     triggerKey: upperStringsUp
 ```
 
-`logicalActions` にあるコマンドは選択、形状選択、発音の順に実行し、同一時刻での実行は下記の実機比較で確認された場合に限ること。単音では単音楽器を選択してからNormal Keyを送ること。legatoSlide、hammerOn、pullOffは次の単音に適用し、通常のNormal Keyの重なりで接続する。アフタータッチを送らない。コードと単音は同じ楽譜で混在できる。キースイッチと発音トリガーには同じMIDIチャンネルを使うこと。HummingbirdのInstrument Select、Strum Key、コード形状キーは変更できるため、プロファイルはKontakt側の設定と一致させること。コード形状キーをCC #53で選ぶ場合は、その選択が後続ノートにも残るため、設定を明示的に解除または更新すること。自動ストローク方向を使う場合はCC #58で方向モードを設定し、CC #57で拍位置の分解能を設定すること。
+`logicalActions` にあるコマンドは選択、形状選択、発音の順に実行し、同一時刻での実行は下記の実機比較で確認された場合に限ること。単音ではarticulationに対応するInstrument Selectキーを選んでからNormal Keyを送ること。legatoSlide、hammerOn、pullOffは次の単音に適用し、通常のNormal Keyの重なりで接続する。アフタータッチを送らない。コードと単音は同じ楽譜で混在できる。キースイッチと発音トリガーには同じMIDIチャンネルを使うこと。HummingbirdのInstrument Select、Strum Key、コード形状キーは変更できるため、プロファイルはKontakt側の設定と一致させること。コード形状キーをCC #53で選ぶ場合は、その選択が後続ノートにも残るため、設定を明示的に解除または更新すること。自動ストローク方向を使う場合はCC #58で方向モードを設定し、CC #57で拍位置の分解能を設定すること。
 
 Strum Keyの既定値は、C2が全弦ダウン、C#2が全弦アップ、D2とD#2が消音ストローク、F#2とG#2が低音弦、A#2とC#3が高音弦である。消音ストロークは弦4–6を消音し、弦1–3を停止する。低音弦キーは弦4–6を鳴らし、弦1–3を止めず再発音もしない。高音弦キーは弦1–3を鳴らし、弦4–6を止めず再発音もしない。コード形状キーはF7からA7までの5つで、弦6から弦2をルートとする形状を選ぶ。
 

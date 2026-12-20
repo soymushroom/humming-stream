@@ -76,14 +76,17 @@ int main() try
             firstSingle[3].anchor == MidiAnchor::end &&
             lastSingle[2].number == 108 && lastSingle[3].number == 108,
             "Normal Key boundaries map to their profile MIDI input values");
-    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff"})
-    {
-        const auto connected = target.convert({"0/1", "1/1", "singleNote", "E3", articulation});
-        require(connected.size() == 4 && connected[0].number == firstSingle[0].number &&
-                connected[2].number == firstSingle[2].number &&
-                connected[3].number == firstSingle[3].number,
-                "single-note connections use overlapping Normal Keys without extra MIDI controls");
-    }
+    const auto slide = target.convert({"0/1", "1/1", "singleNote", "E3", "legatoSlide"});
+    const auto hammer = target.convert({"0/1", "1/1", "singleNote", "E3", "hammerOn"});
+    const auto pull = target.convert({"0/1", "1/1", "singleNote", "E3", "pullOff"});
+    require(slide.size() == 4 && slide[0].number == 24 &&
+            slide[2].number == firstSingle[2].number &&
+            slide[3].number == firstSingle[3].number &&
+            hammer.size() == 4 && hammer[0].number == 38 &&
+            hammer[2].number == firstSingle[2].number &&
+            pull.size() == 4 && pull[0].number == 38 &&
+            pull[2].number == firstSingle[2].number,
+            "single-note articulations select their documented instrument modes");
     const auto naturalHarmonicsLow =
         target.convert({"0/1", "1/1", "singleNote", "E3", "naturalHarmonics"});
     const auto naturalHarmonicsHigh =

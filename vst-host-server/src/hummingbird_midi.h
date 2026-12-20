@@ -48,6 +48,7 @@ struct HummingbirdProfile
     std::map<std::string, int> strumKeys;
     std::map<std::string, int> singleNoteMappings;
     std::set<std::string> singleNoteArticulations;
+    std::map<std::string, int> singleNoteArticulationSelectionKeys;
     // Zero uses stageGap for profiles constructed in code.
     std::chrono::microseconds chordStageGap{};
     std::map<std::string, int> chordShapeKeys;

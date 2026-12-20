@@ -135,9 +135,11 @@ HummingbirdProfile parse(const YAML::Node& root)
         if (name == "normal") continue;
         if (singleNoteConnections.contains(name))
         {
-            keys(item.second, {"trigger"});
+            keys(item.second, {"trigger", "selectionKey"});
             expect(item.second["trigger"], "normalKey");
             result.singleNoteArticulations.insert(name);
+            result.singleNoteArticulationSelectionKeys.emplace(
+                name, item.second["selectionKey"].as<int>());
             continue;
         }
         if (name == "naturalHarmonics")
