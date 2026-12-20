@@ -22,7 +22,7 @@ export type PlaybackWarning = PlaybackError & {
 export type MeasureNote = {
   beatOffset: string;
   duration: string;
-  kind: "chord" | "singleNote" | "playKey";
+  kind: "chord" | "singleNote" | "playKey" | "fx";
   notation: string;
   articulation?: string;
   shape?: string;
@@ -154,9 +154,17 @@ export function normalizeMeasure(raw: unknown): Measure {
     if (
       typeof note.beatOffset !== "string" ||
       typeof note.duration !== "string" ||
-      (note.kind !== "chord" && note.kind !== "singleNote" && note.kind !== "playKey") ||
+      (note.kind !== "chord" &&
+        note.kind !== "singleNote" &&
+        note.kind !== "playKey" &&
+        note.kind !== "fx") ||
       typeof note.notation !== "string" ||
       (note.kind === "chord" && typeof note.articulation !== "string") ||
+      (note.kind === "fx" &&
+        (!/^\d+$/.test(note.notation) ||
+          !["harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"].includes(
+            String(note.articulation),
+          ))) ||
       (note.articulation !== undefined && typeof note.articulation !== "string") ||
       (note.shape !== undefined && (note.kind !== "chord" || typeof note.shape !== "string")) ||
       (note.kind === "playKey" && note.articulation !== undefined) ||
