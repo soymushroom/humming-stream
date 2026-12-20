@@ -1,17 +1,12 @@
-Issue 141: FX score events
+Issue 141: FX score events and Natural Harmonics notation
 
 Implementation
-- Added `kind: fx` with numeric-string notation and profile-defined selection/input-key mappings.
-- Exposed supported FX articulation/notation combinations through notation capabilities and MCP schemas.
-- Kept general Play Keys unchanged; unsupported FX mappings, picking noise, muted brush, and same-key repeat remain unavailable in the production profile.
-- Bundled mappings: Natural Harmonics 64-105, sparse percussion 64/67/72/84, and FX1 as `glissFx` 64-79.
-- Updated the score contract and server README. No Kontakt/PCM live-audio verification was performed.
+- Natural Harmonics is a `singleNote` using Hummingbird labels E3–A6 and the `naturalHarmonics` articulation. Selection key 37 and input-key mappings 64–105 stay in the Hummingbird profile.
+- FX1 is `harmonicsFx` (selection key 35, inputs 64–79); FX2 is `percussionFx` (key 39, inputs 64–97); FX3 is `glissFx` (key 34, inputs 64–81); FX4 is `noiseFx` (key 33, inputs 64–83).
+- Capabilities expose constrained single-note articulation ranges and profile-backed FX inputs. Picking Noise, Muted Brush, Trill, and same-key repeat remain unavailable.
+- No live Kontakt/PCM audio verification was performed.
 
 Validation
-- Configure: `cmake -S vst-host-server -B build-issue-141 -DBUILD_TESTING=ON`
-- Build: `cmake --build build-issue-141 --config Debug --target humming_hummingbird_profile_test humming_score_types_test humming_score_commands_test`
-- Tests: `ctest --test-dir build-issue-141 -C Debug --output-on-failure -R "^(humming_hummingbird_profile|humming_score_types|humming_score_commands_fx)$"` (3 passed)
-- Schema: `python -c "import json, pathlib; json.loads(pathlib.Path('vst-host-server/schemas/mcp-tools.json').read_text(encoding='utf-8'))"`
-- Whitespace: `git diff --check`
-
-The full legacy `humming_score_commands` test was not completed; it exceeded seven minutes without diagnostics and was stopped. The new focused FX API/MCP test passes.
+- Configure: `cmake -S vst-host-server -B vst-host-server/build-issue-141 -DBUILD_TESTING=ON`
+- Build focused tests: `cmake --build vst-host-server/build-issue-141 --config Debug --target humming_hummingbird_profile_test humming_hummingbird_midi_test humming_midi_schedule_test humming_score_types_test humming_score_commands_test`
+- Tests: `ctest --test-dir vst-host-server/build-issue-141 -C Debug --output-on-failure -R "^(humming_hummingbird_profile|humming_hummingbird_midi|humming_midi_schedule|humming_score_types|humming_score_commands_fx)$"` (5 passed)

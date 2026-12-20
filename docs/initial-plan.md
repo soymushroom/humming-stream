@@ -9,9 +9,11 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 種類別の楽譜書式（#109）は、以下の旧 `ScoreNote` 書式より優先します。全種類は `beatOffset`、`duration`、`kind`、`notation` と任意の `velocity` を持ち、コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は省略時 `normal` となり、`normal`、`legatoSlide`、`hammerOn`、`pullOff` を扱います。Natural Harmonicsは下記の#141更新に従い、追加の単音奏法として扱います。レガート接続は対象の次音に記し、直前の単音が次音の開始時に保持されている必要があります。旧 `connectedBy` 入力は対応するarticulationへ正規化し、読戻しと新規保存では `articulation` だけを使います。独立 Play Key は `kind: "playKey"` とし、`articulation` や `shape` は持ちません。`shape` 省略時は従来のコード形状を使います。利用可能な奏法は `getNotationCapabilities` に示し、未評価の候補は同梱プロファイルに追加しません。検証専用プロファイルを明示して起動した場合の capabilities は、その非公開プロファイルの内容を返します。既存の小節データは変換・再保存せずに読み取り、shape を持つ新データだけを新しい内部形式で保存します。単音記法の識別は変更しません。
 
-> Natural Harmonics（#141更新）は、マニュアル上のFX Instruments群に属する一方、譜面では音域を持つ単音奏法として表します。`kind: "singleNote"`、Normal Keyラベル `E3–A6`、`articulation: "naturalHarmonics"` を使い、選択キーC#1/MIDI 37はプロファイルに置きます。これは番号付きFX1とは別機能であり、選択キーを楽譜へ露出しません。
+> Natural Harmonics（#141更新）は、マニュアル上のFX Instruments群に属する一方、譜面では音域を持つ単音奏法として表します。`kind: "singleNote"`、Normal Keyラベル `E3–A6`、`articulation: "naturalHarmonics"` を使い、選択キーC#1/MIDI 37と入力キー64–105の対応はプロファイルに置きます。これは番号付きFX1とは別機能であり、キー番号を楽譜へ露出しません。`getNotationCapabilities().singleNoteArticulationRanges` と検証はこの奏法の範囲を `E3–A6` に制限し、通常単音の `E3–C7` へ広げません。
 
 > 番号付きFX記法（#141更新）は `kind: "fx"`、数値文字列の `notation` と `harmonicsFx` / `percussionFx` / `glissFx` / `noiseFx` のいずれかの `articulation` を使います。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ（聴取上のブラシストローク説明を併記）です。選択キーと発音キーの対応はHummingbirdプロファイルだけに置き、`getNotationCapabilities().fx` で許可された組合せだけを受理します。一般の `playKey` は維持します。ピッキングノイズ、未検証のミュートブラシ、同一キーリピート、未確認のFX入力は公開しません。
+
+> #141のユーザー確認済みGood範囲はNatural Harmonics（選択キー37、入力64–105）、FX1 `harmonicsFx`（35、64–79）、FX2 `percussionFx`（39、64–97）、FX3 `glissFx`（34、64–81）、FX4 `noiseFx`（33、64–83）です。これらの正確な範囲だけを公開し、他の入力キー（108までを含む）は除外します。Picking Noise、Muted Brush、Trillのキー割当は別の聴取・設定確認まで公開しません。RMSのみから奏法や追加範囲を推定しません。
 
 > #141にはTrillとPlay Keyの未確認候補も含めます。Trillはマニュアル記載のCC #44（割当Instrument Selectキー）、CC #45=0（single note）、CC #46=2（hammer-on/pull-off/trill）を使う設定候補ですが、割当キーはKontaktの実設定を確認するまで固定・公開しません。Picking NoiseとMuted BrushはPlay Key候補（既定MIDI 44/45）として扱います。各候補は音源設定と意図した発音を聴取確認するまで非公開とし、同音リピートは対象外、アフタータッチを使うビブラートは#142に据え置きます。
 

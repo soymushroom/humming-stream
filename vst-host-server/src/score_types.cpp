@@ -237,10 +237,15 @@ std::vector<ValidationError> validateMeasure(
         else if (note.kind == "singleNote")
         {
             if (note.shape) fail("shape is only valid for chords");
-            if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
+            const auto articulationNotes =
+                capabilities.singleNoteArticulationNotes.find(note.articulation);
+            const auto& allowedNotes = articulationNotes == capabilities.singleNoteArticulationNotes.end() ?
+                capabilities.singleNotes : articulationNotes->second;
+            if (!singleNotePitch(note.notation) || !allowedNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
                 (note.articulation != "normal" &&
-                 !singleNoteConnectionArticulation(note.articulation)))
+                 !singleNoteConnectionArticulation(note.articulation) &&
+                 articulationNotes == capabilities.singleNoteArticulationNotes.end()))
                 fail("unsupported single note or articulation", ValidationFailure::unsupportedNotation);
         }
         else if (note.kind == "playKey")

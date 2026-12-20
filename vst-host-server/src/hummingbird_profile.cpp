@@ -140,6 +140,16 @@ HummingbirdProfile parse(const YAML::Node& root)
             result.singleNoteArticulations.insert(name);
             continue;
         }
+        if (name == "naturalHarmonics")
+        {
+            keys(item.second, {"selectionKey", "noteMappings"});
+            auto& action = result.singleNoteArticulationMappings[name];
+            action.selectionKey = item.second["selectionKey"].as<int>();
+            uniqueKeys(item.second["noteMappings"]);
+            for (const auto& note : item.second["noteMappings"])
+                action.noteMappings.emplace(note.first.as<std::string>(), note.second.as<int>());
+            continue;
+        }
         keys(item.second, {"triggerKey"});
         const auto key = item.second["triggerKey"].as<std::string>();
         if (!midi["strumKeys"][key]) throw std::invalid_argument("undefined strum key: " + key);
@@ -150,7 +160,7 @@ HummingbirdProfile parse(const YAML::Node& root)
     {
         uniqueKeys(fxMappings);
         static const std::set<std::string> fxArticulations{
-            "harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"
+            "harmonicsFx", "percussionFx", "glissFx", "noiseFx"
         };
         for (const auto& articulation : fxMappings)
         {

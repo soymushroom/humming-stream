@@ -61,7 +61,7 @@
   },
   {
     "name": "getNotationCapabilities",
-    "description": "Get supported notation and articulations; fx maps FX articulations to profile-supported numeric notation; when present, chordAllowedShapeArticulations gives the allowed articulations for each chord and shape, and chordDefaultShapes gives the shape used when omitted",
+    "description": "Get supported notation and articulations; singleNoteArticulationRanges reports constrained note-label ranges, and fx maps FX articulations to profile-supported numeric notation",
     "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
   },
   {
@@ -190,7 +190,7 @@
                     "properties": {
                       "kind": { "const": "singleNote" },
                       "articulation": {
-                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff"]
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "naturalHarmonics"]
                       }
                     },
                     "not": {
@@ -215,7 +215,7 @@
                       "kind": { "const": "fx" },
                       "notation": { "type": "string", "pattern": "^[0-9]+$" },
                       "articulation": {
-                        "enum": ["harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"]
+                        "enum": ["harmonicsFx", "percussionFx", "glissFx", "noiseFx"]
                       }
                     },
                     "required": ["articulation"],
@@ -413,7 +413,7 @@
                     "properties": {
                       "kind": { "const": "singleNote" },
                       "articulation": {
-                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff"]
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff", "naturalHarmonics"]
                       }
                     },
                     "not": {
@@ -438,7 +438,7 @@
                       "kind": { "const": "fx" },
                       "notation": { "type": "string", "pattern": "^[0-9]+$" },
                       "articulation": {
-                        "enum": ["harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"]
+                        "enum": ["harmonicsFx", "percussionFx", "glissFx", "noiseFx"]
                       }
                     },
                     "required": ["articulation"],

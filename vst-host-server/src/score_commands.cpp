@@ -524,6 +524,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
             fields(command, {"type"});
             A chords, pitches, articulations, shapes, playKeys;
             auto fx = object();
+            auto singleNoteArticulationRanges = object();
             std::set<std::string> all;
             for (const auto& [name, values] : capabilities.chords)
             {
@@ -548,6 +549,29 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 put(result, "singleNoteRange", range);
             }
             else put(result, "singleNoteRange", V());
+            for (const auto& [articulation, notations] : capabilities.singleNoteArticulationNotes)
+            {
+                std::optional<std::pair<int, std::string>> articulationLowest, articulationHighest;
+                for (const auto& notation : notations)
+                    if (auto pitch = singleNotePitch(notation))
+                    {
+                        if (!articulationLowest || *pitch < articulationLowest->first ||
+                            (*pitch == articulationLowest->first &&
+                             notation.size() < articulationLowest->second.size()))
+                            articulationLowest = {*pitch, notation};
+                        if (!articulationHighest || *pitch > articulationHighest->first ||
+                            (*pitch == articulationHighest->first &&
+                             notation.size() < articulationHighest->second.size()))
+                            articulationHighest = {*pitch, notation};
+                    }
+                if (articulationLowest && articulationHighest)
+                {
+                    auto range = object();
+                    put(range, "min", text(articulationLowest->second));
+                    put(range, "max", text(articulationHighest->second));
+                    put(singleNoteArticulationRanges, articulation.c_str(), V(range));
+                }
+            }
             for (const auto& a : all) articulations.add(text(a));
             for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
             for (const auto& key : capabilities.playKeys) playKeys.add(text(key));
@@ -561,6 +585,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "chordShapes", V(shapes));
             put(result, "playKeys", V(playKeys));
             put(result, "fx", V(fx));
+            put(result, "singleNoteArticulationRanges", V(singleNoteArticulationRanges));
             if (!capabilities.chordAllowedShapes.empty())
             {
                 auto allowedShapes = object();

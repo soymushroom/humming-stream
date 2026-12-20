@@ -57,9 +57,14 @@ No existing database is retagged or automatically converted. Programmatically
 supplied synthetic test profiles do not establish production mappings. FX
 notes use numeric-string notation and profile-defined instrument-selection and
 input-key mappings, exposed by `getNotationCapabilities().fx`. The bundled
-profile exposes Natural Harmonics 64–105, FX1 as `glissFx` 64–79, and the
-recorded sparse percussion keys 64, 67, 72, and 84. Picking noise, muted brush,
-FX3/FX4 and same-key repeat are not enabled in the production profile.
+profile exposes Natural Harmonics as `kind: "singleNote"` with label notation
+E3–A6 and `articulation: "naturalHarmonics"`; its selection key 37 and input
+keys 64–105 remain profile-only. FX1 `harmonicsFx` (key 35, inputs 64–79),
+FX2 `percussionFx` (key 39, inputs 64–97), FX3 `glissFx` (key 34, inputs
+64–81), and FX4 `noiseFx` (key 33, inputs 64–83) use numeric-string notation.
+Per-articulation single-note ranges and supported FX inputs are exposed through
+`getNotationCapabilities`. Picking Noise, Muted Brush, Trill, and same-key
+repeat are not enabled in the production profile.
 Fraction numerator and denominator components are limited to 128 decimal digits
 each, including leading zeroes, to bound validation work. This is an explicit
 implementation limit not specified in the initial plan; longer inputs are rejected.

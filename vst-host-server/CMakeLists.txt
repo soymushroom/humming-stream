@@ -435,7 +435,8 @@ if(BUILD_TESTING)
   add_executable(humming_score_commands_test tests/score_commands.cpp)
   target_link_libraries(humming_score_commands_test PRIVATE humming_score_commands)
   target_compile_definitions(humming_score_commands_test PRIVATE
-    VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
+    VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml"
+    HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml")
   add_test(NAME humming_score_commands COMMAND humming_score_commands_test)
   add_test(NAME humming_score_commands_fx COMMAND humming_score_commands_test --fx-only)
   set_tests_properties(humming_score_commands_fx PROPERTIES TIMEOUT 20)

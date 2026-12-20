@@ -16,18 +16,18 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 - `Measure { id: MeasureId, orderKey, timeSignature, notes, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
 - 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
-- `ScoreNote { beatOffset, duration, kind, notation, velocity? }`。`kind` は `chord`、`singleNote`、`playKey` または `fx`。コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は省略時 `normal` となり、対応機能に含まれる場合は `legatoSlide`、`hammerOn`、`pullOff` も指定できます。接続奏法は対象となる次音に記し、直前の単音が次音の開始後も重なることが必要です。小節境界をまたぐ接続も同じ規則で検証します。単音ラベルはNormal Keyの入力キー識別であり、実音の周波数や発音オクターブではありません。
+- `ScoreNote { beatOffset, duration, kind, notation, velocity? }`。`kind` は `chord`、`singleNote`、`playKey` または `fx`。コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は省略時 `normal` となり、対応機能に含まれる場合は `legatoSlide`、`hammerOn`、`pullOff` または `naturalHarmonics` も指定できます。Natural Harmonicsは `kind: "singleNote"` とHummingbirdキーラベル `E3–A6` を使い、番号付きFXとは別に扱います。`getNotationCapabilities().singleNoteArticulationRanges` は制限される奏法の範囲を示し、各奏法の記譜は個別に検証します。接続奏法は対象となる次音に記し、直前の単音が次音の開始後も重なることが必要です。小節境界をまたぐ接続も同じ規則で検証します。単音ラベルはNormal Keyの入力キー識別であり、実音の周波数や発音オクターブではありません。
 - 互換入力として単音に `connectedBy: "slide" | "hammerOn" | "pullOff"` を指定できます。新規保存と読戻しではそれぞれ `articulation: "legatoSlide" | "hammerOn" | "pullOff"` に正規化されます。`connectedBy` と `articulation` の同時指定、単音以外への指定、接続先が一意でない場合、重なりのない接続は拒否されます。接続奏法にアフタータッチは使いません。Web UIで奏法を編集する機能はありません。
-- FXノートは数値文字列の `notation` と `articulation` を持ちます。正規articulationは `harmonicsFx`、`percussionFx`、`glissFx`、`brushStrokeFx` です。プロファイルに定義された選択キーとノートキーの組だけが有効で、未対応の組合せを推測しません。`getNotationCapabilities().fx` はarticulationごとに許可された数値文字列を返します。FXノートに `shape` は指定できません。
+- FXノートは数値文字列の `notation` と `articulation` を持ちます。正規articulationは `harmonicsFx`、`percussionFx`、`glissFx`、`noiseFx` です。Noiseはマニュアル上のFX4ラベルで、brush-strokeは観測された音の説明です。プロファイルに定義された選択キーとノートキーの組だけが有効で、未対応の組合せを推測しません。`getNotationCapabilities().fx` はarticulationごとに許可された数値文字列を返します。FXノートに `shape` は指定できません。
 - 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。FXの `notation` だけは対応表を参照する数値文字列の入力キーラベルで、スコアにMIDI値を直接保存する一般則の例外です。未対応の記譜・奏法・アクションは推測せず拒否します。
 
-同梱Hummingbird profileは単音ラベル `E3–C7` と `normal`、`legatoSlide`、`hammerOn`、`pullOff` の単音奏法に加え、中央区間のRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開します。`chordAllowedShapeArticulations[コード][shape]` の配列が許可される奏法の正確な集合です。`chordAllowedShapes` と `chordAllowedArticulations` はそれぞれの集合であり、その直積が許可されるとは限りません。shape省略時は `chordDefaultShapes[コード]` を適用します。これらの追加フィールドがない既存profileは従来どおりです。RMS達成は意図した発音や音高の証明ではありません。詳細は[収録記録](verification/issue-111-exhaustive-capture.md)を参照してください。コード段階間隔は10 ms、単音は50 msです。
+同梱Hummingbird profileは通常単音ラベル `E3–C7` と `normal`、`legatoSlide`、`hammerOn`、`pullOff`、Natural Harmonics `E3–A6` の単音奏法に加え、中央区間のRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開します。`chordAllowedShapeArticulations[コード][shape]` の配列が許可される奏法の正確な集合です。`chordAllowedShapes` と `chordAllowedArticulations` はそれぞれの集合であり、その直積が許可されるとは限りません。shape省略時は `chordDefaultShapes[コード]` を適用します。これらの追加フィールドがない既存profileは従来どおりです。RMS達成は意図した発音や音高の証明ではありません。詳細は[収録記録](verification/issue-111-exhaustive-capture.md)を参照してください。コード段階間隔は10 ms、単音は50 msです。
 
-同梱Hummingbird profileはFXをプロファイルの対応表にある範囲だけ公開し、選択キーを50 ms先行させてからノートを発音します。現在のFX表はNatural Harmonicsの64–105、FX1 (`glissFx`) の64–79、percussionの64・67・72・84です。percussionの疎な対応は旧収録で選択キーを系列の先頭に一度送った記録に基づき、GUIでの選択状態持続は未確認です。FX3/4の個別ノート選択、ピッキングノイズ、ミュートブラシ、同一キーリピートは公開しません。ミュートブラシは聴取とRMS確認が未完了です。コード段階間隔は10 ms、単音とFXは50 msです。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。
+Natural Harmonicsは単音奏法としてプロファイルの選択キー37と入力キー64–105を使います。番号付きFXはプロファイルで許可された範囲だけを公開し、選択キーを50 ms先行させます。ユーザー確認済みのGood範囲はFX1 (`harmonicsFx`) キー35・入力64–79、FX2 (`percussionFx`) キー39・入力64–97、FX3 (`glissFx`) キー34・入力64–81、FX4 (`noiseFx`) キー33・入力64–83です。これらの対応はプロファイルに置き、スコアには通常の単音ラベルまたはFX番号文字列だけを記録します。Picking Noise、Muted Brush、Trill、同一キーリピートは公開しません。番号付きFXと単音の準備間隔は50 msです。`humming_stream_server.exe` はprofileを読み込まず、既定capabilitiesは空で、再生エンジンもありません。
 
 ### DB記法識別と旧DB
 
@@ -94,6 +94,7 @@ MCPの `seekPlayback` は `position` に同じ `{ measureId, beatOffset }` を�
           "timeSignature": "4/4",
           "notes": [
             { "beatOffset": "0/1", "duration": "1/2", "kind": "singleNote", "notation": "E3", "articulation": "normal" },
+            { "beatOffset": "1/2", "duration": "1/2", "kind": "singleNote", "notation": "A6", "articulation": "naturalHarmonics" },
             { "beatOffset": "1/1", "duration": "1/1", "kind": "fx", "notation": "64", "articulation": "harmonicsFx" }
           ]
         }

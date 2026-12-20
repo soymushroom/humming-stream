@@ -89,6 +89,47 @@ int main(int argc, char** argv)
                 mcpPayload["inserted"][0]["notes"][0]["notation"] == "35",
                 "MCP persists and returns FX notation through the shared score API");
 
+        const HummingbirdMidi bundled(loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH));
+        const auto bundledCapabilities = bundled.capabilities();
+        ScoreStream harmonicsStream(":memory:", bundledCapabilities);
+        FakePlayback harmonicsPlayback;
+        harmonicsPlayback.state = "Stopped";
+        ScoreCommands harmonicsApi(harmonicsStream, bundledCapabilities, harmonicsPlayback, nullptr, true);
+        harmonicsApi.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto harmonicsFeatures =
+            harmonicsApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(harmonicsFeatures["singleNoteArticulationRanges"]["naturalHarmonics"]["min"] == "E3" &&
+                harmonicsFeatures["singleNoteArticulationRanges"]["naturalHarmonics"]["max"] == "A6",
+                "score capabilities report the Natural Harmonics label range");
+        const auto naturalHarmonics = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"A6","articulation":"naturalHarmonics"}]}]}]})");
+        require(naturalHarmonics["error"].isVoid(),
+                "score API accepts Natural Harmonics as a single-note articulation");
+        const auto naturalHarmonicsMeasureId =
+            naturalHarmonics["inserted"][0]["id"].toString().toStdString();
+        const auto naturalHarmonicsMeasure = harmonicsApi.executeJson(
+            R"({"type":"getMeasure","measureId":")" + naturalHarmonicsMeasureId + R"("})");
+        require(naturalHarmonicsMeasure["measure"]["notes"][0]["kind"] == "singleNote" &&
+                naturalHarmonicsMeasure["measure"]["notes"][0]["notation"] == "A6" &&
+                naturalHarmonicsMeasure["measure"]["notes"][0]["articulation"] == "naturalHarmonics",
+                "score API persists and reads Natural Harmonics using note-label notation");
+        const auto outsideHarmonicsRange = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"naturalHarmonics"}]}]}]})");
+        require(outsideHarmonicsRange["error"]["code"] == "UnsupportedNotation" &&
+                harmonicsStream.revision() == 1,
+                "score API rejects Natural Harmonics beyond A6 without changing the score");
+        const auto ordinaryHighNote = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"normal"}]}]}]})");
+        require(ordinaryHighNote["error"].isVoid(),
+                "Natural Harmonics range does not restrict ordinary single notes");
+        McpAdapter harmonicsMcp(harmonicsApi);
+        const auto harmonicsMcpCapabilities = harmonicsMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"getNotationCapabilities","arguments":{}}})");
+        const auto harmonicsMcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*harmonicsMcpCapabilities)["result"]["content"][0]["text"].toString());
+        require(harmonicsMcpPayload["singleNoteArticulationRanges"]["naturalHarmonics"]["max"] == "A6",
+                "MCP capabilities preserve the constrained Natural Harmonics range");
+
         const auto toolsReply = fxMcp.handleLine(
             R"({"jsonrpc":"2.0","id":10,"method":"tools/list"})");
         const auto toolsJson = juce::JSON::parse(*toolsReply);
@@ -106,11 +147,28 @@ int main(int argc, char** argv)
             const auto fxVariant = std::find_if(variants->begin(), variants->end(), [](const auto& item) {
                 return item["properties"]["kind"]["const"] == "fx";
             });
+            const auto singleNoteVariant = std::find_if(variants->begin(), variants->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "singleNote";
+            });
             require(fxVariant != variants->end() &&
                     (*fxVariant)["properties"]["notation"]["pattern"] == "^[0-9]+$" &&
                     (*fxVariant)["properties"]["articulation"]["enum"].isArray() &&
+                    std::find_if((*fxVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "noiseFx"; }) !=
+                        (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end() &&
+                    std::find_if((*fxVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "brushStrokeFx"; }) ==
+                        (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end() &&
                     (*fxVariant)["not"]["required"][0] == "shape",
-                    "MCP restricts FX events to numeric notation and no chord shape");
+                    "MCP exposes the canonical FX names with numeric notation and no chord shape");
+            require(singleNoteVariant != variants->end() &&
+                    std::find_if((*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "naturalHarmonics"; }) !=
+                        (*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                    "MCP exposes Natural Harmonics as a single-note articulation");
         }
     }
     if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;

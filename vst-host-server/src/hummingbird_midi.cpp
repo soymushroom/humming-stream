@@ -66,7 +66,7 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
     for (const auto& [name, key] : profile_.playKeyMappings)
         check(!name.empty() && midiByte(key), "invalid Play Key mapping");
     static const std::set<std::string> fxArticulations{
-        "harmonicsFx", "percussionFx", "glissFx", "brushStrokeFx"
+        "harmonicsFx", "percussionFx", "glissFx", "noiseFx"
     };
     for (const auto& [articulation, action] : profile_.fxMappings)
     {
@@ -78,6 +78,14 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
                       [](char c) { return c >= '0' && c <= '9'; }) && midiByte(key),
                   "invalid FX input mapping");
         }
+    }
+    for (const auto& [articulation, action] : profile_.singleNoteArticulationMappings)
+    {
+        check(articulation == "naturalHarmonics" && midiByte(action.selectionKey) &&
+              !action.noteMappings.empty(), "invalid single-note articulation mapping");
+        for (const auto& [notation, key] : action.noteMappings)
+            check(singleNotePitch(notation).has_value() && midiByte(key),
+                  "invalid single-note articulation input mapping");
     }
     if (!profile_.chordAllowedShapeArticulations.empty())
     {
@@ -183,6 +191,13 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
                         result.singleNotes.insert(std::string(1, letter) + accidental + "-0");
                 }
             }
+    for (const auto& [articulation, action] : profile_.singleNoteArticulationMappings)
+    {
+        auto& notations = result.singleNoteArticulationNotes[articulation];
+        result.singleNoteArticulations.insert(articulation);
+        for (const auto& [notation, key] : action.noteMappings)
+            notations.insert(notation);
+    }
     for (const auto& [symbol, id] : profile_.chordMappings)
     {
         auto& articulations = result.chords[symbol];
@@ -243,11 +258,16 @@ std::vector<MidiAction> HummingbirdMidi::convert(const ScoreNote& note) const
     }
     else if (note.kind == "singleNote")
     {
-        const auto key = profile_.singleInstrumentKey;
+        const auto articulation = profile_.singleNoteArticulationMappings.find(note.articulation);
+        const auto key = articulation == profile_.singleNoteArticulationMappings.end() ?
+            profile_.singleInstrumentKey : articulation->second.selectionKey;
         emit(MidiMessage::noteOn, MidiRole::selection, key, MidiAnchor::onset, -gap);
         emit(MidiMessage::noteOff, MidiRole::selection, key, MidiAnchor::onset, {});
-        trigger = profile_.singleNoteMappings.empty() ? *singleNotePitch(note.notation) :
-                  profile_.singleNoteMappings.at(note.notation);
+        if (articulation != profile_.singleNoteArticulationMappings.end())
+            trigger = articulation->second.noteMappings.at(note.notation);
+        else
+            trigger = profile_.singleNoteMappings.empty() ? *singleNotePitch(note.notation) :
+                      profile_.singleNoteMappings.at(note.notation);
     }
     else
     {

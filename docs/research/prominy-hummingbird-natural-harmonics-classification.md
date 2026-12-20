@@ -18,7 +18,7 @@ Sources: [Hummingbird User Manual, p. 17](https://prominy.com/data/pdf/manual/en
 
 ## Repository comparison
 
-The current profile maps `harmonicsFx` to selection key 37, `glissFx` to selection key 35, and `percussionFx` to selection key 39 (`vst-host-server/instruments/hummingbird.yaml`, `fxMappings`). The manual identifies key 37's Natural Harmonics separately and key 35's instrument as FX1 harmonics; thus `harmonicsFx` currently conflates Natural Harmonics with FX1, while `glissFx` mislabels FX1. The profile's configured mapping is not, by itself, audio verification.
+The score now maps Natural Harmonics to `kind: "singleNote"` with label notation E3–A6 and `articulation: "naturalHarmonics"`. Selection key 37 and input keys 64–105 are in that articulation's profile mapping. Numbered FX are distinct: FX1 `harmonicsFx` uses selection key 35 and input keys 64–79; FX2 `percussionFx` uses key 39 and 64–97; FX3 `glissFx` uses key 34 and 64–81; FX4 `noiseFx` uses key 33 and 64–83. These ranges reflect the user's explicit approval of the report's Good rows. The profile mapping is not, by itself, live audio verification.
 
 The score contract currently allows FX notes with numeric input-key notation and an articulation (`docs/score-stream-contract.md`). The manual establishes the instrument grouping and identities, but does not prescribe the score API's `kind` or articulation names.
 
