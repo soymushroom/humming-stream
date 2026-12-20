@@ -11,11 +11,11 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > Natural Harmonics（#141更新）は、マニュアル上のFX Instruments群に属する一方、譜面では音域を持つ単音奏法として表します。`kind: "singleNote"`、Normal Keyラベル `E3–A6`、`articulation: "naturalHarmonics"` を使い、選択キーC#1/MIDI 37と入力キー64–105の対応はプロファイルに置きます。これは番号付きFX1とは別機能であり、キー番号を楽譜へ露出しません。`getNotationCapabilities().singleNoteArticulationRanges` と検証はこの奏法の範囲を `E3–A6` に制限し、通常単音の `E3–C7` へ広げません。
 
-> 番号付きFX記法（#141更新）は `kind: "fx"`、数値文字列の `notation` と `harmonicsFx` / `percussionFx` / `glissFx` / `noiseFx` のいずれかの `articulation` を使います。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ（聴取上のブラシストローク説明を併記）です。選択キーと発音キーの対応はHummingbirdプロファイルだけに置き、`getNotationCapabilities().fx` で許可された組合せだけを受理します。一般の `playKey` は維持します。ピッキングノイズ、未検証のミュートブラシ、同一キーリピート、未確認のFX入力は公開しません。
+> 番号付きFX記法（#141更新）は `kind: "fx"`、数値文字列の `notation` と `harmonicsFx` / `percussionFx` / `glissFx` / `noiseFx` のいずれかの `articulation` を使います。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ（聴取上のブラシストローク説明を併記）です。選択キーと発音キーの対応はHummingbirdプロファイルだけに置き、`getNotationCapabilities().fx` で許可された組合せだけを受理します。一般の `playKey` は維持します。承認済みのPicking Noise / Muted Brush Play Keyは下記の最終聴取決定に従います。同一キーリピートと未確認のFX入力は公開しません。
 
-> #141のユーザー確認済みGood範囲はNatural Harmonics（選択キー37、入力64–105）、FX1 `harmonicsFx`（35、64–79）、FX2 `percussionFx`（39、64–97）、FX3 `glissFx`（34、64–81）、FX4 `noiseFx`（33、64–83）です。これらの正確な範囲だけを公開し、他の入力キー（108までを含む）は除外します。Picking Noise、Muted Brush、Trillのキー割当は別の聴取・設定確認まで公開しません。RMSのみから奏法や追加範囲を推定しません。
+> #141のユーザー確認済みGood範囲はNatural Harmonics（選択キー37、入力64–105）、FX1 `harmonicsFx`（35、64–79）、FX2 `percussionFx`（39、64–97）、FX3 `glissFx`（34、64–81）、FX4 `noiseFx`（33、64–83）です。これらの正確な範囲だけを公開し、他の入力キー（108までを含む）は除外します。Picking Noise、Muted Brush、Trillは別途の最終聴取決定で公開されました。RMSのみから奏法や追加範囲を推定しません。
 
-> #141にはTrillとPlay Keyの未確認候補も含めます。Trillはマニュアル記載のCC #44（割当Instrument Selectキー）、CC #45=0（single note）、CC #46=2（hammer-on/pull-off/trill）を使う設定候補ですが、割当キーはKontaktの実設定を確認するまで固定・公開しません。Picking NoiseとMuted BrushはPlay Key候補（既定MIDI 44/45）として扱います。各候補は音源設定と意図した発音を聴取確認するまで非公開とし、同音リピートは対象外、アフタータッチを使うビブラートは#142に据え置きます。
+> #141の最終聴取決定（2026-12-21）：Picking Noise（`pickingNoise`、Play Key 44）、Muted Brush（`mutedBrush`、Play Key 45）、Trillはユーザーが聴取して公開を承認しました。Trillは `kind: "singleNote"`、`articulation: "trill"` とし、Normal Key範囲E3–C7全体で使います。選択キーはhammer-on / pull-offと共有のD1/MIDI 38で、Trill専用キーはありません。接続奏法と同様に直前の単音との重なりが必要です。同音リピートと#142は対象外です。この承認は音源の聴取範囲に対するもので、CC #44–#46は送信せず、Kontakt割当が既定と異なる場合はprofileを合わせる必要があります。RMSのみから奏法や追加範囲を推定しません。
 
 > #111 の公開判断は、後述のC/G限定に優先します。四分音符の中央50%でRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開し、未達2,688組と独立Play Key 3種類は除外します。既存のC/G 2組を除き新規20,833組です。`getNotationCapabilities` の `chordAllowedShapeArticulations` が正確な組合せを、`chordDefaultShapes` が省略時のshapeを示します。RMS達成は各候補の音高、構成音、意図したshapeの発音を保証しません。計測条件と限界は[収録記録](verification/issue-111-exhaustive-capture.md)に残します。
 

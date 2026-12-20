@@ -38,15 +38,18 @@ int main() try
     require(capabilities.chords.size() == 336 && chordCombinations == 20832 &&
             capabilities.singleNotes.size() == 45 &&
             capabilities.singleNoteArticulations ==
-                std::set<std::string>{"normal", "legatoSlide", "hammerOn", "pullOff", "naturalHarmonics"} &&
+                std::set<std::string>{"normal", "legatoSlide", "hammerOn", "pullOff", "trill",
+                                      "naturalHarmonics"} &&
+            !capabilities.singleNoteArticulationNotes.contains("trill") &&
             capabilities.singleNoteArticulationNotes.at("naturalHarmonics").size() == 42 &&
             capabilities.singleNoteArticulationNotes.at("naturalHarmonics").contains("E3") &&
             capabilities.singleNoteArticulationNotes.at("naturalHarmonics").contains("A6") &&
             !capabilities.singleNoteArticulationNotes.at("naturalHarmonics").contains("C7") &&
             capabilities.chordShapes == std::set<std::string>{"shape1", "shape2", "shape3", "shape4", "shape5"} &&
             capabilities.playKeys == std::set<std::string>{"fingerReleaseFretNoise", "glissDown",
-                                                          "fretPositionChangeNoise"},
-            "target exposes 20832 chord combinations and three Play Keys");
+                                                          "fretPositionChangeNoise", "pickingNoise",
+                                                          "mutedBrush"},
+            "target exposes 20832 chord combinations and the five approved Play Keys");
     require(capabilities.fx.size() == 4 &&
             capabilities.fx.at("harmonicsFx").size() == 16 &&
             capabilities.fx.at("harmonicsFx").contains("64") &&
@@ -87,6 +90,14 @@ int main() try
             pull.size() == 4 && pull[0].number == 38 &&
             pull[2].number == firstSingle[2].number,
             "single-note articulations select their documented instrument modes");
+    const auto trillLow = target.convert({"0/1", "1/1", "singleNote", "E3", "trill"});
+    const auto trillHigh = target.convert({"0/1", "1/1", "singleNote", "C7", "trill"});
+    require(trillLow.size() == 4 && trillLow[0].number == 38 &&
+            trillLow[0].role == MidiRole::selection && trillLow[0].offset == -50ms &&
+            trillLow[2].number == 64 && trillLow[2].role == MidiRole::trigger &&
+            trillLow[3].anchor == MidiAnchor::end &&
+            trillHigh[0].number == 38 && trillHigh[2].number == 108,
+            "Trill shares selection key 38 and maps the whole E3-C7 Normal Key range");
     const auto naturalHarmonicsLow =
         target.convert({"0/1", "1/1", "singleNote", "E3", "naturalHarmonics"});
     const auto naturalHarmonicsHigh =
@@ -147,10 +158,13 @@ int main() try
             "an excluded default-shape articulation is not released when shape is omitted");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C RUSH", "arpeggioString6", {}, "shape4"}); },
             "an arpeggio failing the middle-window measurement is not released");
-    rejects([&] { target.convert({"0/1", "1/1", "playKey", "pickingNoise", ""}); },
-            "failed independent Play Key is not released");
+    const auto picking = target.convert({"0/1", "1/1", "playKey", "pickingNoise", ""});
+    const auto muted = target.convert({"0/1", "1/1", "playKey", "mutedBrush", ""});
+    require(picking.size() == 2 && picking[0].number == 44 && picking[0].role == MidiRole::trigger &&
+            muted.size() == 2 && muted[0].number == 45 && muted[0].role == MidiRole::trigger,
+            "approved Picking Noise and Muted Brush use Play Keys 44 and 45");
     rejects([&] { target.convert({"0/1", "1/1", "playKey", "mutedBrushNoise", ""}); },
-            "unverified muted brush remains outside the production profile");
+            "the unrelated verification-only mutedBrushNoise name is not a production Play Key");
     rejects([&] { target.convert({"0/1", "1/1", "playKey", "repeatSameNote", ""}); },
             "a Play Key failing the middle-window measurement is not released");
     rejects([&] { target.convert({"0/1", "1/1", "chord", "C", "normal"}); },

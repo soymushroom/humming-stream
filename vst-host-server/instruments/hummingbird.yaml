@@ -77,6 +77,8 @@ midi:
     fingerReleaseFretNoise: 29
     glissDown: 30
     fretPositionChangeNoise: 31
+    pickingNoise: 44
+    mutedBrush: 45
   controllers:
     autoSustain: 54
   controllerValues:
@@ -2786,6 +2788,10 @@ articulations:
     trigger: normalKey
     selectionKey: 38
   pullOff:
+    trigger: normalKey
+    selectionKey: 38
+  # Trill has no separate key: the manual's shared hammer-on / pull-off / trill selector.
+  trill:
     trigger: normalKey
     selectionKey: 38
   naturalHarmonics:

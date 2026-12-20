@@ -59,7 +59,7 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
     for (const auto& [name, key] : profile_.strumKeys)
         check(name != "normal" && knownArticulation(name) && midiByte(key), "invalid strum key");
     for (const auto& name : profile_.singleNoteArticulations)
-        check((name == "legatoSlide" || name == "hammerOn" || name == "pullOff") &&
+        check((name == "legatoSlide" || name == "hammerOn" || name == "pullOff" || name == "trill") &&
               !profile_.strumKeys.contains(name), "invalid single-note articulation");
     for (const auto& [name, key] : profile_.singleNoteArticulationSelectionKeys)
         check(profile_.singleNoteArticulations.contains(name) && midiByte(key),
