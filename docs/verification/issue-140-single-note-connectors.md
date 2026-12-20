@@ -10,10 +10,31 @@ Release構成のCTest 72件（`score|hummingbird|playback|midi`）が通過し�
 - MIDI順序: `humming_hummingbird_midi`、`humming_hummingbird_profile`（選択キー24 / 38、Normal Keyの重なり、小節境界をまたぐ音の長さ）。公開範囲 E3–C7 は変更していません。
 - 再生・警告: `humming_playback_*`、`humming_score_playback_integration`（小節をまたぐ接続の再生、警告履歴と致命的 `lastError` の区別）。
 
-## 未検証
+## 製品経路の実機PCM確認（2026-12-21）
 
-- 実Kontakt / Hummingbirdでの120 BPM四分音符のPCM収録、RMS測定、個別聴取、MCP/API経由の再生は、この作業環境では実施していません。共有環境の実機と保存状態の所有者・範囲を確認できないためです。
-- したがって、選択キー24 / 38が実機のKontakt設定で意図した奏法を発音することは、公式マニュアル（p.18）に基づく既定割当であり、実音では未確認です。
-- RMSは発音の有無と大きさを示すだけで、スライド・ハンマリング・プリングという奏法そのものを証明できません。短い音と接続には、窓を絞った測定と個別聴取が別途必要です。
+`scripts/issue-140-capture.mjs` を使い、同梱 `hummingbird.yaml` と Release の `humming_vst_host --serve --controlled-shutdown`（Kontakt 8.vst3）をWebSocket APIから操作しました。ホストは新規の分離projectで起動し、既存の検証用 `hummingbird_state.bin` はコピーのみを使いました（コピー元のSHA-256は実行前後とも `148BC7DC…A88E`、終了は `rollback` でコピーも保存せず、終了コード0）。ユーザーのproject・既存artifacts・プラグイン状態は変更していません。他のホスト／DAWプロセスが無いことを事前に確認しました。MCP 8766のHTTPリスナーは存在しなかったため起動せず、同じ `ScoreCommands` を使うWebSocket APIで代替しました（MCP層自体の実機再生は未確認。MCP/WSの同一結果は自動試験で確認済み）。
 
-実機検証が完了するまで、これらの奏法を実音で確認済みとして公表しません。
+- 入力: `applyScoreTempoBatch`（`expectedRevision: 0`、120 BPM、4小節）。Normal E3、`legatoSlide` E3→G3、`hammerOn` E3→G3、`pullOff` G3→E3、小節をまたぐ `legatoSlide`。`listMeasures` の読戻しで `articulation` が保存・復元され、Normalは省略されることを確認しました。
+- 再生: `startPlayback` → `WaitingForData`、`lastError` なし、`warnings` 空、PCM欠落0フレーム、48 kHz、ピーク約0.21。
+- RMS（Normal起点は直前125 msがデジタルゼロ。以降の列はその後の窓）:
+
+| 音 | 直前125 ms | 0–125 ms | 125–375 ms |
+|---|---|---|---|
+| normal E3 | 0 | 0.041 | 0.060 |
+| slide E3 / G3 target | 0.015 / 0.026 | 0.053 / 0.027 | 0.049 / 0.029 |
+| hammer E3 / G3 target | 0.020 / 0.033 | 0.068 / 0.041 | 0.060 / 0.017 |
+| pull G3 / E3 target | 0.014 / 0.017 | 0.065 / 0.039 | 0.033 / 0.024 |
+| 小節跨ぎ E3 / G3 slide target | 0.018 / 0.033 | 0.069 / 0.036 | 0.060 / 0.024 |
+
+全接続先で両窓のRMSは0.0001を超えました（値は実行ごとに多少変動します）。生PCM（`build\issue140-capture\capture.f32`、SHA-256 `C20F5159…CC27`）は未コミットのローカル成果物です。
+
+## Web UI警告トースト
+
+`web-ui` の `npm test`（`browser.mjs` を含む4本）が通過し、新しい警告の `警告 UnsupportedNotation … 該当イベントをスキップして再生を継続しました` トースト表示、同一警告の再表示抑止、致命的エラーとの区別を確認しました。
+
+## 未検証・限界
+
+- 今回の新しい音声は私が聴取していません。ユーザーは準備済みの #140 音声全体を公開可と承認済みですが、本実行分の聴取は未実施です。
+- RMSは発音の有無と大きさのみを示し、スライド・ハンマリング・プリングという奏法そのもの、選択キー24 / 38が実機で適用されたこと、接続先固有の発音は証明できません。接続先の直前窓は前音と重なります。選択キーの送信と順序はMIDI単体試験とprofile試験での確認にとどまり、Kontakt内部の選択状態は読み出していません。
+- 実Kontakt上で回復可能な個別イベント失敗を注入する試験はできていません（実プラグインに安全に失敗を起こす手段がないため）。警告履歴は `UnsupportedNotation` をスキップする本番経路の自動試験（`humming_playback_runtime`、`humming_plugin_host`、`humming_score_playback_integration`）で確認しています。選択・NoteOn/NoteOffの整合を保証できない失敗とプラグイン処理例外は致命的扱いのままです。
+- MCP HTTPエンドポイント（8766）経由の実機再生は、リスナー不在のため未実施です。既存projectを開く `serve` は起動していません。
