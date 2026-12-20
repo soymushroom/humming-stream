@@ -13,6 +13,8 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 番号付きFX記法（#141更新）は `kind: "fx"`、数値文字列の `notation` と `harmonicsFx` / `percussionFx` / `glissFx` / `noiseFx` のいずれかの `articulation` を使います。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ（聴取上のブラシストローク説明を併記）です。選択キーと発音キーの対応はHummingbirdプロファイルだけに置き、`getNotationCapabilities().fx` で許可された組合せだけを受理します。一般の `playKey` は維持します。ピッキングノイズ、未検証のミュートブラシ、同一キーリピート、未確認のFX入力は公開しません。
 
+> #141にはTrillとPlay Keyの未確認候補も含めます。Trillはマニュアル記載のCC #44（割当Instrument Selectキー）、CC #45=0（single note）、CC #46=2（hammer-on/pull-off/trill）を使う設定候補ですが、割当キーはKontaktの実設定を確認するまで固定・公開しません。Picking NoiseとMuted BrushはPlay Key候補（既定MIDI 44/45）として扱います。各候補は音源設定と意図した発音を聴取確認するまで非公開とし、同音リピートは対象外、アフタータッチを使うビブラートは#142に据え置きます。
+
 > #111 の公開判断は、後述のC/G限定に優先します。四分音符の中央50%でRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開し、未達2,688組と独立Play Key 3種類は除外します。既存のC/G 2組を除き新規20,833組です。`getNotationCapabilities` の `chordAllowedShapeArticulations` が正確な組合せを、`chordDefaultShapes` が省略時のshapeを示します。RMS達成は各候補の音高、構成音、意図したshapeの発音を保証しません。計測条件と限界は[収録記録](verification/issue-111-exhaustive-capture.md)に残します。
 
 > 再生準備と書込み検証に関する合意は、下記の「再生準備と演奏可能性の検証」および[ADR 0002](adr/0002-score-scheduling-validation.md)を優先します。これは実装予定の仕様であり、現行APIの動作を示すものではありません。末尾の旧実装手順にある、途中開始時の保持音の復元とコード段階の必須時間差の記述より優先します。
