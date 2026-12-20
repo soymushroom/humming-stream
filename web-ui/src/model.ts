@@ -58,6 +58,55 @@ export type Fraction = {
   denominator: bigint;
 };
 
+export type NoteKindPresentation = {
+  kindLabel: string;
+  label: string;
+  mark: string;
+  lane: number | null;
+  className: string;
+};
+
+export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
+  switch (note.kind) {
+    case "chord":
+      return {
+        kindLabel: "コード",
+        label: `${note.notation}${note.shape ? ` ${note.shape}` : ""}`,
+        mark: articulationMark(note.articulation ?? ""),
+        lane: 46,
+        className:
+          "chord-note border-border-strong bg-accent-bg text-on-accent",
+      };
+    case "singleNote":
+      return {
+        kindLabel: "単音",
+        label: note.notation,
+        mark: "",
+        lane: null,
+        className:
+          "single-note border-blue-ring bg-blue-subtle text-primary",
+      };
+    case "fx":
+      return {
+        kindLabel: "FX",
+        label: note.notation,
+        mark: "",
+        lane: 46,
+        className:
+          "fx-note border-border-strong bg-accent-bg text-on-accent",
+      };
+    case "playKey":
+      return {
+        kindLabel: "Play Key",
+        label: note.notation,
+        mark: "",
+        lane: 46,
+        className:
+          "chord-note border-border-strong bg-accent-bg text-on-accent",
+      };
+  }
+}
+
 export type NoteSegment = {
   note: MeasureNote;
   left: number;
