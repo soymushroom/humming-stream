@@ -120,9 +120,22 @@ bool knownArticulation(const std::string& articulation)
         "normal", "strumDown", "strumUp", "mutedStrumDown", "mutedStrumUp",
         "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp",
         "arpeggioString1", "arpeggioString2", "arpeggioString3",
-        "arpeggioString4", "arpeggioString5", "arpeggioString6"
+        "arpeggioString4", "arpeggioString5", "arpeggioString6",
+        "legatoSlide", "hammerOn", "pullOff"
     };
     return supported.contains(articulation);
+}
+
+bool singleNoteConnectionArticulation(const std::string& articulation)
+{
+    return articulation == "legatoSlide" || articulation == "hammerOn" || articulation == "pullOff";
+}
+
+std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy)
+{
+    if (connectedBy == "slide") return "legatoSlide";
+    if (connectedBy == "hammerOn" || connectedBy == "pullOff") return connectedBy;
+    return std::nullopt;
 }
 
 NotationCapabilities documentedHummingbirdCapabilities()
@@ -226,7 +239,8 @@ std::vector<ValidationError> validateMeasure(
             if (note.shape) fail("shape is only valid for chords");
             if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
-                note.articulation != "normal")
+                (note.articulation != "normal" &&
+                 !singleNoteConnectionArticulation(note.articulation)))
                 fail("unsupported single note or articulation", ValidationFailure::unsupportedNotation);
         }
         else if (note.kind == "playKey")

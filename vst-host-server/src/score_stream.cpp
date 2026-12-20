@@ -306,6 +306,8 @@ MeasureData decode(const std::string& data)
         note.kind = getString(data, pos);
         note.notation = getString(data, pos);
         note.articulation = getString(data, pos);
+        if (const auto legacy = legacyConnectedByArticulation(note.articulation))
+            note.articulation = *legacy;
         if (hasVelocity)
         {
             if (pos == data.size()) throw ScoreError("StorageError", "corrupt measure");

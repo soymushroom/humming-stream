@@ -57,6 +57,70 @@ int main()
 {
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
     {
+        HummingbirdProfile profile;
+        profile.channel = 1;
+        profile.velocity = 100;
+        profile.singleInstrumentKey = 40;
+        profile.autoSustainOff = 127;
+        profile.stageGap = std::chrono::milliseconds(1);
+        profile.singleNoteMappings = {{"C4", 60}, {"D4", 62}, {"E4", 64}, {"F4", 65}};
+        profile.singleNoteArticulations = {"legatoSlide", "hammerOn", "pullOff"};
+        const HummingbirdMidi converter(profile);
+        const auto legacyCapabilities = converter.capabilities();
+        ScoreStream legacyStream(":memory:", legacyCapabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands legacyApi(legacyStream, legacyCapabilities, stopped, nullptr, true);
+        legacyApi.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+            validateScoreSchedule(bpm, next, converter, legacyCapabilities, 48000, std::nullopt, "0/1", {});
+        });
+        const auto added = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"9/2","kind":"singleNote","notation":"C4"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"D4","connectedBy":"slide"},{"beatOffset":"1/1","duration":"3/2","kind":"singleNote","notation":"E4","connectedBy":"hammerOn"},{"beatOffset":"2/1","duration":"1/2","kind":"singleNote","notation":"F4","connectedBy":"pullOff"}]}]}]})");
+        require(!added.getDynamicObject()->hasProperty("error"),
+                "legacy single-note connections are accepted");
+        const auto id = added["inserted"][1]["id"].toString().toStdString();
+        const auto read = legacyApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
+        const auto& notes = *read["measure"]["notes"].getArray();
+        require(notes[0]["articulation"] == "legatoSlide" &&
+                notes[1]["articulation"] == "hammerOn" &&
+                notes[2]["articulation"] == "pullOff" &&
+                !notes[0].getDynamicObject()->hasProperty("connectedBy"),
+                "legacy connections read back as canonical articulation fields");
+        const auto advertised = legacyApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        const auto* articulationArray = advertised["articulations"].getArray();
+        const auto advertises = [&](const char* value) {
+            return articulationArray && std::any_of(
+                articulationArray->begin(), articulationArray->end(),
+                [&](const auto& entry) { return entry == value; });
+        };
+        require(advertises("legatoSlide") && advertises("hammerOn") && advertises("pullOff"),
+                "notation capabilities advertise supported single-note connections");
+        require(legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","connectedBy":"slide"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown","connectedBy":"slide"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","connectedBy":"vibrato"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyStream.revision() == 1,
+                "ambiguous and non-single-note legacy connections are rejected");
+        const auto firstNoteConnection = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"legatoSlide"}]}]}]})");
+        const auto nonOverlappingConnection = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"D4","articulation":"hammerOn"}]}]}]})");
+        require(firstNoteConnection["error"]["code"] == "InvalidScore" &&
+                nonOverlappingConnection["error"]["code"] == "InvalidScore" &&
+                legacyStream.revision() == 1,
+                "connections without an adjacent overlapping predecessor are rejected atomically");
+        McpAdapter legacyMcp(legacyApi);
+        const auto answer = legacyMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"C4"},{"beatOffset":"1/1","duration":"1/2","kind":"singleNote","notation":"D4","connectedBy":"slide"}]}]}]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*answer)["result"]["content"][0]["text"].toString());
+        require(!static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
+                mcpPayload["inserted"][0]["notes"][1]["articulation"] == "legatoSlide",
+                "MCP accepts the same legacy connection and returns canonical notation");
+    }
+    {
         ScoreStream memoStream(":memory:", capabilities);
         FakePlayback stopped;
         stopped.state = "Stopped";
@@ -707,6 +771,10 @@ articulations:
             static_cast<int>(velocitySchema["minimum"]) == 1 &&
             static_cast<int>(velocitySchema["maximum"]) == 127,
             "MCP schema constrains optional event velocity");
+    const auto connectedBySchema = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
+        ["notes"]["items"]["properties"]["connectedBy"]["enum"];
+    require(connectedBySchema.isArray() && connectedBySchema.getArray()->size() == 3,
+            "MCP input schema accepts only the three legacy connection values");
     const auto requiredFields = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
         ["notes"]["items"]["required"].getArray();
     require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {

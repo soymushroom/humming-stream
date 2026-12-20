@@ -128,10 +128,18 @@ HummingbirdProfile parse(const YAML::Node& root)
     uniqueKeys(articulations);
     keys(articulations["normal"], {"trigger"});
     expect(articulations["normal"]["trigger"], "normalKey");
+    const std::set<std::string> singleNoteConnections{"legatoSlide", "hammerOn", "pullOff"};
     for (const auto& item : articulations)
     {
         const auto name = item.first.as<std::string>();
         if (name == "normal") continue;
+        if (singleNoteConnections.contains(name))
+        {
+            keys(item.second, {"trigger"});
+            expect(item.second["trigger"], "normalKey");
+            result.singleNoteArticulations.insert(name);
+            continue;
+        }
         keys(item.second, {"triggerKey"});
         const auto key = item.second["triggerKey"].as<std::string>();
         if (!midi["strumKeys"][key]) throw std::invalid_argument("undefined strum key: " + key);

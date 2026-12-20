@@ -2779,6 +2779,12 @@ logicalActions:
 articulations:
   normal:
     trigger: normalKey
+  legatoSlide:
+    trigger: normalKey
+  hammerOn:
+    trigger: normalKey
+  pullOff:
+    trigger: normalKey
   strumDown:
     triggerKey: strumDown
   strumUp:

@@ -53,6 +53,17 @@ int main()
     measure.data.notes[0].notation = "Cb-2";
     require(!validateMeasure(measure, capabilities).empty(), "accidental crossing MIDI lower bound must fail");
     measure.data.notes[0].notation = "C4";
+    const std::set<std::string> legatoArticulations{
+        "normal", "legatoSlide", "hammerOn", "pullOff"
+    };
+    auto legatoCapabilities = capabilities;
+    legatoCapabilities.singleNoteArticulations = legatoArticulations;
+    for (const auto& articulation : {"legatoSlide", "hammerOn", "pullOff"})
+    {
+        measure.data.notes[0].articulation = articulation;
+        require(validateMeasure(measure, legatoCapabilities).empty(),
+                "supported single-note connection articulation must validate");
+    }
     measure.data.notes[0].articulation = "strumDown";
     require(!validateMeasure(measure, capabilities).empty(), "single-note strum must fail");
     measure.data.notes[0] = {"0/1", "1/1", "chord", "Am", "strumDown"};

@@ -170,6 +170,7 @@
                   "kind": { "enum": ["chord", "singleNote", "playKey"] },
                   "notation": { "type": "string" },
                   "articulation": { "type": "string" },
+                  "connectedBy": { "enum": ["slide", "hammerOn", "pullOff"] },
                   "shape": { "type": "string" },
                   "velocity": {
                     "type": "integer",
@@ -180,18 +181,33 @@
                 },
                 "required": ["beatOffset", "duration", "kind", "notation"],
                 "oneOf": [
-                  { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
+                  {
+                    "properties": { "kind": { "const": "chord" } },
+                    "required": ["articulation"],
+                    "not": { "required": ["connectedBy"] }
+                  },
                   {
                     "properties": {
                       "kind": { "const": "singleNote" },
-                      "articulation": { "const": "normal" }
+                      "articulation": {
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff"]
+                      }
                     },
-                    "not": { "required": ["shape"] }
+                    "not": {
+                      "anyOf": [
+                        { "required": ["shape"] },
+                        { "required": ["articulation", "connectedBy"] }
+                      ]
+                    }
                   },
                   {
                     "properties": { "kind": { "const": "playKey" } },
                     "not": {
-                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                      "anyOf": [
+                        { "required": ["shape"] },
+                        { "required": ["articulation"] },
+                        { "required": ["connectedBy"] }
+                      ]
                     }
                   }
                 ]
@@ -364,6 +380,9 @@
                   "articulation": {
                     "type": "string"
                   },
+                  "connectedBy": {
+                    "enum": ["slide", "hammerOn", "pullOff"]
+                  },
                   "shape": { "type": "string" },
                   "velocity": {
                     "type": "integer",
@@ -374,18 +393,33 @@
                 },
                 "required": ["beatOffset", "duration", "kind", "notation"],
                 "oneOf": [
-                  { "properties": { "kind": { "const": "chord" } }, "required": ["articulation"] },
+                  {
+                    "properties": { "kind": { "const": "chord" } },
+                    "required": ["articulation"],
+                    "not": { "required": ["connectedBy"] }
+                  },
                   {
                     "properties": {
                       "kind": { "const": "singleNote" },
-                      "articulation": { "const": "normal" }
+                      "articulation": {
+                        "enum": ["normal", "legatoSlide", "hammerOn", "pullOff"]
+                      }
                     },
-                    "not": { "required": ["shape"] }
+                    "not": {
+                      "anyOf": [
+                        { "required": ["shape"] },
+                        { "required": ["articulation", "connectedBy"] }
+                      ]
+                    }
                   },
                   {
                     "properties": { "kind": { "const": "playKey" } },
                     "not": {
-                      "anyOf": [{ "required": ["shape"] }, { "required": ["articulation"] }]
+                      "anyOf": [
+                        { "required": ["shape"] },
+                        { "required": ["articulation"] },
+                        { "required": ["connectedBy"] }
+                      ]
                     }
                   }
                 ]

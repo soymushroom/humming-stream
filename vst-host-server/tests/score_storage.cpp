@@ -1,5 +1,6 @@
 #include "score_stream.h"
 #include "read_ahead_queue.h"
+#include <sqlite3.h>
 
 #include <chrono>
 #include <atomic>
@@ -228,6 +229,59 @@ int main(int argc, char** argv)
         expect("StorageLimitReached", [&] { reserved.applyScoreBatch({AppendMeasures{{good}}}, 0); });
         require(reserved.revision() == 0 && reserved.listMeasures({}, 1).measures.empty(),
                 "disk reserve rejects writes without modifying score");
+    }
+    {
+        StorageOptions legacyOptions;
+        legacyOptions.archiveDirectory = (dir / "legacy-archive").string();
+        const auto legacyDb = (dir / "legacy.sqlite").string();
+        auto legacyCapabilities = capabilities;
+        legacyCapabilities.singleNoteArticulations.insert("legatoSlide");
+        std::string id;
+        {
+            ScoreStream legacy(legacyDb, legacyCapabilities, legacyOptions);
+            id = legacy.applyScoreBatch({AppendMeasures{{
+                {"4/4", {{"0/1", "1/1", "singleNote", "C4", "legatoSlide"}}}
+            }}}, 0).inserted[0].id;
+        }
+        std::string oldBlob;
+        const auto putString = [&](const std::string& value) {
+            const auto length = static_cast<std::uint64_t>(value.size());
+            for (int i = 0; i < 8; ++i) oldBlob.push_back(static_cast<char>(length >> (i * 8)));
+            oldBlob += value;
+        };
+        putString("4/4");
+        putString("0/1");
+        putString("1/1");
+        putString("singleNote");
+        putString("C4");
+        putString("slide");
+        sqlite3* db = nullptr;
+        require(sqlite3_open(legacyDb.c_str(), &db) == SQLITE_OK, "open legacy articulation fixture");
+        sqlite3_stmt* statement = nullptr;
+        require(sqlite3_prepare_v2(db, "SELECT data FROM measures WHERE id=?", -1, &statement, nullptr) == SQLITE_OK &&
+                sqlite3_bind_text(statement, 1, id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_step(statement) == SQLITE_ROW,
+                "read newly stored articulation encoding");
+        const auto* canonicalBytes = static_cast<const char*>(sqlite3_column_blob(statement, 0));
+        const auto canonicalSize = sqlite3_column_bytes(statement, 0);
+        const std::string canonicalBlob(canonicalBytes, canonicalBytes + canonicalSize);
+        sqlite3_finalize(statement);
+        require(canonicalBlob.find("legatoSlide") != std::string::npos,
+                "new storage contains canonical articulation field");
+        require(sqlite3_prepare_v2(db, "UPDATE measures SET data=? WHERE id=?", -1, &statement, nullptr) == SQLITE_OK,
+                "prepare legacy articulation fixture");
+        require(sqlite3_bind_blob64(statement, 1, oldBlob.data(), oldBlob.size(), SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_bind_text(statement, 2, id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_step(statement) == SQLITE_DONE,
+                "store legacy articulation encoding");
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        {
+            ScoreStream reopened(legacyDb, legacyCapabilities, legacyOptions);
+            const auto measure = reopened.getMeasure(id);
+            require(measure.data.notes[0].articulation == "legatoSlide" && reopened.revision() == 1,
+                    "legacy stored slide articulation reads as canonical without changing revision");
+        }
     }
     fs::remove_all(dir);
     {

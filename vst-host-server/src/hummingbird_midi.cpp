@@ -57,6 +57,9 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!symbol.empty() && profile_.chordActions.contains(id), "undefined chord action");
     for (const auto& [name, key] : profile_.strumKeys)
         check(name != "normal" && knownArticulation(name) && midiByte(key), "invalid strum key");
+    for (const auto& name : profile_.singleNoteArticulations)
+        check((name == "legatoSlide" || name == "hammerOn" || name == "pullOff") &&
+              !profile_.strumKeys.contains(name), "invalid single-note articulation");
     for (const auto& [name, key] : profile_.chordShapeKeys)
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
@@ -145,6 +148,8 @@ NotationCapabilities HummingbirdMidi::buildCapabilities() const
     for (const auto& [name, key] : profile_.playKeyMappings)
         result.playKeys.insert(name);
     result.singleNoteArticulations.insert("normal");
+    result.singleNoteArticulations.insert(profile_.singleNoteArticulations.begin(),
+                                          profile_.singleNoteArticulations.end());
     for (const auto& [notation, key] : profile_.singleNoteMappings)
         result.singleNotes.insert(notation);
     for (const char letter : std::string("ABCDEFG"))

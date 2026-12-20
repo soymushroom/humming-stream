@@ -78,15 +78,26 @@ MeasureData measureData(const V& v)
     auto notes = property(v, "notes");
     for (const auto& n : array(notes))
     {
-        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation", "velocity", "shape"});
+        fields(n, {"beatOffset", "duration", "kind", "notation", "articulation", "connectedBy",
+                   "velocity", "shape"});
         const auto kind = string(property(n, "kind"));
-        if (kind == "playKey" && n.getDynamicObject()->hasProperty("articulation"))
-            throw ScoreError("InvalidArgument", "Play Key does not take articulation");
+        const auto hasArticulation = n.getDynamicObject()->hasProperty("articulation");
+        const auto hasConnectedBy = n.getDynamicObject()->hasProperty("connectedBy");
+        if (kind == "playKey" && (hasArticulation || hasConnectedBy))
+            throw ScoreError("InvalidArgument", "Play Key does not take articulation or connectedBy");
+        if (hasConnectedBy && (kind != "singleNote" || hasArticulation))
+            throw ScoreError("InvalidArgument", "connectedBy is only valid instead of articulation on single notes");
+        auto articulation = kind == "playKey" ? std::string{} :
+            kind == "singleNote" && !hasArticulation ? std::string("normal") :
+                string(property(n, "articulation"));
+        if (hasConnectedBy)
+        {
+            const auto legacy = legacyConnectedByArticulation(string(property(n, "connectedBy")));
+            if (!legacy) throw ScoreError("InvalidArgument", "unsupported connectedBy value");
+            articulation = *legacy;
+        }
         ScoreNote note{string(property(n, "beatOffset")), string(property(n, "duration")),
-            kind, string(property(n, "notation")),
-            kind == "playKey" ? "" :
-            kind == "singleNote" && !n.getDynamicObject()->hasProperty("articulation") ? "normal" :
-                string(property(n, "articulation"))};
+            kind, string(property(n, "notation")), std::move(articulation)};
         if (n.getDynamicObject()->hasProperty("shape"))
             note.shape = string(property(n, "shape"));
         if (n.getDynamicObject()->hasProperty("velocity"))
@@ -518,7 +529,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     }
             if (lowest)
             {
-                all.insert("normal");
+                all.insert(capabilities.singleNoteArticulations.begin(),
+                           capabilities.singleNoteArticulations.end());
                 auto range = object(); put(range, "min", text(lowest->second)); put(range, "max", text(highest->second));
                 put(result, "singleNoteRange", range);
             }

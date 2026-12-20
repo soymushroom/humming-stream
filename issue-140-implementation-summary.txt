@@ -1,0 +1,11 @@
+Issue 140 implementation summary
+
+- Added single-note legatoSlide, hammerOn, and pullOff articulations and exposed them through Hummingbird capabilities.
+- Accepts legacy single-note connectedBy values, normalizes them to canonical articulation fields, and reads stored legacy "slide" notation compatibly.
+- Rejects ambiguous fields, unsupported/non-single-note connections, and connections without an immediately preceding overlapping single note, including across measures.
+- Added MCP schema coverage and updated the score contract and design notes. No UI editing or aftertouch support was added.
+
+Focused validation:
+  cmake --build build --target humming_score_commands_test humming_score_storage_test humming_hummingbird_profile_test humming_hummingbird_midi_test humming_score_types_test --config Release -j 4
+  ctest --test-dir build -C Release --output-on-failure -R "humming_score_(commands|storage|types)|humming_hummingbird_(profile|midi)"
+  python -c "import json, pathlib; json.loads(pathlib.Path('vst-host-server/schemas/mcp-tools.json').read_text(encoding='utf-8')); print('MCP schema JSON valid')"

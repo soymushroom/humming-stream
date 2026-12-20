@@ -37,7 +37,8 @@ int main() try
             chordCombinations += names.size();
     require(capabilities.chords.size() == 336 && chordCombinations == 20832 &&
             capabilities.singleNotes.size() == 45 &&
-            capabilities.singleNoteArticulations == std::set<std::string>{"normal"} &&
+            capabilities.singleNoteArticulations ==
+                std::set<std::string>{"normal", "legatoSlide", "hammerOn", "pullOff"} &&
             capabilities.chordShapes == std::set<std::string>{"shape1", "shape2", "shape3", "shape4", "shape5"} &&
             capabilities.playKeys == std::set<std::string>{"fingerReleaseFretNoise", "glissDown",
                                                           "fretPositionChangeNoise"},
@@ -52,6 +53,14 @@ int main() try
             firstSingle[3].anchor == MidiAnchor::end &&
             lastSingle[2].number == 108 && lastSingle[3].number == 108,
             "Normal Key boundaries map to their profile MIDI input values");
+    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff"})
+    {
+        const auto connected = target.convert({"0/1", "1/1", "singleNote", "E3", articulation});
+        require(connected.size() == 4 && connected[0].number == firstSingle[0].number &&
+                connected[2].number == firstSingle[2].number &&
+                connected[3].number == firstSingle[3].number,
+                "single-note connections use overlapping Normal Keys without extra MIDI controls");
+    }
     const auto cStrum = target.convert({"0/1", "1/1", "chord", "C", "strumDown"});
     const auto gStrum = target.convert({"0/1", "1/1", "chord", "G", "strumDown"});
     require(cStrum.size() == 10 && cStrum[0].number == 0 && cStrum[0].offset == -20ms &&
