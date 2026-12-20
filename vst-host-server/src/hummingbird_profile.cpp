@@ -128,12 +128,11 @@ HummingbirdProfile parse(const YAML::Node& root)
     uniqueKeys(articulations);
     keys(articulations["normal"], {"trigger"});
     expect(articulations["normal"]["trigger"], "normalKey");
-    const std::set<std::string> singleNoteConnections{"legatoSlide", "hammerOn", "pullOff", "trill"};
     for (const auto& item : articulations)
     {
         const auto name = item.first.as<std::string>();
         if (name == "normal") continue;
-        if (singleNoteConnections.contains(name))
+        if (singleNoteConnectionArticulation(name))
         {
             keys(item.second, {"trigger", "selectionKey"});
             expect(item.second["trigger"], "normalKey");
@@ -161,13 +160,10 @@ HummingbirdProfile parse(const YAML::Node& root)
     if (fxMappings.IsDefined())
     {
         uniqueKeys(fxMappings);
-        static const std::set<std::string> fxArticulations{
-            "harmonicsFx", "percussionFx", "glissFx", "noiseFx"
-        };
         for (const auto& articulation : fxMappings)
         {
             const auto name = articulation.first.as<std::string>();
-            if (!fxArticulations.contains(name))
+            if (!fxArticulation(name))
                 throw std::invalid_argument("unknown FX articulation: " + name);
             keys(articulation.second, {"selectionKey", "noteMappings"});
             auto& action = result.fxMappings[name];

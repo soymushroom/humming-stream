@@ -132,6 +132,12 @@ bool singleNoteConnectionArticulation(const std::string& articulation)
            articulation == "trill";
 }
 
+bool fxArticulation(const std::string& articulation)
+{
+    return articulation == "harmonicsFx" || articulation == "percussionFx" || articulation == "glissFx" ||
+           articulation == "noiseFx";
+}
+
 std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy)
 {
     if (connectedBy == "slide") return "legatoSlide";

@@ -86,6 +86,7 @@ int compareOffsets(const std::string& a, const std::string& b);
 std::optional<int> singleNotePitch(const std::string& notation);
 bool knownArticulation(const std::string& articulation);
 bool singleNoteConnectionArticulation(const std::string& articulation);
+bool fxArticulation(const std::string& articulation);
 std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy);
 NotationCapabilities documentedHummingbirdCapabilities();
 }

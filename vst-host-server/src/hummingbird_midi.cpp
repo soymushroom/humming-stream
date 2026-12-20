@@ -59,8 +59,7 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
     for (const auto& [name, key] : profile_.strumKeys)
         check(name != "normal" && knownArticulation(name) && midiByte(key), "invalid strum key");
     for (const auto& name : profile_.singleNoteArticulations)
-        check((name == "legatoSlide" || name == "hammerOn" || name == "pullOff" || name == "trill") &&
-              !profile_.strumKeys.contains(name), "invalid single-note articulation");
+        check(singleNoteConnectionArticulation(name) && !profile_.strumKeys.contains(name), "invalid single-note articulation");
     for (const auto& [name, key] : profile_.singleNoteArticulationSelectionKeys)
         check(profile_.singleNoteArticulations.contains(name) && midiByte(key),
               "invalid single-note articulation selection key");
@@ -68,12 +67,9 @@ HummingbirdMidi::HummingbirdMidi(HummingbirdProfile profile) : profile_(std::mov
         check(!name.empty() && midiByte(key), "invalid shape key");
     for (const auto& [name, key] : profile_.playKeyMappings)
         check(!name.empty() && midiByte(key), "invalid Play Key mapping");
-    static const std::set<std::string> fxArticulations{
-        "harmonicsFx", "percussionFx", "glissFx", "noiseFx"
-    };
     for (const auto& [articulation, action] : profile_.fxMappings)
     {
-        check(fxArticulations.contains(articulation), "invalid FX articulation");
+        check(fxArticulation(articulation), "invalid FX articulation");
         check(midiByte(action.selectionKey), "invalid FX selection key");
         for (const auto& [notation, key] : action.noteMappings)
         {

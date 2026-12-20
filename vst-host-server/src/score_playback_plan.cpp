@@ -24,7 +24,7 @@ void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std
     const auto errors = validateMeasure({source.measureId, "", {"1/4", {candidate}}}, capabilities);
     if (!errors.empty())
     {
-        const bool unsupported = std::any_of(errors.begin(), errors.end(), [](const auto& error) {
+        const bool unsupported = std::all_of(errors.begin(), errors.end(), [](const auto& error) {
             return error.failure == ValidationFailure::unsupportedNotation;
         });
         std::vector<ValidationError> details;

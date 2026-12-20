@@ -5377,7 +5377,8 @@ void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
         {
             blob.clear();
             const std::array<std::string, 6> fields{"4/4", mode == 1 ? "bad" : "0/1",
-                                                   mode == 2 ? "bad" : "1/1", "singleNote", "F1", "normal"};
+                                                   mode == 2 || mode == 3 ? "bad" : "1/1", "singleNote",
+                                                   mode == 3 ? "Z9" : "F1", "normal"};
             for (const auto& value : fields)
             {
                 const auto size = static_cast<std::uint64_t>(value.size());
@@ -6085,6 +6086,7 @@ int main(int argc, char** argv) try
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
+    playbackStoredDataFailure(profile, 3);
     hostFailureLatches(profile, false);
     hostFailureLatches(profile, true);
 }
