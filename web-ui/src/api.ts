@@ -333,6 +333,18 @@ export function isPlaybackStatus(value: Record<string, unknown>): value is Playb
       position !== null &&
       typeof (position as Record<string, unknown>).measureId === "string" &&
       typeof (position as Record<string, unknown>).beatOffset === "string");
+  const validDetails = (details: unknown) =>
+    Array.isArray(details) &&
+    details.every((item) => {
+      if (typeof item !== "object" || item === null) return false;
+      const detail = item as Record<string, unknown>;
+      return (
+        typeof detail.measureId === "string" &&
+        typeof detail.reason === "string" &&
+        (detail.noteIndex === undefined ||
+          (Number.isInteger(detail.noteIndex) && (detail.noteIndex as number) >= 0))
+      );
+    });
   const failure = value.lastError;
   const validFailure =
     failure === null ||
@@ -343,21 +355,29 @@ export function isPlaybackStatus(value: Record<string, unknown>): value is Playb
       ((failure as Record<string, unknown>).revision === null ||
         Number.isInteger((failure as Record<string, unknown>).revision)) &&
       validPosition((failure as Record<string, unknown>).position) &&
-      Array.isArray((failure as Record<string, unknown>).details) &&
-      ((failure as Record<string, unknown>).details as unknown[]).every((item) => {
-        if (typeof item !== "object" || item === null) return false;
-        const detail = item as Record<string, unknown>;
-        return (
-          typeof detail.measureId === "string" &&
-          typeof detail.reason === "string" &&
-          (detail.noteIndex === undefined ||
-            (Number.isInteger(detail.noteIndex) && (detail.noteIndex as number) >= 0))
-        );
-      }));
+      validDetails((failure as Record<string, unknown>).details));
+  const warnings = value.warnings;
+  const validWarnings =
+    Array.isArray(warnings) &&
+    warnings.every((warning) => {
+      if (typeof warning !== "object" || warning === null) return false;
+      const item = warning as Record<string, unknown>;
+      return (
+        Number.isSafeInteger(item.id) &&
+        (item.id as number) > 0 &&
+        typeof item.code === "string" &&
+        typeof item.message === "string" &&
+        Number.isInteger(item.revision) &&
+        validPosition(item.position) &&
+        item.position !== null &&
+        validDetails(item.details)
+      );
+    });
   return (
     ["Playing", "Paused", "Stopped", "WaitingForData"].includes(String(value.state)) &&
     validPosition(value.position) &&
     Number.isInteger(value.revision) &&
-    validFailure
+    validFailure &&
+    validWarnings
   );
 }

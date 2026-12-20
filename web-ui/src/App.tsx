@@ -74,6 +74,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const playbackUnavailableRef = useRef(false);
+  const seenPlaybackWarnings = useRef(new Set<number>());
 
   useEffect(() => {
     const pcm = new PcmClient({
@@ -130,6 +131,31 @@ function App() {
     });
   }, [playbackError, toast]);
   useEffect(() => {
+    const warnings = status?.warnings ?? [];
+    if (warnings.length === 0) {
+      seenPlaybackWarnings.current.clear();
+      return;
+    }
+    const unseen = warnings.filter((warning) => !seenPlaybackWarnings.current.has(warning.id));
+    seenPlaybackWarnings.current.clear();
+    for (const warning of warnings) seenPlaybackWarnings.current.add(warning.id);
+    const warning = unseen.at(-1);
+    if (!warning) return;
+    const position = ` ${errorPositionLabel(warning.position)}`;
+    const details = warning.details
+      .map(
+        (detail) =>
+          `${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason}`,
+      )
+      .join(" ");
+    toast({
+      type: "info",
+      body: `警告 ${warning.code}: ${warning.message}${position} ${details} 該当イベントをスキップして再生を継続しました。`,
+      isAutoHide: true,
+      autoHideDuration: 4000,
+    });
+  }, [status?.warnings, toast]);
+  useEffect(() => {
     if (pcmState.state === "error") setError(pcmState.message ?? "音声開始に失敗しました");
   }, [pcmState]);
 
@@ -155,7 +181,8 @@ function App() {
         current.revision === response.revision &&
         current.position?.measureId === response.position?.measureId &&
         current.position?.beatOffset === response.position?.beatOffset &&
-        JSON.stringify(current.lastError) === JSON.stringify(response.lastError)
+        JSON.stringify(current.lastError) === JSON.stringify(response.lastError) &&
+        JSON.stringify(current.warnings) === JSON.stringify(response.warnings)
       ) {
         return current;
       }

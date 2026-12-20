@@ -2,6 +2,7 @@
 #include "tempo_timeline.h"
 
 #include <algorithm>
+#include <exception>
 #include <limits>
 
 namespace humming
@@ -35,6 +36,41 @@ void validatePlannedNote(const ScoreNote& note, const ScorePosition& source, std
         throw failure;
     }
 }
+
+bool recoverableEventError(const ScoreError& error)
+{
+    return error.code == "UnsupportedNotation";
+}
+
+ScoreError eventWarning(const ScoreError& error, const Measure& measure, const ScoreNote& note,
+                        std::size_t index, std::int64_t revision)
+{
+    auto details = error.details;
+    if (details.empty())
+        details.push_back({measure.id, index, error.what()});
+    ScoreError warning(error.code,
+        error.code == "UnsupportedNotation" ? "skipped unsupported score event" : "skipped invalid score event",
+        std::move(details));
+    warning.revision = revision;
+    warning.position = ScorePosition{measure.id, note.beatOffset};
+    return warning;
+}
+
+ScoreError invalidStoredEvent(const std::exception& error, const Measure& measure, const ScoreNote& note,
+                              std::size_t index, std::int64_t revision)
+{
+    ScoreError failure("InvalidScore", "invalid saved score event",
+                       {{measure.id, index, error.what()}});
+    failure.revision = revision;
+    failure.position = ScorePosition{measure.id, note.beatOffset};
+    return failure;
+}
+
+bool skippedEvent(const std::set<std::pair<std::string, std::size_t>>& skipped,
+                  const std::string& measureId, std::size_t noteIndex)
+{
+    return skipped.contains({measureId, noteIndex});
+}
 }
 
 ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
@@ -47,6 +83,8 @@ ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMi
     const auto lead = maximumMidiLeadSamples(converter, sampleRate);
     const auto capabilities = stream.compatibleCapabilities(converter.capabilities());
     std::shared_ptr<ReadAhead> merged;
+    std::vector<ScoreError> warnings;
+    std::set<std::pair<std::string, std::size_t>> skipped;
     std::string first = origin.measureId;
     for (;;)
     {
@@ -60,12 +98,51 @@ ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMi
             for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
             {
                 const auto& note = measure.data.notes[i];
-                if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
-                    continue;
-                validatePlannedNote(note, {measure.id, note.beatOffset}, i, snapshot->revision, capabilities);
+                if (measure.id == origin.measureId)
+                {
+                    try
+                    {
+                        if (compareOffsets(note.beatOffset, origin.beatOffset) < 0) continue;
+                    }
+                    catch (const std::exception& error)
+                    {
+                        throw invalidStoredEvent(error, measure, note, i, snapshot->revision);
+                    }
+                }
                 try
                 {
-                    budget.addEvents(converter.convert(note).size());
+                    validatePlannedNote(note, {measure.id, note.beatOffset}, i, snapshot->revision, capabilities);
+                }
+                catch (const ScoreError& error)
+                {
+                    if (!recoverableEventError(error)) throw;
+                    warnings.push_back(eventWarning(error, measure, note, i, snapshot->revision));
+                    skipped.emplace(measure.id, i);
+                    continue;
+                }
+                catch (const std::exception& error)
+                {
+                    throw invalidStoredEvent(error, measure, note, i, snapshot->revision);
+                }
+                std::vector<MidiAction> actions;
+                try
+                {
+                    actions = converter.convert(note);
+                }
+                catch (const ScoreError& error)
+                {
+                    if (!recoverableEventError(error)) throw;
+                    warnings.push_back(eventWarning(error, measure, note, i, snapshot->revision));
+                    skipped.emplace(measure.id, i);
+                    continue;
+                }
+                catch (const std::exception& error)
+                {
+                    throw invalidStoredEvent(error, measure, note, i, snapshot->revision);
+                }
+                try
+                {
+                    budget.addEvents(actions.size());
                 }
                 catch (const ScoreError& error)
                 {
@@ -94,8 +171,10 @@ ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMi
         {
             std::vector<std::pair<std::int64_t, std::int64_t>> selections;
             for (const auto& measure : merged->measures)
-                for (const auto& note : measure.data.notes)
+                for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
                 {
+                    if (skippedEvent(skipped, measure.id, i)) continue;
+                    const auto& note = measure.data.notes[i];
                     if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
                         continue;
                     const auto onset = timeline.samplesBetween(origin, {measure.id, note.beatOffset});
@@ -112,7 +191,7 @@ ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMi
             if (stream.revision() != merged->revision)
                 throw ScoreError("RevisionConflict", "continuous read revision changed");
             return {std::move(merged), safe, lead, atTail, origin, samplePhase,
-                    sampleRate, measuresPerWindow, std::move(budget)};
+                    sampleRate, measuresPerWindow, std::move(budget), std::move(warnings), std::move(skipped)};
         }
         first = next.position->measureId;
     }
@@ -136,9 +215,12 @@ ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const Continuous
     TempoTimeline timeline(*read.snapshot, sampleRate, samplePhase);
     std::vector<TimedScoreNote> notes;
     std::vector<PlannedVoiceEnd> voiceEnds;
+    const auto& skipped = read.skippedEvents;
     for (const auto& measure : read.snapshot->measures)
-        for (const auto& note : measure.data.notes)
+        for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
         {
+            if (skippedEvent(skipped, measure.id, i)) continue;
+            const auto& note = measure.data.notes[i];
             if (measure.id == origin.measureId && compareOffsets(note.beatOffset, origin.beatOffset) < 0)
                 continue;
             if (notes.size() >= maxEvents) throw ScoreError("PlaybackLimitReached", "continuous note limit reached");

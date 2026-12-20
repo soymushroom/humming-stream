@@ -54,7 +54,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 ## 読取り・テンポ・再生コマンド
 
-- `getPlaybackStatus()` は再生状態、位置、ScoreStream revision、未解除なら `lastError` を返します。
+- `getPlaybackStatus()` は再生状態、位置、ScoreStream revision、未解除の致命的な `lastError`、有限件数の回復可能な `warnings` 履歴を返します。
 - `listMeasures(afterOrderKey?, beforeOrderKey?, fromOrdinal?, summaryOnly?, limit)` は `orderKey` の排他的カーソルの後または前を取得します。`fromOrdinal` は全譜面の1始まりの番号から含めて取得し、遠く離れた位置への移動に使えます。3種類の開始位置の同時指定は拒否し、省略時は先頭から取得します。`limit` は1〜1000です。前方向も後方向も結果は楽譜順（昇順）で、`nextCursor` は同じ方向に続きを取得するためのキー、続きがなければ `null` です。各小節の `ordinal` は全譜面の1始まりの番号です。挿入・削除によって変わります。応答の `revision` と `totalCount` はそのページと同じ読取りスナップショットを表します。複数ページの結合時はrevisionを照合し、異なれば最初から読取り直してください。`summaryOnly: true` はID、順序キー、番号、日時と任意のメモだけを返し、拍子・ノートを読み込まず省略します。`getMeasure(measureId)` は小節を取得します。
 - `listMemoWindow(fromIndex?, aroundMeasureId?, dayStart?, dayEnd?, limit)` は非空メモの概要を `updatedAt` 昇順、同時刻なら楽譜順で返します。`fromIndex` はメモ順の1始まり位置で、前後どちらへの移動にも使えます。`aroundMeasureId` はそのメモを含む窓を返し、メモのないIDでは `anchorIndex` が `null` です。`dayStart` と `dayEnd` はローカル日付の始まりと翌日始まりをUTCのISO日時に変換した範囲（始まりを含み終わりを含まない）で、当日の先頭、なければ直近の過去、さらに過去もなければ最初の未来を基準にします。開始指定は排他的で、いずれも省略時は先頭からです。`limit` は1〜1000、応答は `measures`、メモ順の `startIndex` と `anchorIndex`（基準なしは `null`）、メモの `totalCount`、スナップショットの `revision` を含みます。各概要の `ordinal` はメモ順ではなく全譜面での小節番号です。複数の窓を扱うときはrevisionを照合してください。
 - `getScoreContinuations(measureId)` は指定小節の先頭へ以前の小節から継続するノートとrevisionを返します。各ノートの `beatOffset` は `0/1`、`duration` はその境界からの残り拍数です。指定小節より前の譜面を一小節ずつ走査し、同時継続音が10000を超える場合は `PlaybackLimitReached` を返します。ウィンドウ描画時はrangeのrevisionと照合してください。
@@ -78,7 +78,7 @@ WebSocketでは次のJSONコマンドを送ります。
 
 MCPの `seekPlayback` は `position` に同じ `{ measureId, beatOffset }` を指定します。位置の小節が存在しない場合や、その拍位置が小節内にない場合は `MeasureNotFound` または `InvalidPosition` を返し、現在の再生状態を変更しません。要求に `requestId` は含めません。
 
-開始・シーク・スキップの受理後、ホストは選択位置以降を現在のプロファイルとテンポで末尾まで、一小節ずつ有界に検証します。選択位置より前に始まるノートは検証・再発音の対象外です。競合、読取り失敗、容量超過や検証中のrevision競合は、計画を適用せず `lastError` に公開します。通常の窓切替が途切れなく準備できることは、この検証の成功だけでは保証されません。
+開始・シーク・スキップの受理後、ホストは選択位置以降を現在のプロファイルとテンポで末尾まで、一小節ずつ有界に準備します。選択位置より前に始まるノートは再発音の対象外です。個別イベントだけで回復できる `UnsupportedNotation` / `InvalidScore` はそのイベントを飛ばして再生を続け、警告履歴に記録します。競合、読取り失敗、容量超過、計画競合、その他の致命的な準備失敗は計画を適用せず `lastError` に公開します。通常の窓切替が途切れなく準備できることは、この準備の成功だけでは保証されません。
 
 ## JSON例
 
@@ -137,9 +137,11 @@ MCPではWebSocketの `type` を除いた同じ引数を使います。
 
 ## 非同期再生エラー
 
-要求の成功応答は同期検証と受理のみを意味し、計画反映や発音成功を保証しません。この非同期失敗契約は初回開始だけでなく、resume、skip、再生中の譜面/テンポ変更、先読み継続、WaitingForDataからの追記後の自動再開にも適用します。`getPlaybackStatus` は副作用なく状態とエラーの整合したsnapshotを返し、常に `lastError` を含み、未解除エラーがない場合だけ `null` です。古いサーバー等でフィールドが欠ける場合は契約未対応として扱い、`null` と補完しません。同期的な要求拒否はその要求の通常エラーとして返し、既存の `lastError` を消したり置き換えたりしません。
+要求の成功応答は同期検証と受理のみを意味し、計画反映や発音成功を保証しません。この非同期処理契約は初回開始だけでなく、resume、skip、再生中の譜面/テンポ変更、先読み継続、WaitingForDataからの追記後の自動再開にも適用します。`getPlaybackStatus` は副作用なく状態、致命的なエラー、回復可能な警告履歴の整合したsnapshotを返し、常に `lastError` と `warnings` を含みます。未解除エラーがない場合だけ `lastError` は `null` です。古いサーバー等でフィールドが欠ける場合は契約未対応として扱い、補完しません。同期的な要求拒否はその要求の通常エラーとして返し、既存の `lastError` を消したり置き換えたりしません。
 
 `PlaybackErrorView` は `code`、人向け `message`、対象snapshotの `revision`、判明している `position`、詳細 `details` を持ちます。これはstatus最上位の現在revisionとは別です。特定できない値は `null`、詳細がない場合は空配列です。ノート固有の検証失敗では元の小節IDとnoteIndexを返し、失敗箇所を現在位置や要求開始位置で偽って埋めません。代表的な分類は `UnsupportedNotation`、`InvalidScore`、`InvalidPosition`、`MeasureNotFound`、`RevisionConflict`、`ReadAheadLimitReached`、`PlaybackLimitReached`、`PlaybackScheduleConflict`、`StorageError`、`InternalError` です。分類はエラーメッセージ文字列から推測しません。
+
+回復可能な警告は `id`、`code`、`message`、失敗イベントの `revision` / `position` / `details` を持ち、最新32件を履歴として返します。クライアントは `id` で新しい警告を識別し、警告済みイベントを再生成功や致命的な `lastError` と混同しません。
 
 ```ts
 type PlaybackErrorView = {
@@ -149,12 +151,18 @@ type PlaybackErrorView = {
   position: ScorePositionView | null;
   details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
 };
+
+type PlaybackWarningView = PlaybackErrorView & {
+  id: number;
+  revision: number;
+  position: ScorePositionView;
+};
 ```
 
-`code` は原因から分類します。プロファイル非対応は `UnsupportedNotation`、他の不正保存譜面は `InvalidScore`、不正位置/欠落小節は `InvalidPosition` / `MeasureNotFound`、古いsnapshotは `RevisionConflict`、先読み/再生資源の上限は `ReadAheadLimitReached` / `PlaybackLimitReached`、対応済みMIDIアクションや計画反映の競合は `PlaybackScheduleConflict`、保存データの読取り・破損は `StorageError` とします。分類不能な例外だけを `InternalError` とし、安全な説明をクライアントへ返して詳細はログに残します。
+`code` は原因から分類します。イベント単位で回復できるプロファイル非対応は `UnsupportedNotation` として警告履歴に記録し、そのイベントだけを飛ばします。その他の不正保存イベント、位置・小節・リビジョン、先読み/再生資源の上限、MIDIスケジュール・計画反映の競合、保存データの読取り・破損など、再生継続が安全でない失敗は致命的な `lastError` とします。分類不能な例外だけを `InternalError` とし、安全な説明をクライアントへ返して詳細はログに残します。
 
 受理後の処理が失敗した場合、候補計画を適用せず、エラーとStoppedへの移行を同じ同期状態として公開し、失敗計画からの新しい譜面由来MIDIを停止します。発行済みノートと保持中の選択キーを最初に処理可能なレンダーブロックで終了し、失敗済み計画の位置を進めません。位置が確定できなければ `null` とします。ホストがレンダー可能な間はPCMタイムラインを継続します。状態取得・通信失敗は成功やエラーなしを意味しません。
 
 `lastError` はプロセス内ラッチです。状態取得、再接続、編集、正常な保守処理や同期的な要求拒否では解除・置換しません。保持中は再生開始/resume/skipを `InvalidPlaybackState` で拒否しますが、譜面参照・修正とstopは利用できます。解除は失敗後に明示受理したstopに対応する停止処理と、管理下ノートおよび選択キーの終了を確認した後だけです。stop受理だけでは解除せず、停止処理中の新たな失敗も以前のエラーを消しません。クライアントは新しいstatusでStoppedかつ `lastError: null` を確認してから再開します。自動再試行・追記による自動再開は行いません。エラーは永続化を必須としませんが、プロセス再起動後も自動再生せず、次回開始時に再検証します。処理世代を使い、取り消された古い処理が現在状態やエラーを上書きしないようにします。
 
-契約検証は内部エラー文字列だけで済ませず、MCP/WebSocketの公開境界で行います。未対応単音の再生では、開始受理後のstatusに `Stopped` と `UnsupportedNotation` が現れ、元ノートは読取り可能で、失敗計画由来のMIDIを出さないことを確認します。状態取得や編集だけではエラー解除しないこと、再開始拒否、明示stop完了後だけの解除、容量・読取り・未知例外の分類、古い処理世代の無効化も検証します。
+契約検証は内部エラー文字列だけで済ませず、MCP/WebSocketの公開境界で行います。回復可能な未対応イベントでは、後続の対応イベントが再生されること、`lastError` が `null` のまま警告が元位置・revision付きで状態に出ることを確認します。致命的な障害は引き続き `Stopped` と `lastError` に現れ、警告として隠れないことも検証します。
