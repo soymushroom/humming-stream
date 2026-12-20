@@ -74,8 +74,7 @@ export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
         label: `${note.notation}${note.shape ? ` ${note.shape}` : ""}`,
         mark: articulationMark(note.articulation ?? ""),
         lane: 46,
-        className:
-          "chord-note border-border-strong bg-accent-bg text-on-accent",
+        className: "chord-note border-border-strong bg-accent-bg text-on-accent",
       };
     case "singleNote":
       return {
@@ -83,8 +82,7 @@ export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
         label: note.notation,
         mark: "",
         lane: null,
-        className:
-          "single-note border-blue-ring bg-blue-subtle text-primary",
+        className: "single-note border-blue-ring bg-blue-subtle text-primary",
       };
     case "fx":
       return {
@@ -92,8 +90,7 @@ export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
         label: note.notation,
         mark: "",
         lane: 46,
-        className:
-          "fx-note border-border-strong bg-accent-bg text-on-accent",
+        className: "fx-note border-border-strong bg-accent-bg text-on-accent",
       };
     case "playKey":
       return {
@@ -101,8 +98,7 @@ export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
         label: note.notation,
         mark: "",
         lane: 46,
-        className:
-          "chord-note border-border-strong bg-accent-bg text-on-accent",
+        className: "chord-note border-border-strong bg-accent-bg text-on-accent",
       };
   }
 }

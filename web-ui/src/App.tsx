@@ -669,8 +669,7 @@ function App() {
                             const { note } = segment;
                             const presentation = noteKindPresentation(note);
                             const label = segment.continuesFromPrevious ? "" : presentation.label;
-                            const lane =
-                              presentation.lane ?? pitchLane(note.notation);
+                            const lane = presentation.lane ?? pitchLane(note.notation);
                             return (
                               <div
                                 className={`note absolute z-10 flex h-5 min-w-[5px] items-center overflow-hidden border px-1 text-[10px] whitespace-nowrap ${presentation.className} ${segment.continuesFromPrevious ? "continues-in border-l-0" : ""} ${segment.continuesToNext ? "continues-out border-r-0" : ""}`}

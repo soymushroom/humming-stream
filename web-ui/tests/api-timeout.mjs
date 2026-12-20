@@ -29,13 +29,15 @@ server.on("connection", (socket) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ newReply: true }));
       }, 400);
     } else {
-      socket.send(JSON.stringify({
-        state: "Stopped",
-        position: null,
-        revision: 3,
-        lastError: null,
-        warnings: [],
-      }));
+      socket.send(
+        JSON.stringify({
+          state: "Stopped",
+          position: null,
+          revision: 3,
+          lastError: null,
+          warnings: [],
+        }),
+      );
     }
   });
 });
@@ -53,14 +55,16 @@ try {
   assert.equal(
     isPlaybackStatus({
       ...validStatus,
-      warnings: [{
-        id: 1,
-        code: "UnsupportedNotation",
-        message: "skipped unsupported score event",
-        revision: 3,
-        position: { measureId: "m1", beatOffset: "0/1" },
-        details: [{ measureId: "m1", noteIndex: 0, reason: "unsupported" }],
-      }],
+      warnings: [
+        {
+          id: 1,
+          code: "UnsupportedNotation",
+          message: "skipped unsupported score event",
+          revision: 3,
+          position: { measureId: "m1", beatOffset: "0/1" },
+          details: [{ measureId: "m1", noteIndex: 0, reason: "unsupported" }],
+        },
+      ],
     }),
     true,
   );
