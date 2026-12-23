@@ -127,7 +127,7 @@ Set-Location -LiteralPath $project
 node scripts\pcm-underrun-probe.mjs build-vp\Release\humming_vst_host.exe projects\default build\probe\run1 25
 ```
 
-再生期限に遅れたブロックまたは欠落があると終了コード1です。`summary.json` に生産レート、到着間隔、最大遅れ、`pcmStats` を、`arrivals.csv` にブロックごとの遅れを記録します。`PROBE_NO_PLAY=1` で再生なしの対照を取れます。実機の負荷やスケジューラに依存するため、1回の結果で判断せず複数回実行してください。
+再生期限に遅れたブロックまたは欠落があると終了コード1です。`summary.json` に生産レート、到着間隔、最大遅れ、`pcmStats` を、`arrivals.csv` にブロックごとの遅れを記録します。`PROBE_NO_PLAY=1` で再生なしの対照を、`PROBE_LAST_MEASURES=N` で末尾N小節からの再生を取れます。実機の負荷やスケジューラに依存するため、1回の結果で判断せず複数回実行してください。
 
 ## 手動検証と履歴
 

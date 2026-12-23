@@ -77,7 +77,14 @@ try {
 
   await request({ type: "stopPlayback" });
   const listed = await request({ type: "listMeasures", limit: 1, summaryOnly: true });
-  const first = listed.measures?.[0];
+  let first = listed.measures?.[0];
+  const lastMeasures = Number(process.env.PROBE_LAST_MEASURES ?? 0);
+  if (first && lastMeasures > 0) {
+    const fromOrdinal = Math.max(1, listed.totalCount - lastMeasures + 1);
+    const tail = await request({ type: "listMeasures", fromOrdinal, limit: 1, summaryOnly: true });
+    first = tail.measures?.[0] ?? first;
+    console.log(JSON.stringify({ totalCount: listed.totalCount, startOrdinal: first.ordinal, memo: first.memo }));
+  }
   if (!first) throw Error("project has no measures: " + JSON.stringify(listed).slice(0, 300));
   const subscription = await request({ type: "subscribePcm" });
   if (!subscription.ok) throw Error("subscribePcm rejected");

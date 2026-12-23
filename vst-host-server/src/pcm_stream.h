@@ -23,6 +23,8 @@ public:
     void rendered(const juce::AudioBuffer<float>& audio) noexcept override;
     void subscribe(std::uint64_t generation) noexcept { generation_.store(generation); }
     bool pop(Block& block) noexcept;
+    std::uint32_t sequence() const noexcept { return sequence_.load(); }
+    void waitForBlock(std::uint32_t seen, unsigned timeoutMs) noexcept;
     std::uint64_t dropped() const noexcept { return dropped_.load(); }
     static std::array<char, bytes> encode(const Block& block) noexcept;
 private:
@@ -35,6 +37,7 @@ private:
     };
     std::array<Slot, capacity> slots_{};
     std::atomic<std::uint64_t> generation_{0}, dropped_{0};
+    std::atomic<std::uint32_t> sequence_{0};
     std::uint64_t position_ = 0;
 };
 }
