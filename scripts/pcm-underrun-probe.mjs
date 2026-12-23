@@ -57,7 +57,8 @@ try {
     socket.once("error", reject);
   });
   socket.on("message", (data, binary) => {
-    if (binary) arrivals.push({ t: process.hrtime.bigint(), position: Number(data.readBigUInt64LE()) });
+    if (binary)
+      arrivals.push({ t: process.hrtime.bigint(), position: Number(data.readBigUInt64LE()), samples: Buffer.from(data.subarray(8)) });
   });
   const request = (command) =>
     new Promise((resolve, reject) => {
@@ -133,6 +134,42 @@ try {
     startOk: start,
   };
   writeFileSync(path.join(outDir, "arrivals.csv"), "position,arrivalMs,lateMs\n" + arrivals.map((a, i) => `${a.position},${Number(a.t - started) / 1e6},${lateMs[i]}`).join("\n"));
+
+  // clean.wav is what the host produced; heard.wav is what the receiver would play:
+  // frames that arrive after their playback time are lost and replaced by silence.
+  const total = arrivals.at(-1).position - base + block;
+  const clean = new Float32Array(total * 2);
+  const heard = new Float32Array(total * 2);
+  const glitches = [];
+  arrivals.forEach((a, i) => {
+    const samples = new Float32Array(a.samples.buffer, a.samples.byteOffset, block * 2);
+    const offset = (a.position - base) * 2;
+    clean.set(samples, offset);
+    const lost = Math.min(block, Math.max(0, Math.ceil((lateMs[i] / 1000) * rate)));
+    if (lost > 0) glitches.push({ atSeconds: (a.position - base) / rate, lostMs: (lost / rate) * 1000 });
+    heard.set(samples.subarray(lost * 2), offset + lost * 2);
+  });
+  const wav = (file, data) => {
+    const pcm = Buffer.alloc(data.length * 2);
+    data.forEach((v, i) => pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), i * 2));
+    const head = Buffer.alloc(44);
+    head.write("RIFF", 0);
+    head.writeUInt32LE(36 + pcm.length, 4);
+    head.write("WAVEfmt ", 8);
+    head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(1, 20);
+    head.writeUInt16LE(2, 22);
+    head.writeUInt32LE(rate, 24);
+    head.writeUInt32LE(rate * 4, 28);
+    head.writeUInt16LE(4, 32);
+    head.writeUInt16LE(16, 34);
+    head.write("data", 36);
+    head.writeUInt32LE(pcm.length, 40);
+    writeFileSync(path.join(outDir, file), Buffer.concat([head, pcm]));
+  };
+  wav("clean.wav", clean);
+  wav("heard.wav", heard);
+  summary.glitches = glitches;
 } finally {
   if (socket) socket.close();
   host.stdin.write("rollback\n");
