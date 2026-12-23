@@ -1233,7 +1233,7 @@ void ScoreStream::validatePlaybackRange(const ScorePosition& position, std::int6
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard,
                                          std::optional<std::string> memo, std::optional<TempoUpdate> tempo,
-                                         const CandidateValidator& validator)
+                                         const CandidateValidator& validator, bool dryRun)
 {
     if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
     std::lock_guard lock(impl->mutex);
@@ -1519,6 +1519,8 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     }
     impl->validateCandidate(validator, insertedLocations, std::nullopt, guard.waitingContinuation,
                             waitingAnchor ? std::optional<Key>(impl->key(*waitingAnchor)) : std::nullopt);
+    if (dryRun) return BatchResult{expectedRevision, {}, {}, std::nullopt, std::nullopt, std::nullopt,
+                                   std::nullopt, std::nullopt};
     for (const auto& id : changed)
     {
         Statement q(impl->db, "SELECT data FROM measures WHERE id=? AND archive IS NOT NULL AND data IS NOT NULL");

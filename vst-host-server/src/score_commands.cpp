@@ -1,5 +1,6 @@
 #include "score_commands.h"
 #include "held_notes.h"
+#include "score_schedule_validation.h"
 
 #include <cmath>
 #include <algorithm>
@@ -161,6 +162,7 @@ V errorJson(const ScoreError& e)
         if (d.requiredIntervalSamples) put(item, "requiredIntervalSamples", integer(*d.requiredIntervalSamples));
         if (d.actualIntervalSamples) put(item, "actualIntervalSamples", integer(*d.actualIntervalSamples));
         if (d.sampleRate) put(item, "sampleRate", integer(*d.sampleRate));
+        if (d.suggestion) put(item, "suggestion", text(*d.suggestion));
         put(item, "reason", text(d.reason)); details.add(item);
     }
     put(error, "details", V(details)); put(o, "error", error); return o;
@@ -311,10 +313,11 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "startIndex", integer(page.startIndex));
             put(result, "anchorIndex", page.anchorIndex ? integer(*page.anchorIndex) : V());
         }
-        else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
+        else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch" || type == "validateScoreBatch")
         {
-            if (type == "applyScoreBatch") fields(command, {"type", "operations", "expectedRevision", "memo"});
-            else fields(command, {"type", "operations", "expectedRevision", "memo", "tempo"});
+            const bool dryRun = type == "validateScoreBatch";
+            if (type == "applyScoreTempoBatch") fields(command, {"type", "operations", "expectedRevision", "memo", "tempo"});
+            else fields(command, {"type", "operations", "expectedRevision", "memo"});
             auto ops = operations(property(command, "operations"));
             std::optional<std::string> memo;
             auto* obj = command.getDynamicObject();
@@ -361,9 +364,17 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 for (const auto& point : tempo->upsertPoints) check(point.position);
                 for (const auto& point : tempo->deletePoints) check(point);
             }
-            playback.beforeScoreChange();
+            if (!dryRun) playback.beforeScoreChange();
+            CollectAllViolations collectAll;
             auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo),
-                                                candidateValidator);
+                                                candidateValidator, dryRun);
+            if (dryRun)
+            {
+                put(result, "valid", V(true));
+                put(result, "revision", integer(revision));
+            }
+            else
+            {
             if (hasDeletion)
                 playback.scoreMeasuresDeleted(batch.deletedMeasureIds, std::move(batch.firstPosition),
                                               std::move(batch.firstPositionForStatus),
@@ -377,6 +388,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "inserted", V(inserted));
             A deleted; for (const auto& id : batch.deletedMeasureIds) deleted.add(text(id));
             put(result, "deletedMeasureIds", V(deleted));
+            }
         }
         else if (type == "getTempoMap")
         {
@@ -521,7 +533,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
         }
         else if (type == "getNotationCapabilities")
         {
-            fields(command, {"type"});
+            fields(command, {"type", "chords"});
+            std::optional<std::set<std::string>> wanted;
+            if (command.getDynamicObject()->hasProperty("chords"))
+            {
+                wanted.emplace();
+                for (const auto& name : array(property(command, "chords"))) wanted->insert(string(name));
+            }
+            const auto keep = [&](const std::string& chord) { return !wanted || wanted->contains(chord); };
             A chords, pitches, articulations, shapes, playKeys;
             auto fx = object();
             auto singleNoteArticulationRanges = object();
@@ -530,7 +549,13 @@ juce::var ScoreCommands::execute(const juce::var& command)
             {
                 bool supported = false;
                 for (const auto& value : values) if (knownArticulation(value)) { all.insert(value); supported = true; }
-                if (supported) chords.add(text(name));
+                if (supported && keep(name)) chords.add(text(name));
+            }
+            if (wanted)
+            {
+                A unknown;
+                for (const auto& name : *wanted) if (!capabilities.chords.contains(name)) unknown.add(text(name));
+                put(result, "unknownChords", V(unknown));
             }
             std::optional<std::pair<int, std::string>> lowest, highest;
             if (capabilities.singleNoteArticulations.contains("normal"))
@@ -592,12 +617,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto allowedArticulations = object();
                 for (const auto& [chord, names] : capabilities.chordAllowedShapes)
                 {
+                    if (!keep(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedShapes, chord.c_str(), V(values));
                 }
                 for (const auto& [chord, names] : capabilities.chords)
                 {
+                    if (!keep(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedArticulations, chord.c_str(), V(values));
@@ -611,6 +638,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto defaults = object();
                 for (const auto& [chord, shapesForChord] : capabilities.chordAllowedShapeArticulations)
                 {
+                    if (!keep(chord)) continue;
                     auto shapeMap = object();
                     for (const auto& [shape, names] : shapesForChord)
                     {
@@ -621,7 +649,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     put(matrix, chord.c_str(), shapeMap);
                 }
                 for (const auto& [chord, shape] : capabilities.chordDefaultShapes)
-                    put(defaults, chord.c_str(), text(shape));
+                    if (keep(chord)) put(defaults, chord.c_str(), text(shape));
                 put(result, "chordAllowedShapeArticulations", matrix);
                 put(result, "chordDefaultShapes", defaults);
             }

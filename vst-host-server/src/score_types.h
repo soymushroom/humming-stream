@@ -73,6 +73,7 @@ struct ValidationError
     std::optional<std::int64_t> actualIntervalSamples;
     std::optional<std::int64_t> sampleRate;
     ValidationFailure failure = ValidationFailure::invalid;
+    std::optional<std::string> suggestion;
 };
 
 std::vector<ValidationError> validateMeasure(

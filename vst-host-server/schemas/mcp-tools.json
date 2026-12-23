@@ -61,8 +61,12 @@
   },
   {
     "name": "getNotationCapabilities",
-    "description": "Get supported notation and articulations; singleNoteArticulationRanges reports constrained note-label ranges, and fx maps FX articulations to profile-supported numeric notation",
-    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    "description": "Get supported notation and articulations; singleNoteArticulationRanges reports constrained note-label ranges, and fx maps FX articulations to profile-supported numeric notation. Pass chords (names, e.g. [\"G\",\"Em\"]) to limit the large per-chord shape/articulation tables to those chords; unknown names are listed in unknownChords.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "chords": { "type": "array", "items": { "type": "string" } } },
+      "additionalProperties": false
+    }
   },
   {
     "name": "getStorageMetrics",
@@ -76,7 +80,7 @@
   },
   {
     "name": "applyScoreBatch",
-    "description": "Atomically apply ordered measure operations",
+    "description": "Atomically apply ordered measure operations. A rejected batch returns every violation with a suggested fix. Playability limits: a chord and any other note need tens of milliseconds between onsets, so do not start a chord at the same instant as another event; connectedBy must follow an overlapping singleNote with nothing in between; one key cannot overlap itself. Call validateScoreBatch first.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -229,6 +233,116 @@
                     "not": { "required": ["shape"] }
                   }
                 ]
+              }
+            }
+          },
+          "required": ["timeSignature", "notes"]
+        }
+      }
+    }
+  },
+  {
+    "name": "validateScoreBatch",
+    "description": "Check ordered measure operations without saving anything. Takes the same operations as applyScoreBatch and returns {valid:true} or every playability violation at once, each with a suggested fix. Use it before applyScoreBatch.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": { "type": "integer", "minimum": 0 },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "const": "appendMeasures" },
+                  "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "$ref": "#/$defs/measure" }
+                  }
+                },
+                "required": ["op", "measures"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "const": "insertMeasuresBefore" },
+                  "beforeMeasureId": { "type": "string" },
+                  "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "$ref": "#/$defs/measure" }
+                  }
+                },
+                "required": ["op", "beforeMeasureId", "measures"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "const": "deleteMeasureRange" },
+                  "firstMeasureId": { "type": "string" },
+                  "measureCount": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                },
+                "required": ["op", "firstMeasureId", "measureCount"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "const": "replaceMeasureRange" },
+                  "firstMeasureId": { "type": "string" },
+                  "measureCount": { "type": "integer", "minimum": 1 },
+                  "replacementMeasures": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/measure" }
+                  }
+                },
+                "required": ["op", "firstMeasureId", "measureCount", "replacementMeasures"]
+              }
+            ]
+          }
+        }
+      },
+      "required": ["expectedRevision", "operations"],
+      "$defs": {
+        "measure": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "timeSignature": { "type": "string", "description": "Positive numerator/denominator" },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "duration": {
+                    "type": "string",
+                    "description": "Positive quarter-note duration as numerator/denominator"
+                  },
+                  "kind": { "enum": ["chord", "singleNote", "playKey", "fx"] },
+                  "notation": { "type": "string" },
+                  "articulation": { "type": "string" },
+                  "connectedBy": { "enum": ["slide", "hammerOn", "pullOff"] },
+                  "shape": { "type": "string" },
+                  "velocity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 127,
+                    "description": "Optional event velocity; omitted values use the instrument profile"
+                  }
+                },
+                "required": ["beatOffset", "duration", "kind", "notation"]
               }
             }
           },

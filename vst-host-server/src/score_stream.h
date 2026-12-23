@@ -188,7 +188,8 @@ public:
                                 const EditGuard& guard = {},
                                 std::optional<std::string> memo = std::nullopt,
                                 std::optional<TempoUpdate> tempo = std::nullopt,
-                                const CandidateValidator& validator = {});
+                                const CandidateValidator& validator = {},
+                                bool dryRun = false);
 
 private:
     class Impl;

@@ -14,6 +14,19 @@ using detail::Integer;
 
 BeatFraction zero() { return {Integer(0), Integer(1)}; }
 
+thread_local bool collectingViolations = false;
+
+std::string delaySuggestion(std::int64_t required, std::int64_t actual, std::int64_t rate, double bpm)
+{
+    const auto shortfall = std::max<std::int64_t>(1, required - actual + 1);
+    const auto sixteenths = std::max<std::int64_t>(1, static_cast<std::int64_t>(
+        std::ceil(shortfall * bpm * 16.0 / (60.0 * static_cast<double>(rate)))));
+    return "Onsets are " + std::to_string(actual) + " samples apart but need more than " +
+        std::to_string(required) + " (" + std::to_string(std::llround(required * 1000.0 / static_cast<double>(rate))) +
+        " ms). Move the later event at least " + std::to_string(sixteenths) +
+        "/16 beat later, or move either event to a different time.";
+}
+
 void validateTempoPointPosition(const TempoPoint& point, const std::string& timeSignature)
 {
     if (validTempoPositionOffset(point.position.beatOffset, timeSignature)) return;
@@ -176,6 +189,10 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         bool sounding = false;
     };
     std::vector<std::optional<Voice>> voices(16 * 128);
+    std::vector<ValidationError> collected;
+    bool scheduleConflict = false;
+    bool invalidNotation = false;
+    bool unsupportedNotation = false;
     const auto rejectKey = [&](const Voice& voice, const ValidationError& other,
                                const BeatFraction& onsetExact, std::int64_t offset,
                                const BeatFraction& origin) {
@@ -183,11 +200,29 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         auto later = other;
         earlier.reason = later.reason = "overlapping MIDI keys";
         if (voice.sounding)
+        {
+            if (collectingViolations)
+            {
+                later.suggestion = "A key from earlier playback is still sounding; move this note later or use a different string/position.";
+                collected.push_back(std::move(later));
+                scheduleConflict = true;
+                return;
+            }
             throw ScoreError("PlaybackScheduleConflict", "note conflicts with a sounding voice", {later});
+        }
         const auto onsetSample = rounded(voice.onsetExact - origin);
         earlier.requiredIntervalSamples = later.requiredIntervalSamples = rounded(*voice.endExact - origin) - onsetSample;
         earlier.actualIntervalSamples = later.actualIntervalSamples = rounded(onsetExact - origin) - onsetSample + offset;
         earlier.sampleRate = later.sampleRate = sampleRate;
+        if (collectingViolations)
+        {
+            later.suggestion = "The same MIDI key is still sounding from the earlier note; shorten the earlier note, "
+                               "start this note after it ends, or use a different pitch/string.";
+            collected.push_back(std::move(earlier));
+            collected.push_back(std::move(later));
+            scheduleConflict = true;
+            return;
+        }
         ScoreError failure("PlaybackScheduleConflict", "overlapping MIDI keys", {earlier, later});
         if (start && later.beatOffset)
             failure.position = ScorePosition{later.measureId, *later.beatOffset};
@@ -258,6 +293,16 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                     error.operationIndex = candidate->operationIndex;
                     error.measureIndex = candidate->measureIndex;
                 }
+            if (collectingViolations)
+            {
+                collected.insert(collected.end(), errors.begin(), errors.end());
+                invalidNotation = true;
+                unsupportedNotation = unsupportedNotation || unsupported;
+                measureStart = measureStart + BeatFraction::parse(measure.data.timeSignature) *
+                    BeatFraction(Integer(4), Integer(1));
+                advance(measureStart);
+                continue;
+            }
             ScoreError failure(unsupported ? "UnsupportedNotation" : "InvalidScore",
                                "candidate score is invalid", errors);
             if (start && errors.front().beatOffset && !errors.front().measureId.empty())
@@ -322,6 +367,14 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                     detail.operationIndex = candidate->operationIndex;
                     detail.measureIndex = candidate->measureIndex;
                 }
+                detail.suggestion = "connectedBy must follow a single note that overlaps this one with nothing in between "
+                                    "(chords and other events count). Remove connectedBy here, or keep the two single notes adjacent.";
+                if (collectingViolations)
+                {
+                    collected.push_back(std::move(detail));
+                    invalidNotation = true;
+                    continue;
+                }
                 throw ScoreError("InvalidScore", "ambiguous or invalid single-note connection", {detail});
             }
             const auto onset = rounded(rangeOrigin ? elapsed - *rangeOrigin : elapsed);
@@ -354,10 +407,20 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 earlier.requiredIntervalSamples = detail.requiredIntervalSamples = -first;
                 earlier.actualIntervalSamples = detail.actualIntervalSamples = separation;
                 earlier.sampleRate = detail.sampleRate = sampleRate;
-                ScoreError failure("PlaybackScheduleConflict", "overlapping MIDI selection sequences",
-                                   {std::move(earlier), std::move(detail)});
-                if (start) failure.position = ScorePosition{measure.id, event.offset};
-                throw failure;
+                if (collectingViolations)
+                {
+                    detail.suggestion = delaySuggestion(-first, separation, sampleRate, bpm);
+                    collected.push_back(std::move(earlier));
+                    collected.push_back(detail);
+                    scheduleConflict = true;
+                }
+                else
+                {
+                    ScoreError failure("PlaybackScheduleConflict", "overlapping MIDI selection sequences",
+                                       {std::move(earlier), std::move(detail)});
+                    if (start) failure.position = ScorePosition{measure.id, event.offset};
+                    throw failure;
+                }
             }
             const auto resolveEnd = [&](Voice& voice) {
                 if (voice.endExact) return;
@@ -462,5 +525,15 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
     }
     for (const auto& voice : voices)
         if (voice && !voice->endSample) advance(voice->endBeat);
+    if (!collected.empty())
+    {
+        const auto message = std::to_string(collected.size()) + " violation(s) found";
+        throw ScoreError(unsupportedNotation ? "UnsupportedNotation"
+                         : scheduleConflict && !invalidNotation ? "PlaybackScheduleConflict" : "InvalidScore",
+                         message, std::move(collected));
+    }
 }
+
+CollectAllViolations::CollectAllViolations() : previous(collectingViolations) { collectingViolations = true; }
+CollectAllViolations::~CollectAllViolations() { collectingViolations = previous; }
 }
