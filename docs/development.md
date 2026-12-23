@@ -121,7 +121,7 @@ Set-Location -LiteralPath $project
 
 ## PCM underrunの計測
 
-`scripts/pcm-underrun-probe.mjs` は、projectのコピーを実Kontaktホストで起動し、再生中のPCMブロック到着をブラウザー受信側(2048フレームのprebuffer後に実時間で再生)と同じ基準で判定します。元のprojectは変更しません。`pnpm install` 済みのリポジトリルートで実行します。
+`scripts/pcm-underrun-probe.mjs` は、projectのコピーを実Kontaktホストで起動し、再生中のPCMブロック到着をブラウザー受信側(4096フレームのprebuffer後に実時間で再生)と同じ基準で判定します。元のprojectは変更しません。`pnpm install` 済みのリポジトリルートで実行します。
 
 ```powershell
 node scripts\pcm-underrun-probe.mjs build-vp\Release\humming_vst_host.exe projects\default build\probe\run1 25

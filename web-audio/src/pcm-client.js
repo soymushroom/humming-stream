@@ -70,7 +70,7 @@ export class PcmClient {
         processorOptions: {
           capacityFrames: this.capacityFrames,
           minimumPosition: recovery.minimumPosition,
-          prebufferFrames: Math.min(2048, this.capacityFrames)
+          prebufferFrames: Math.min(4096, this.capacityFrames)
         }
       });
       session.node = node;

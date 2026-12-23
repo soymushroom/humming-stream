@@ -15,7 +15,7 @@ const port = 19150;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const rate = 48000;
 const block = 512;
-const prebufferFrames = 2048;
+const prebufferFrames = 4096;
 const recoveryFrames = 2048;
 
 const project = path.join(outDir, "project");
@@ -105,7 +105,7 @@ try {
   const status = await request({ type: "getPlaybackStatus" });
   await request({ type: "stopPlayback" });
 
-  // Model the browser receiver: output starts once 2048 frames are buffered and then runs on the wall clock.
+  // Model the browser receiver: output starts once 4096 frames are buffered and then runs on the wall clock.
   const gaps = [];
   let missingBlocks = 0;
   for (let i = 1; i < arrivals.length; i++) {
