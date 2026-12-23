@@ -13,10 +13,16 @@ export type PlaybackError = {
   details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
 };
 
+export type PlaybackWarning = PlaybackError & {
+  id: number;
+  revision: number;
+  position: PlaybackPosition;
+};
+
 export type MeasureNote = {
   beatOffset: string;
   duration: string;
-  kind: "chord" | "singleNote" | "playKey";
+  kind: "chord" | "singleNote" | "playKey" | "fx";
   notation: string;
   articulation?: string;
   shape?: string;
@@ -44,12 +50,58 @@ export type PlaybackStatus = {
   position: PlaybackPosition | null;
   revision: number;
   lastError: PlaybackError | null;
+  warnings: PlaybackWarning[];
 };
 
 export type Fraction = {
   numerator: bigint;
   denominator: bigint;
 };
+
+export type NoteKindPresentation = {
+  kindLabel: string;
+  label: string;
+  mark: string;
+  lane: number | null;
+  className: string;
+};
+
+export function noteKindPresentation(note: MeasureNote): NoteKindPresentation {
+  switch (note.kind) {
+    case "chord":
+      return {
+        kindLabel: "コード",
+        label: `${note.notation}${note.shape ? ` ${note.shape}` : ""}`,
+        mark: articulationMark(note.articulation ?? ""),
+        lane: 46,
+        className: "chord-note border-border-strong bg-accent-bg text-on-accent",
+      };
+    case "singleNote":
+      return {
+        kindLabel: "単音",
+        label: note.notation,
+        mark: "",
+        lane: null,
+        className: "single-note border-blue-ring bg-blue-subtle text-primary",
+      };
+    case "fx":
+      return {
+        kindLabel: "FX",
+        label: note.notation,
+        mark: "",
+        lane: 46,
+        className: "fx-note border-border-strong bg-accent-bg text-on-accent",
+      };
+    case "playKey":
+      return {
+        kindLabel: "Play Key",
+        label: note.notation,
+        mark: "",
+        lane: 46,
+        className: "chord-note border-border-strong bg-accent-bg text-on-accent",
+      };
+  }
+}
 
 export type NoteSegment = {
   note: MeasureNote;
@@ -147,9 +199,17 @@ export function normalizeMeasure(raw: unknown): Measure {
     if (
       typeof note.beatOffset !== "string" ||
       typeof note.duration !== "string" ||
-      (note.kind !== "chord" && note.kind !== "singleNote" && note.kind !== "playKey") ||
+      (note.kind !== "chord" &&
+        note.kind !== "singleNote" &&
+        note.kind !== "playKey" &&
+        note.kind !== "fx") ||
       typeof note.notation !== "string" ||
       (note.kind === "chord" && typeof note.articulation !== "string") ||
+      (note.kind === "fx" &&
+        (!/^\d+$/.test(note.notation) ||
+          !["harmonicsFx", "percussionFx", "glissFx", "noiseFx"].includes(
+            String(note.articulation),
+          ))) ||
       (note.articulation !== undefined && typeof note.articulation !== "string") ||
       (note.shape !== undefined && (note.kind !== "chord" || typeof note.shape !== "string")) ||
       (note.kind === "playKey" && note.articulation !== undefined) ||

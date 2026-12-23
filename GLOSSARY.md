@@ -19,6 +19,18 @@ _Avoid_: 入力キー番号
 Prominy Hummingbirdで扱う楽譜記号と演奏表現の範囲です。
 _Avoid_: 汎用楽器プロファイル
 
+**FX Instruments**:
+Hummingbirdマニュアル上の音源群で、Natural HarmonicsとFX1〜FX4を含みます。Natural Harmonicsは独立した音源項目であり、FX1ではありません。
+
+**Natural Harmonics**:
+HummingbirdのNatural Harmonics音源を使う単音の奏法です。FX1のハーモニクス系エフェクトとは別の演奏表現です。
+
+**FX1〜FX4**:
+Hummingbirdの番号付きFX音源です。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ系の音源です。
+
+**聴取確認**:
+音声を聴き、意図した奏法として聞こえるか、または無音かを人が確かめた状態です。RMSは有音の補助判定であり、音の種類や奏法の正しさは示しません。
+
 **コード／単音混在演奏**:
 同じ演奏の中でコードと単音の両方を扱うことです。
 _Avoid_: 混在再生

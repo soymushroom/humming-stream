@@ -58,9 +58,14 @@ std::int64_t maximumMidiLeadSamples(const HummingbirdMidi& converter, std::int64
         for (const auto& action : converter.convert(note))
             minimum = std::min(minimum, offsetSamples(action.offset, sampleRate));
     };
-    for (const auto& notation : capabilities.singleNotes)
-        for (const auto& articulation : capabilities.singleNoteArticulations)
+    for (const auto& articulation : capabilities.singleNoteArticulations)
+    {
+        const auto restricted = capabilities.singleNoteArticulationNotes.find(articulation);
+        const auto& notations = restricted == capabilities.singleNoteArticulationNotes.end() ?
+            capabilities.singleNotes : restricted->second;
+        for (const auto& notation : notations)
             inspect({"0/1", "1/1", "singleNote", notation, articulation});
+    }
     for (const auto& [notation, articulations] : capabilities.chords)
         for (const auto& articulation : articulations)
         {

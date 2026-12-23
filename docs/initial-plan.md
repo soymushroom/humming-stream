@@ -7,7 +7,15 @@ Windows環境で動作するヘッドレスVST3ホストサーバー（C++ / JUC
 
 > 単音記譜の変更（#45）は、以下の科学的音高を要求する記述に優先します。新規DBは`hummingbird-key-label-v1`を記録し、単音`notation`はHummingbird Normal Keyの`E3–C7`ラベルを表します。ラベルは入力キーの識別子であり、実音高を保証しません。科学的音高・識別なし・未知規約の旧DBは読取り可能なまま単音の書込みと再生を拒否し、自動変換しません。スケジュール上のノートは重なり得ますが、音響的な同時発音は保証しません。以下の旧音高測定の要件は現行の単音リリース条件ではなく、履歴として残します。
 
-> 種類別の楽譜書式（#109）は、以下の旧 `ScoreNote` 書式より優先します。全種類は `beatOffset`、`duration`、`kind`、`notation` と任意の `velocity` を持ち、コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は不要で、従来の `normal` 付き入力も受け付けます。独立 Play Key は `kind: "playKey"` とし、`articulation` や `shape` は持ちません。`shape` 省略時は従来のコード形状を使います。利用可能な shape と Play Key は `getNotationCapabilities` の `chordShapes` と `playKeys` に示し、未評価の候補は同梱プロファイルに追加しません。検証専用プロファイルを明示して起動した場合の capabilities は、その非公開プロファイルの内容を返します。既存の小節データは変換・再保存せずに読み取り、shape を持つ新データだけを新しい内部形式で保存します。単音記法の識別は変更しません。
+> 種類別の楽譜書式（#109）は、以下の旧 `ScoreNote` 書式より優先します。全種類は `beatOffset`、`duration`、`kind`、`notation` と任意の `velocity` を持ち、コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は省略時 `normal` となり、`normal`、`legatoSlide`、`hammerOn`、`pullOff` を扱います。Natural Harmonicsは下記の#141更新に従い、追加の単音奏法として扱います。レガート接続は対象の次音に記し、直前の単音が次音の開始時に保持されている必要があります。旧 `connectedBy` 入力は対応するarticulationへ正規化し、読戻しと新規保存では `articulation` だけを使います。独立 Play Key は `kind: "playKey"` とし、`articulation` や `shape` は持ちません。`shape` 省略時は従来のコード形状を使います。利用可能な奏法は `getNotationCapabilities` に示し、未評価の候補は同梱プロファイルに追加しません。検証専用プロファイルを明示して起動した場合の capabilities は、その非公開プロファイルの内容を返します。既存の小節データは変換・再保存せずに読み取り、shape を持つ新データだけを新しい内部形式で保存します。単音記法の識別は変更しません。
+
+> Natural Harmonics（#141更新）は、マニュアル上のFX Instruments群に属する一方、譜面では音域を持つ単音奏法として表します。`kind: "singleNote"`、Normal Keyラベル `E3–A6`、`articulation: "naturalHarmonics"` を使い、選択キーC#1/MIDI 37と入力キー64–105の対応はプロファイルに置きます。これは番号付きFX1とは別機能であり、キー番号を楽譜へ露出しません。`getNotationCapabilities().singleNoteArticulationRanges` と検証はこの奏法の範囲を `E3–A6` に制限し、通常単音の `E3–C7` へ広げません。
+
+> 番号付きFX記法（#141更新）は `kind: "fx"`、数値文字列の `notation` と `harmonicsFx` / `percussionFx` / `glissFx` / `noiseFx` のいずれかの `articulation` を使います。FX1はハーモニクス系、FX2はパーカッション、FX3はスライド／グリス、FX4はノイズ（聴取上のブラシストローク説明を併記）です。選択キーと発音キーの対応はHummingbirdプロファイルだけに置き、`getNotationCapabilities().fx` で許可された組合せだけを受理します。一般の `playKey` は維持します。承認済みのPicking Noise / Muted Brush Play Keyは下記の最終聴取決定に従います。同一キーリピートと未確認のFX入力は公開しません。
+
+> #141のユーザー確認済みGood範囲はNatural Harmonics（選択キー37、入力64–105）、FX1 `harmonicsFx`（35、64–79）、FX2 `percussionFx`（39、64–97）、FX3 `glissFx`（34、64–81）、FX4 `noiseFx`（33、64–83）です。これらの正確な範囲だけを公開し、他の入力キー（108までを含む）は除外します。Picking Noise、Muted Brush、Trillは別途の最終聴取決定で公開されました。RMSのみから奏法や追加範囲を推定しません。
+
+> #141の最終聴取決定（2026-12-21）：Picking Noise（`pickingNoise`、Play Key 44）、Muted Brush（`mutedBrush`、Play Key 45）、Trillはユーザーが聴取して公開を承認しました。Trillは `kind: "singleNote"`、`articulation: "trill"` とし、Normal Key範囲E3–C7全体で使います。選択キーはhammer-on / pull-offと共有のD1/MIDI 38で、Trill専用キーはありません。接続奏法と同様に直前の単音との重なりが必要です。同音リピートと#142は対象外です。この承認は音源の聴取範囲に対するもので、CC #44–#46は送信せず、Kontakt割当が既定と異なる場合はprofileを合わせる必要があります。RMSのみから奏法や追加範囲を推定しません。
 
 > #111 の公開判断は、後述のC/G限定に優先します。四分音符の中央50%でRMS閾値を達成したコード・shape・奏法20,832組と独立Play Key 3種類を公開し、未達2,688組と独立Play Key 3種類は除外します。既存のC/G 2組を除き新規20,833組です。`getNotationCapabilities` の `chordAllowedShapeArticulations` が正確な組合せを、`chordDefaultShapes` が省略時のshapeを示します。RMS達成は各候補の音高、構成音、意図したshapeの発音を保証しません。計測条件と限界は[収録記録](verification/issue-111-exhaustive-capture.md)に残します。
 
@@ -85,8 +93,8 @@ C++20 / CMake / JUCEをFetchContentで取得 / SQLite / WebSocketサーバー (`
 - `vst-host-server/instruments/hummingbird.yaml` にHummingbird用プロファイルを定義すること。コード名は論理アクションIDへ対応させること。単音の楽譜音高はアダプターで実音測定済みの対応に従ってMIDI入力番号へ変換し、単音楽器のNormal Keyで発音すること。論理アクションはコードと単音楽器の選択を行い、`articulation` は発音トリガーを選ぶ。両者から、順序付きMIDIアクションを生成すること。キースイッチ、ノート、CCを区別して扱うこと。対応していない記譜やアクションは推測せず、明示的なエラーを返すこと。
 - MIDI発音のNoteOnにはイベント単位の `velocity` を使い、省略時はHummingbirdプロファイルの値（現在100）を使うこと。キースイッチなどイベントの発音トリガー以外のNoteOnはプロファイル値を維持すること。
 - Hummingbirdのコード楽器では、コード選択後に一つのNormal Key、Strum Key、またはArpeggio Keyで発音をトリガーする。Strum Key一回が一回のストロークとなる。単音楽器ではStrum Keyが同じ音の再トリガーになるため、コード楽器以外にはストラム記譜を公開しないこと。
-- 単音記譜は `{ kind: "singleNote", notation: "C4" }` のように楽譜音高を表し、単音楽器を選択してから実音測定済みの入力番号のNormal Keyで発音すること。楽譜音高と入力番号の対応および対応音域はプロファイルに記録し、キーラベルや標準MIDI音高の換算だけから推定しないこと。未確認のオクターブ補正は実装しないこと。コードと単音はリリース条件を満たした範囲で同じ楽譜に混在できること。Hummingbirdの既定Instrument Select割り当て `E1` は単音・レガートなしであり、プロファイルに既定値として記録すること。この `E1` はキーラベルであり、楽譜音高E1の発音指定ではない。Instrument Selectは次のノートにだけ適用されるため、各単音の直前に選択キーを送ること。選択キーとNormal Keyには小さな時間差を付けること。割り当てはKontakt上で変更できるため、実際の設定を優先すること。単音奏法はプロファイルで確認できたものだけを公開すること。
-- `ScoreNote` の `articulation` はコードと単音で共通の発音トリガー選択とすること。`normal` は両方でNormal Keyを選び、ストラム奏法はコードにだけ適用すること。単音にストラム奏法を指定するなど、記譜と奏法の組み合わせが不正なら拒否すること。ストラムパターンは拍位置と奏法を持つ複数の `ScoreNote` として表し、VSTに未確認のパターン再生機能を仮定しないこと。Hummingbirdの自動ストローク方向はホストの再生位置情報が必要なため、初期実装では方向を明示するStrum Keyを使うこと。自動方向を使う場合は、再生中のTransport状態と拍位置をVSTへ渡すこと。
+- 単音記譜は `{ kind: "singleNote", notation: "C4" }` のように楽譜音高を表し、articulationに対応する単音Instrument Selectキーを選んでからNormal Keyで発音すること。既定キーは `normal` = E1/MIDI 40、`legatoSlide` = C0/MIDI 24、`hammerOn` / `pullOff` = D1/MIDI 38（公式マニュアルp.18、キー番号はp.132の対応表から換算）。選択キーとNormal Keyには小さな時間差を付けること。楽譜音高と入力番号の対応および対応音域はプロファイルに記録し、キーラベルや標準MIDI音高の換算だけから推定しないこと。未確認のオクターブ補正は実装しないこと。コードと単音はリリース条件を満たした範囲で同じ楽譜に混在できること。キー割当はKontakt上で変更できるため、実際の設定を優先すること。単音奏法はプロファイルで確認できたものだけを公開すること。
+- `ScoreNote` の `articulation` はコードの発音トリガー選択と単音の奏法を表す。単音の `normal`、`legatoSlide`、`hammerOn`、`pullOff` はNormal Keyを使い、接続奏法は直前の単音を次音の開始後も保持する。接続先が一意でない場合、単音以外への指定、重なりのない接続は拒否する。ストラム奏法はコードにだけ適用し、単音にストラム奏法を指定するなど、記譜と奏法の組み合わせが不正なら拒否すること。ストラムパターンは拍位置と奏法を持つ複数の `ScoreNote` として表し、VSTに未確認のパターン再生機能を仮定しないこと。Hummingbirdの自動ストローク方向はホストの再生位置情報が必要なため、初期実装では方向を明示するStrum Keyを使うこと。自動方向を使う場合は、再生中のTransport状態と拍位置をVSTへ渡すこと。
 - Hummingbirdの入力順は、楽器またはコードの選択、既定のコード形状キーまたは設定済みUser Chordの選択、発音トリガーとすること。コード段階間隔は10 msを運用値として選択する。今回の聴取ではgapごとの音声差を確認できなかったための判断であり、全条件で実機確認された最短値やマニュアル上の時間差の最小値を証明しない。単音用段階間隔50 msは独立して維持する。根拠と未確認範囲は[Issue #100の判断記録](verification/issue-100-chord-stage-gap-decision.md)を参照すること。楽譜には任意のフレット形状を設けず、Hummingbird側で選択できるコード形状だけを扱うこと。
 - コード再生はHybridに固定し、起動時にCC #24へ0を送ること。ストローク速度や弦ごとの設定は変更しないこと。
 - HummingbirdのAuto SustainはNoteOff後も次のNoteOnまたはHold/Stop Keyまで音を伸ばす。楽譜の `duration` と一致させるため、初期実装ではCC #54でAuto Sustainを無効にすること。マニュアル133ページは0–63をON、64–127をOFFと記載している。対象設定で無効値とNoteOffの動作をKontaktで確認し、検証済み値をプロファイルに記録すること。これを有効にする場合は、各ノート終端で音を止める方法を別途検証すること。
@@ -152,6 +160,15 @@ logicalActions:
 articulations:
   normal:
     trigger: normalKey
+  legatoSlide:
+    trigger: normalKey
+    selectionKey: 24 # C0, single legato slide
+  hammerOn:
+    trigger: normalKey
+    selectionKey: 38 # D1, hammer-on & pull-off / trill
+  pullOff:
+    trigger: normalKey
+    selectionKey: 38
   strumDown:
     triggerKey: fullDown
   strumUp:
@@ -170,7 +187,7 @@ articulations:
     triggerKey: upperStringsUp
 ```
 
-`logicalActions` にあるコマンドは選択、形状選択、発音の順に実行し、同一時刻での実行は下記の実機比較で確認された場合に限ること。単音では単音楽器を選択してから `articulations` が選んだNormal Keyを送ること。コードと単音は同じ楽譜で混在でき、各ノートの `articulation` から共通のトリガーマップを使うこと。キースイッチと発音トリガーには同じMIDIチャンネルを使うこと。HummingbirdのInstrument Select、Strum Key、コード形状キーは変更できるため、プロファイルはKontakt側の設定と一致させること。コード形状キーをCC #53で選ぶ場合は、その選択が後続ノートにも残るため、設定を明示的に解除または更新すること。自動ストローク方向を使う場合はCC #58で方向モードを設定し、CC #57で拍位置の分解能を設定すること。
+`logicalActions` にあるコマンドは選択、形状選択、発音の順に実行し、同一時刻での実行は下記の実機比較で確認された場合に限ること。単音ではarticulationに対応するInstrument Selectキーを選んでからNormal Keyを送ること。legatoSlide、hammerOn、pullOffは次の単音に適用し、通常のNormal Keyの重なりで接続する。アフタータッチを送らない。コードと単音は同じ楽譜で混在できる。キースイッチと発音トリガーには同じMIDIチャンネルを使うこと。HummingbirdのInstrument Select、Strum Key、コード形状キーは変更できるため、プロファイルはKontakt側の設定と一致させること。コード形状キーをCC #53で選ぶ場合は、その選択が後続ノートにも残るため、設定を明示的に解除または更新すること。自動ストローク方向を使う場合はCC #58で方向モードを設定し、CC #57で拍位置の分解能を設定すること。
 
 Strum Keyの既定値は、C2が全弦ダウン、C#2が全弦アップ、D2とD#2が消音ストローク、F#2とG#2が低音弦、A#2とC#3が高音弦である。消音ストロークは弦4–6を消音し、弦1–3を停止する。低音弦キーは弦4–6を鳴らし、弦1–3を止めず再発音もしない。高音弦キーは弦1–3を鳴らし、弦4–6を止めず再発音もしない。コード形状キーはF7からA7までの5つで、弦6から弦2をルートとする形状を選ぶ。
 
@@ -200,7 +217,7 @@ Strum Keyの既定値は、C2が全弦ダウン、C#2が全弦アップ、D2とD
 MCPとローカルAPIは同じ型付きコマンドを公開し、`ScoreStream` とテンポマップの操作を呼び出すこと。外部入力はアダプターで型と範囲を検証してから渡し、書き込み成功時は対象データの新しいリビジョンを返すこと。
 
 ### 参照
-`getPlaybackStatus()` は再生状態、再生位置、`ScoreStream` のリビジョンと、後述の未解除の非同期再生エラー `lastError` を返す。`listMeasures` は `orderKey` の排他的カーソルの前後、または全譜面の1始まり番号から楽譜順に範囲を返す。各小節の全譜面番号と同一スナップショットのrevision、総数を含める。`listMemoWindow` は更新日時順の有界なメモ範囲と全譜面番号を返す。メタデータのみの読取りと、表示範囲外から継続するノートの読取りもサポートする。具体的な引数と結果は[読取り契約](score-stream-contract.md#読取りテンポ再生コマンド)に従う。`getMeasure(measureId)` は指定小節の拍子とノートを取得する。`getTempoMap()` と `getNotationCapabilities()` はテンポ情報、利用可能なコード記号、単音記譜の音域、奏法を返すこと。MIDIノート番号などの楽器固有値は記譜能力として公開しないこと。
+`getPlaybackStatus()` は再生状態、再生位置、`ScoreStream` のリビジョン、未解除の致命的な非同期再生エラー `lastError`、有限件数の回復可能な `warnings` 履歴を返す。`listMeasures` は `orderKey` の排他的カーソルの前後、または全譜面の1始まり番号から楽譜順に範囲を返す。各小節の全譜面番号と同一スナップショットのrevision、総数を含める。`listMemoWindow` は更新日時順の有界なメモ範囲と全譜面番号を返す。メタデータのみの読取りと、表示範囲外から継続するノートの読取りもサポートする。具体的な引数と結果は[読取り契約](score-stream-contract.md#読取りテンポ再生コマンド)に従う。`getMeasure(measureId)` は指定小節の拍子とノートを取得する。`getTempoMap()` と `getNotationCapabilities()` はテンポ情報、利用可能なコード記号、単音記譜の音域、奏法を返すこと。MIDIノート番号などの楽器固有値は記譜能力として公開しないこと。
 
 ### 楽譜編集
 `applyScoreBatch(operations, expectedRevision, memo?)` は複数の `measureId` を対象とする操作を一括適用する。
@@ -330,7 +347,7 @@ MCPは同じ引数名を使い、`setPlaybackTempo` はリビジョン検証を�
 
 ### 非同期再生エラー
 - `startPlayback` などの成功応答は、要求の同期検証と受理が完了したことを示し、非同期の先読み・楽譜変換・再生計画の準備／反映や実際の発音の成功を保証しないこと。初回開始だけでなく、再開・スキップ・再生中の楽譜／テンポ変更の反映、先読み窓の継続、`WaitingForData` からの自動再開でも、受理後の失敗を以下の同じ契約で公開すること。
-- `getPlaybackStatus` の正常応答には常に `lastError` を含め、未解除の非同期失敗がなければ `null`、あれば下記のオブジェクトとすること。`null` は計画準備完了・実際の発音・全曲検証済みを保証せず、旧サーバー等によるフィールド欠落も `null` と補完せず契約未対応として扱うこと。同期的な要求拒否は従来の応答の `error` で返し、受理済み処理の失敗をその要求への遅延応答だけで通知したり、内部の `lastError()` やログだけに残したりしないこと。同期的な要求拒否で既存の `lastError` を消したり置き換えたりしないこと。
+- `getPlaybackStatus` の正常応答には常に `lastError` と `warnings` を含めること。致命的な非同期失敗が未解除なら `lastError` に、イベント単位で回復できる失敗は該当イベントを飛ばして再生を継続し、最大32件の履歴 `warnings` に公開すること。`null` は計画準備完了・実際の発音・全曲検証済みを保証せず、旧サーバー等によるフィールド欠落も補完せず契約未対応として扱うこと。同期的な要求拒否は従来の応答の `error` で返し、既存の `lastError` を消したり置き換えたりしないこと。
 
 ```ts
 type PlaybackErrorView = {
@@ -340,16 +357,23 @@ type PlaybackErrorView = {
   position: ScorePositionView | null;
   details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
 };
+
+type PlaybackWarningView = PlaybackErrorView & {
+  id: number;
+  revision: number;
+  position: ScorePositionView;
+};
 ```
 
 - エラー内の `revision` は失敗した処理が対象とした楽譜スナップショットのリビジョン、`position` は判明している失敗対象の位置とすること。特定できない値は `null`、追加情報がなければ `details: []` とし、現在値や要求開始位置を失敗箇所と偽って埋めないこと。ノートを特定できる検証失敗では元の小節IDと0始まりの `noteIndex` を含めること。先読み中の将来位置や開始位置をまたぐノートの元位置は、実際に到達した再生位置とは区別すること。トップレベルの `revision` は従来どおり取得時のストリームリビジョンであり、エラー内の値とは異なってよい。
-- `code` はメッセージの文字列解析ではなく失敗原因の型・検証結果から分類すること。プロファイルに対応のない音高・記号・奏法は `UnsupportedNotation`、それ以外の不正な保存楽譜は `InvalidScore` とし、未確認の単音を一律に `PlaybackScheduleConflict` や `InternalError` に丸めないこと。既知の位置不正・小節欠落は `InvalidPosition`／`MeasureNotFound`、古いスナップショットは `RevisionConflict`、先読み容量上限は `ReadAheadLimitReached`、その他の再生資源上限は `PlaybackLimitReached`、対応済みのMIDIアクション同士の競合や計画反映の競合は `PlaybackScheduleConflict`、保存データの読取り・破損は `StorageError` とすること。原因を分類できない例外は `InternalError` とし、クライアントには安全な説明を返し、詳細診断はログへ残すこと。`message` は人向けであり、クライアントの分岐は `code` に基づくこと。
+- イベント単位で飛ばせるプロファイル非対応は警告として出し、入力時に検出できる誤りは引き続き同期的に拒否すること。不正な保存イベント、競合、容量上限、保存データの読取り失敗、複数イベントのMIDI競合など、安全に継続できない失敗は致命的な `lastError` として扱うこと。警告は `id` で識別し、致命的エラーを警告に格下げしないこと。
+- `code` はメッセージの文字列解析ではなく失敗原因の型・検証結果から分類すること。イベント単位で回復できるプロファイル非対応は `UnsupportedNotation` の警告とし、不正な保存イベント、致命的な不正位置・古いスナップショット・容量超過・MIDI競合・読取り失敗は対応する `lastError` に分類すること。原因を分類できない例外は `InternalError` とし、クライアントには安全な説明を返し、詳細診断はログへ残すこと。`message` は人向けであり、クライアントの分岐は `code` に基づくこと。
 - 現在有効な処理の非同期失敗が確定したら、その失敗と `Stopped` への移行を同じ同期化された状態として公開すること。失敗した候補計画は反映せず、以後の楽譜由来のNoteOn・選択キー等の新規MIDIを停止し、既に発行したノートと保持中の選択キーの終了処理を最初の処理可能なレンダーブロックで行うこと。失敗した計画の一部だけを発行したり、古い計画で演奏を続けたりしないこと。トップレベルの再生位置は最後に確認できた位置で固定し、未確定なら `null` とすること。エラー時の `Stopped` はノート終了処理や残響消失の完了を意味せず、状態保存は停止処理の完了を別途確認すること。ホストがレンダー可能な間はプラグイン処理とPCMタイムラインを継続し、失敗済み計画の楽譜位置を進めないこと。
 - `getPlaybackStatus` は、計画作成・時計の追従・先読みを再実行せずに状態とエラーの整合したスナップショットを取得できること。ワーカーが失敗・停止していても、その失敗を同じ処理の再例外で隠さないこと。状態取得自身や通信が失敗した場合は結果不明であり、エラーなしや再生成功とは解釈しないこと。MCPとWebSocketは同じ情報を返すこと。最小契約ではプッシュ通知を必須にせず、クライアントは受理後と再生監視中に状態を取得して失敗を確認すること。
 - `lastError` はプロセス内で未解除の失敗を保持するラッチとすること。状態取得、再接続、楽譜の編集、正常な待機・停止保守処理だけでは解除しないこと。保持中は `startPlayback`、`resumePlayback`、`skipPlayback` を `InvalidPlaybackState` で拒否し、明示的な `stopPlayback` による確認・停止が必要な旨を返すこと。追記による自動再開と自動再試行も行わないこと。楽譜の参照・修正と停止要求は引き続き利用できること。
 - 解除は、失敗後に明示的に受理した `stopPlayback` に対応する停止処理と、ホストが管理するノート・選択キーの終了処理の完了を確認したときだけ行うこと。停止要求への受理応答だけでは解除せず、クライアントは `getPlaybackStatus` で `Stopped` かつ `lastError: null` を確認してから必要な修正と新しい開始要求を行うこと。停止中の追加失敗も公開し、それ以前に受理した停止要求で新しい失敗を消さないこと。解除は原因の修復や将来の再生成功を保証しないこと。エラーは永続化を必須とせず、プロセス再起動時は `null` としてよいが、既存どおり自動再演奏はせず、再開始時に再検証すること。
 - エラーの公開・解除、候補計画の反映、停止・再開始は処理世代と対応付けて直列化すること。取り消された古い処理の成功・失敗が、新しい世代の再生状態やエラーを上書きしたり、エラーを解除したりしないこと。処理世代は内部管理でよく、コマンドペイロードに `requestId` を追加しないこと。失敗通知・解除は楽譜データやそのリビジョンを変更せず、既存ノートの音名・オクターブを自動変換しないこと。
-- 契約の検証は内部エラー文字列の確認だけで済ませず、MCP／WebSocketの公開コマンド境界で行うこと。保存済みの未対応単音について、開始が受理された後に `getPlaybackStatus` が `Stopped` と `UnsupportedNotation` を返し、元ノートが読取り可能なまま、失敗した計画のMIDIを一件も出さないことを確認すること。継続・自動再開・スキップ／再開・再編集後の計画反映失敗、容量上限・読取り失敗・未知例外の分類、既発行ノートの終了、PCM位置の継続、失敗後も状態取得できることを合成データと障害注入で検証すること。繰り返しの状態取得や編集・再接続では解除されないこと、再開始拒否、明示停止の受理直後は保持され完了後にだけ解除されること、停止中の新しい失敗の保持、古い世代の結果の無効化、解除後の正常な再開始と同期的拒否との区別も確認すること。
+- 契約の検証は内部エラー文字列の確認だけで済ませず、MCP／WebSocketの公開コマンド境界で行うこと。保存済みの個別未対応イベントでは、後続の対応イベントが演奏され、`lastError: null` と元位置を含む警告が返ることを確認すること。容量上限・競合・読取り失敗・未知例外は致命的な `lastError` として停止し、警告に格下げされないことを合成データと障害注入で検証すること。
 
 ### ホスト補助・診断
 `savePluginState()` は現在のVST状態を保存し、既存のWebSocket JSONコマンド `{"type":"saveState"}` と同じ処理を呼び出す。直接MIDI送信は `sendNoteOn`、`sendNoteOff`、`sendCC` などの診断用途に限定し、楽譜生成の主経路にしないこと。
@@ -392,7 +416,8 @@ type MeasureView = {
     notation: string;
     articulation: "normal" | "strumDown" | "strumUp" | "mutedStrumDown" |
       "mutedStrumUp" | "lowerStringsDown" | "lowerStringsUp" |
-      "upperStringsDown" | "upperStringsUp";
+      "upperStringsDown" | "upperStringsUp" | "legatoSlide" |
+      "hammerOn" | "pullOff";
   }>;
 };
 
@@ -401,6 +426,7 @@ type PlaybackView = {
   position: ScorePositionView | null;
   revision: number;
   lastError: PlaybackErrorView | null;
+  warnings: PlaybackWarningView[];
 };
 ```
 
@@ -413,7 +439,7 @@ type PlaybackView = {
 - タイムライン項目のクリックはそのメモを選択してMarkdownを表示し、カレンダーの日付を合わせ、既存の `seekPlayback` で小節の開始位置へシークする。`Playing` と `Paused` は維持し、`Stopped` は `Paused`、`WaitingForData` は `Playing` に遷移する。
 - 中央ペイン下部にstickyな再生バーを置き、再生／一時停止／停止、前後1・4・8小節スキップ、音声の有効／無効を操作できるようにする。既存のキーボードによる再生／一時停止／停止／スキップ操作も維持するが、ショートカットのヒント表示とテンポ変更ショートカットは設けない。BPM操作およびフロントエンドからのテンポ変更API呼出しは行わない。サーバーのテンポマップ／再生テンポ機能は維持する。再生バーはカード枠なしとする。
 - 再生ボタンは `Paused` なら `resumePlayback()`、`Stopped` なら先頭の有効な位置を指定した `startPlayback(position)` を呼び、`WaitingForData` では保存済み先頭または末尾から再生を開始する。スキップボタンは方向と小節数を `skipPlayback` に渡す。操作にはアクセシブルな名称を与える。
-- エラーはAstryx Toastで表示し、4秒後に自動で隠す。インラインの状態・エラー表示は設けない。再生要求の受理を発音成功と扱わず、`getPlaybackStatus` の `lastError` が非 `null` ならコード・説明・判明している失敗箇所を通知する。未解除の間は再生・再開・スキップを無効にし、明示停止による確認と原因の修正を案内する。通信失敗をエラー解除と扱わず、状態を再取得する。MIDI直接送信は診断用途に限定し、楽譜生成／編集の主経路はMCPとAPIとする。
+- エラーと新しい警告はAstryx Toastで表示し、4秒後に自動で隠す。インライン表示は設けない。再生要求の受理を発音成功と扱わず、致命的な `lastError` は再生操作を無効化して明示停止を案内し、`warnings` の新規項目は該当イベントを飛ばしたことを通知する。通信失敗をエラー解除と扱わず、状態を再取得する。MIDI直接送信は診断用途に限定し、楽譜生成／編集の主経路はMCPとAPIとする。
 
 ## 実装と検証手順
 1. `/vst-host-server` に楽譜データ型、SQLite保存、アーカイブセグメント、ホット領域と先読みの上限、小節単位の取得・置換、範囲置換と挿入、MCPとAPIの操作を実装してください。先頭・途中への挿入、無効な挿入先と再生済み位置への挿入の拒否、挿入後のIDと相対順序維持、順序キーの局所再配置、範囲の件数不一致、小節外のノート開始の拒否、小節を越えるノート終端の受け入れ、拍子とノートを同時に変えた最終状態、一括更新の原子性をテストしてください。古い `expectedRevision` を拒否すること、容量上限で `StorageLimitReached` を返すこともテストしてください。単音記譜は科学的音高表記で表し、実音測定済みのNormal Key対応がない楽譜音高を拒否することをテストしてください。テンポと未対応記号の検証もテストしてください。

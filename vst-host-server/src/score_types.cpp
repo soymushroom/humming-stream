@@ -120,9 +120,29 @@ bool knownArticulation(const std::string& articulation)
         "normal", "strumDown", "strumUp", "mutedStrumDown", "mutedStrumUp",
         "lowerStringsDown", "lowerStringsUp", "upperStringsDown", "upperStringsUp",
         "arpeggioString1", "arpeggioString2", "arpeggioString3",
-        "arpeggioString4", "arpeggioString5", "arpeggioString6"
+        "arpeggioString4", "arpeggioString5", "arpeggioString6",
+        "legatoSlide", "hammerOn", "pullOff", "trill"
     };
     return supported.contains(articulation);
+}
+
+bool singleNoteConnectionArticulation(const std::string& articulation)
+{
+    return articulation == "legatoSlide" || articulation == "hammerOn" || articulation == "pullOff" ||
+           articulation == "trill";
+}
+
+bool fxArticulation(const std::string& articulation)
+{
+    return articulation == "harmonicsFx" || articulation == "percussionFx" || articulation == "glissFx" ||
+           articulation == "noiseFx";
+}
+
+std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy)
+{
+    if (connectedBy == "slide") return "legatoSlide";
+    if (connectedBy == "hammerOn" || connectedBy == "pullOff") return connectedBy;
+    return std::nullopt;
 }
 
 NotationCapabilities documentedHummingbirdCapabilities()
@@ -224,9 +244,15 @@ std::vector<ValidationError> validateMeasure(
         else if (note.kind == "singleNote")
         {
             if (note.shape) fail("shape is only valid for chords");
-            if (!singleNotePitch(note.notation) || !capabilities.singleNotes.contains(note.notation) ||
+            const auto articulationNotes =
+                capabilities.singleNoteArticulationNotes.find(note.articulation);
+            const auto& allowedNotes = articulationNotes == capabilities.singleNoteArticulationNotes.end() ?
+                capabilities.singleNotes : articulationNotes->second;
+            if (!singleNotePitch(note.notation) || !allowedNotes.contains(note.notation) ||
                 !capabilities.singleNoteArticulations.contains(note.articulation) ||
-                note.articulation != "normal")
+                (note.articulation != "normal" &&
+                 !singleNoteConnectionArticulation(note.articulation) &&
+                 articulationNotes == capabilities.singleNoteArticulationNotes.end()))
                 fail("unsupported single note or articulation", ValidationFailure::unsupportedNotation);
         }
         else if (note.kind == "playKey")
@@ -234,6 +260,16 @@ std::vector<ValidationError> validateMeasure(
             if (note.shape || !note.articulation.empty()) fail("invalid Play Key fields");
             if (!capabilities.playKeys.contains(note.notation))
                 fail("unsupported Play Key", ValidationFailure::unsupportedNotation);
+        }
+        else if (note.kind == "fx")
+        {
+            if (note.shape) fail("shape is only valid for chords");
+            if (note.notation.empty() || !std::all_of(note.notation.begin(), note.notation.end(),
+                [](char c) { return c >= '0' && c <= '9'; }))
+                fail("FX notation must be a numeric string", ValidationFailure::unsupportedNotation);
+            const auto mapped = capabilities.fx.find(note.articulation);
+            if (mapped == capabilities.fx.end() || !mapped->second.contains(note.notation))
+                fail("unsupported FX input or articulation", ValidationFailure::unsupportedNotation);
         }
         else
             fail("unsupported note kind");

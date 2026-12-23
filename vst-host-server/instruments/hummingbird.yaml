@@ -77,6 +77,8 @@ midi:
     fingerReleaseFretNoise: 29
     glissDown: 30
     fretPositionChangeNoise: 31
+    pickingNoise: 44
+    mutedBrush: 45
   controllers:
     autoSustain: 54
   controllerValues:
@@ -2779,6 +2781,64 @@ logicalActions:
 articulations:
   normal:
     trigger: normalKey
+  legatoSlide:
+    trigger: normalKey
+    selectionKey: 24
+  hammerOn:
+    trigger: normalKey
+    selectionKey: 38
+  pullOff:
+    trigger: normalKey
+    selectionKey: 38
+  # Trill has no separate key: the manual's shared hammer-on / pull-off / trill selector.
+  trill:
+    trigger: normalKey
+    selectionKey: 38
+  naturalHarmonics:
+    selectionKey: 37
+    noteMappings:
+      E3: 64
+      F3: 65
+      F#3: 66
+      G3: 67
+      G#3: 68
+      A3: 69
+      A#3: 70
+      B3: 71
+      C4: 72
+      C#4: 73
+      D4: 74
+      D#4: 75
+      E4: 76
+      F4: 77
+      F#4: 78
+      G4: 79
+      G#4: 80
+      A4: 81
+      A#4: 82
+      B4: 83
+      C5: 84
+      C#5: 85
+      D5: 86
+      D#5: 87
+      E5: 88
+      F5: 89
+      F#5: 90
+      G5: 91
+      G#5: 92
+      A5: 93
+      A#5: 94
+      B5: 95
+      C6: 96
+      C#6: 97
+      D6: 98
+      D#6: 99
+      E6: 100
+      F6: 101
+      F#6: 102
+      G6: 103
+      G#6: 104
+      A6: 105
   strumDown:
     triggerKey: strumDown
   strumUp:
@@ -2807,6 +2867,107 @@ articulations:
     triggerKey: arpeggioString2
   arpeggioString1:
     triggerKey: arpeggioString1
+fxMappings:
+  harmonicsFx:
+    selectionKey: 35
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
+  percussionFx:
+    selectionKey: 39
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
+      "80": 80
+      "81": 81
+      "82": 82
+      "83": 83
+      "84": 84
+      "85": 85
+      "86": 86
+      "87": 87
+      "88": 88
+      "89": 89
+      "90": 90
+      "91": 91
+      "92": 92
+      "93": 93
+      "94": 94
+      "95": 95
+      "96": 96
+      "97": 97
+  glissFx:
+    selectionKey: 34
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
+      "80": 80
+      "81": 81
+  noiseFx:
+    selectionKey: 33
+    noteMappings:
+      "64": 64
+      "65": 65
+      "66": 66
+      "67": 67
+      "68": 68
+      "69": 69
+      "70": 70
+      "71": 71
+      "72": 72
+      "73": 73
+      "74": 74
+      "75": 75
+      "76": 76
+      "77": 77
+      "78": 78
+      "79": 79
+      "80": 80
+      "81": 81
+      "82": 82
+      "83": 83
 chordAllowedShapeArticulations:
   "C":
     shape1: [strumDown, strumUp, mutedStrumDown, mutedStrumUp, lowerStringsDown, lowerStringsUp, upperStringsDown, upperStringsUp, arpeggioString6, arpeggioString5, arpeggioString4, arpeggioString3, arpeggioString2, arpeggioString1]

@@ -56,6 +56,8 @@ struct NotationCapabilities
     std::map<std::string, std::set<std::string>> chordAllowedShapes;
     std::map<std::string, std::map<std::string, std::set<std::string>>> chordAllowedShapeArticulations;
     std::map<std::string, std::string> chordDefaultShapes;
+    std::map<std::string, std::set<std::string>> fx;
+    std::map<std::string, std::set<std::string>> singleNoteArticulationNotes;
 };
 
 enum class ValidationFailure { invalid, unsupportedNotation };
@@ -83,5 +85,8 @@ bool validTempoPositionOffset(const std::string& offset, const std::string& time
 int compareOffsets(const std::string& a, const std::string& b);
 std::optional<int> singleNotePitch(const std::string& notation);
 bool knownArticulation(const std::string& articulation);
+bool singleNoteConnectionArticulation(const std::string& articulation);
+bool fxArticulation(const std::string& articulation);
+std::optional<std::string> legacyConnectedByArticulation(const std::string& connectedBy);
 NotationCapabilities documentedHummingbirdCapabilities();
 }

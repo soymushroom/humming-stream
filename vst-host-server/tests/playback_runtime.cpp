@@ -1082,6 +1082,89 @@ void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& ela
     }
 }
 
+void approvedPlayKeysAndTrillRoundTrip()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+    const auto capabilities = runtime.commands().executeJson(R"({"type":"getNotationCapabilities"})");
+    const auto contains = [](const juce::var& list, const char* value) {
+        const auto* array = list.getArray();
+        return array && std::any_of(array->begin(), array->end(),
+                                    [&](const auto& entry) { return entry == value; });
+    };
+    require(contains(capabilities["playKeys"], "pickingNoise") &&
+            contains(capabilities["playKeys"], "mutedBrush") &&
+            !contains(capabilities["playKeys"], "mutedBrushNoise") &&
+            contains(capabilities["articulations"], "trill"),
+            "capabilities advertise the approved Play Keys and Trill");
+    require(runtime.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"pickingNoise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"mutedBrush"},{"beatOffset":"2/1","duration":"1/1","kind":"playKey","notation":"mutedBrushNoise"}]}]}]})")["error"]["code"] ==
+                "UnsupportedNotation" && stream.revision() == 0,
+            "unapproved Play Key names are rejected atomically");
+    const auto added = runtime.commands().executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"pickingNoise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"mutedBrush"},{"beatOffset":"2/1","duration":"1/1","kind":"singleNote","notation":"E3"},{"beatOffset":"5/2","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"trill"}]}]}]})");
+    require(added["error"].isVoid(), "approved noise Play Keys and Trill are accepted");
+    const auto id = added["inserted"][0]["id"].toString().toStdString();
+    const auto read = runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
+    const auto& notes = *read["measure"]["notes"].getArray();
+    require(notes[0]["notation"] == "pickingNoise" && notes[1]["notation"] == "mutedBrush" &&
+            notes[3]["articulation"] == "trill", "approved notation reads back unchanged");
+    require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "approved notation playback starts");
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 192000, elapsed, events);
+    std::vector<int> onsets;
+    for (const auto& [sample, event] : events)
+        if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+            onsets.push_back(event.number);
+    require(onsets == std::vector<int>{44, 45, 64, 108},
+            "Play Keys 44 and 45 and Trill Normal Keys reach the render stream");
+}
+
+void crossMeasureConnections()
+{
+    const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
+    for (const auto* articulation : {"legatoSlide", "hammerOn", "pullOff", "trill"})
+    {
+        HummingbirdMidi converter(profile);
+        ScoreStream stream(":memory:", converter.capabilities());
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const bool descending = std::string(articulation) == "pullOff";
+        const auto firstNote = descending ? "G3" : "E3";
+        const auto secondNote = descending ? "E3" : "G3";
+        const auto command = std::string(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":")") +
+            firstNote + R"("}]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":")" +
+            secondNote + R"(","articulation":")" + articulation + R"("}]}]}]})";
+        auto disconnected = command;
+        disconnected.replace(disconnected.find(R"("duration":"3/2")"), 16, R"("duration":"1/1")");
+        require(runtime.commands().executeJson(disconnected)["error"]["code"] == "InvalidScore" &&
+                stream.revision() == 0,
+                "non-overlapping cross-measure connector is rejected atomically");
+        const auto added = runtime.commands().executeJson(command);
+        require(added["error"].isVoid(), "cross-measure connector is accepted");
+        const auto first = added["inserted"][0]["id"].toString().toStdString();
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                first + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "cross-measure connector playback starts");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 51000, elapsed, events);
+        std::vector<std::pair<MidiMessage, int>> triggers;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger)
+                triggers.emplace_back(event.message, event.number);
+        const int source = descending ? 67 : 64;
+        const int destination = descending ? 64 : 67;
+        require(triggers == std::vector<std::pair<MidiMessage, int>>{
+                    {MidiMessage::noteOn, source}, {MidiMessage::noteOn, destination},
+                    {MidiMessage::noteOff, source}, {MidiMessage::noteOff, destination}},
+                "cross-measure connection holds the source across the destination onset");
+        require(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+                "cross-measure connector playback stays healthy");
+    }
+}
+
 void futureRangeConflict(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -1106,6 +1189,7 @@ void futureRangeConflict(const HummingbirdProfile& profile)
     }, "future range conflict reported before playback");
     const auto details = status["lastError"]["details"];
     require(status["state"] == "Stopped" && status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+            status["warnings"].isArray() && status["warnings"].size() == 0 &&
             status["lastError"]["position"]["measureId"] == juce::String(inserted[2].id) &&
             status["lastError"]["position"]["beatOffset"] == "0/1" &&
             details.getArray() && details.getArray()->size() == 2 &&
@@ -1285,7 +1369,8 @@ void futureRangeCapacity(const HummingbirdProfile& profile)
         return !status["lastError"].isVoid();
     }, "future range capacity failure reported");
     require(status["state"] == "Stopped" && status["lastError"]["code"] == "ReadAheadLimitReached" &&
-            static_cast<int>(status["lastError"]["revision"]) == 1,
+            static_cast<int>(status["lastError"]["revision"]) == 1 &&
+            status["warnings"].isArray() && status["warnings"].size() == 0,
             "future capacity failure retains snapshot revision");
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
@@ -1299,8 +1384,9 @@ void futureRangeProfile(HummingbirdProfile profile)
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
     const auto measures = stream.applyScoreBatch({AppendMeasures{{
-        {"4/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {{"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0).inserted;
+        {"1/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}},
+        {"1/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}},
+        {"1/4", {{"0/1", "1/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted;
     profile.singleMaxPitch = 40;
     PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 16});
     McpAdapter mcp(runtime.commands());
@@ -1312,21 +1398,53 @@ void futureRangeProfile(HummingbirdProfile profile)
     require(call("startPlayback", R"({"position":{"measureId":")" + measures[0].id +
                  R"(","beatOffset":"0/1"}})")["error"].isVoid(), "changed profile start accepted");
     juce::var status;
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
     eventually([&] {
+        if (elapsed < 200000) renderTo(runtime, 200000, elapsed, events);
         status = call("getPlaybackStatus", "{}");
-        return !status["lastError"].isVoid();
-    }, "changed profile rejects future unsupported note");
-    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
-            static_cast<int>(status["lastError"]["revision"]) == 1 &&
-            status["lastError"]["position"]["measureId"] == juce::String(measures[1].id) &&
-            status["lastError"]["position"]["beatOffset"] == "1/1" &&
-            static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
-            "changed profile reports original note and position");
+        return status["state"] == "WaitingForData" || !status["lastError"].isVoid();
+    }, "future range continues after skipping unsupported event");
+    require(status["state"] == "WaitingForData" && status["lastError"].isVoid() &&
+            status["warnings"].isArray() && status["warnings"].size() == 1 &&
+            status["warnings"][0]["code"] == "UnsupportedNotation" &&
+            static_cast<int>(status["warnings"][0]["revision"]) == 1 &&
+            status["warnings"][0]["position"]["measureId"] == juce::String(measures[1].id) &&
+            status["warnings"][0]["position"]["beatOffset"] == "0/1" &&
+            static_cast<int>(status["warnings"][0]["details"][0]["noteIndex"]) == 0,
+            "changed profile reports recoverable warning at original note and position");
     std::array<RenderMidiEvent, 16> output{};
     std::size_t written = 0;
     std::uint32_t consumed = 0;
-    processedRender(runtime, 128, output, written, consumed);
-    require(written == 0, "changed profile emits no failed-plan MIDI");
+    require(std::count_if(events.begin(), events.end(), [](const auto& event) {
+                return event.second.role == MidiRole::trigger &&
+                       event.second.message == MidiMessage::noteOn;
+            }) == 2,
+            "unsupported event is skipped while later valid event plays");
+    for (std::size_t replay = 0; replay < 35; ++replay)
+    {
+        require(call("startPlayback", R"({"position":{"measureId":")" + measures[1].id +
+                     R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "unsupported event remains restartable after a recoverable warning");
+        const auto expected = std::min<std::size_t>(replay + 2, 32);
+        const auto expectedLatestId = replay + 2;
+        eventually([&] {
+            status = call("getPlaybackStatus", "{}");
+            return status["warnings"].size() == expected &&
+                   static_cast<int>(status["warnings"][expected - 1]["id"]) ==
+                       static_cast<int>(expectedLatestId);
+        }, "warning history records each replay");
+        require(call("stopPlayback", "{}")["error"].isVoid(), "stop after recoverable warning replay");
+        eventually([&] {
+            processedRender(runtime, 128, output, written, consumed);
+            return runtime.shutdownReady();
+        }, "warning replay stop settles");
+    }
+    status = call("getPlaybackStatus", "{}");
+    require(status["warnings"].size() == 32 &&
+            static_cast<int>(status["warnings"][0]["id"]) == 5 &&
+            static_cast<int>(status["warnings"][31]["id"]) == 36,
+            "warning history retains only the latest 32 entries");
 }
 
 void pastRangeIsIgnored(const HummingbirdProfile& profile)
@@ -2209,12 +2327,11 @@ void explicitMappingAndLegacyDatabase()
                 for (std::size_t i = 0; i < written; ++i)
                     require(output[i].message != MidiMessage::noteOn,
                             "legacy notation must emit no new NoteOn");
-                return !runtime.lastError().empty();
-            }, "legacy mapped notation is rejected before rendering");
+                return !api.executeJson(R"({"type":"getPlaybackStatus"})")["warnings"].getArray()->isEmpty();
+            }, "legacy mapped notation is reported as a recoverable warning");
             const auto status = api.executeJson(R"({"type":"getPlaybackStatus"})");
-            require(status["state"] == "Stopped" &&
-                    status["lastError"]["code"] == "UnsupportedNotation",
-                    "legacy single-note failure is public");
+            require(status["lastError"].isVoid() && status["warnings"][0]["code"] == "UnsupportedNotation",
+                    "legacy single-note warning is distinct from a fatal failure");
             const auto caps = api.executeJson(R"({"type":"getNotationCapabilities"})");
             require(caps["singleNotes"].isArray() && caps["singleNotes"].getArray()->isEmpty() &&
                     caps["singleNoteRange"].isVoid(),
@@ -2226,35 +2343,30 @@ void explicitMappingAndLegacyDatabase()
                     "failed legacy replay preserves original notation and revision");
             if (kind == "untagged")
             {
-                require(status["position"].isVoid() &&
-                        static_cast<int>(status["lastError"]["revision"]) == 1 &&
-                        status["lastError"]["details"][0]["measureId"] == juce::String(legacyId) &&
-                        static_cast<int>(status["lastError"]["details"][0]["noteIndex"]) == 0,
-                        "legacy playback error identifies the unchanged note");
-                require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
-                                        legacyId + R"(","beatOffset":"0/1"}})")["error"]["code"] ==
-                            "InvalidPlaybackState",
-                        "latched legacy failure rejects restart");
+                require(status["warnings"][0]["position"]["measureId"] == juce::String(legacyId) &&
+                        static_cast<int>(status["warnings"][0]["revision"]) == 1 &&
+                        status["warnings"][0]["details"][0]["measureId"] == juce::String(legacyId) &&
+                        static_cast<int>(status["warnings"][0]["details"][0]["noteIndex"]) == 0,
+                        "legacy warning identifies the unchanged note");
+                require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                        "stop after recoverable warning");
+                eventually([&] {
+                    processedRender(runtime, 512, output, written, consumed);
+                    return api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped";
+                }, "warning playback stop settles");
                 const auto edited = api.executeJson(
                     R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
                     legacyId +
                     R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
                 require(static_cast<int>(edited["revision"]) == 2,
-                        "legacy score remains editable after playback failure");
+                        "legacy score remains editable after playback warning");
                 const auto afterEdit = api.executeJson(R"({"type":"getPlaybackStatus"})");
                 require(static_cast<int>(afterEdit["revision"]) == 2 &&
-                        static_cast<int>(afterEdit["lastError"]["revision"]) == 1 &&
-                        afterEdit["lastError"]["code"] == "UnsupportedNotation",
-                        "legacy edit does not erase the failed snapshot");
-                require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
-                        "explicit stop acknowledges legacy failure");
-                eventually([&] {
-                    processedRender(runtime, 512, output, written, consumed);
-                    return api.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
-                }, "legacy failure clears only after stop settles");
+                        afterEdit["lastError"].isVoid() && afterEdit["warnings"].size() == 1,
+                        "editing does not erase warning history or create a fatal error");
                 require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                         legacyId + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
-                        "corrected legacy score can start after acknowledgement");
+                        "corrected legacy score can start after warning");
                 eventually([&] {
                     return processedRender(runtime, 128, output, written, consumed);
                 }, "corrected legacy score renders");
@@ -4461,7 +4573,7 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     ScoreStream stream(":memory:", fullConverter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {}}}}}, 0);
+        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
     profile.singleMaxPitch = 40;
     std::mutex readMutex;
     std::condition_variable readCv;
@@ -4492,26 +4604,28 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     require(consumed == 96048 && written == 3 && output[2].number == 40 &&
             output[2].message == MidiMessage::noteOn,
             "voice remains active at window end");
-    stream.applyScoreBatch({ReplaceMeasureRange{batch.inserted[1].id, 1, {
-        {"4/4", {{"0/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 1);
     runtime.acknowledgeProcessed(initialReceipt);
     {
         std::lock_guard lock(readMutex);
         releaseRead = true;
     }
     readCv.notify_all();
-    eventually([&] { return !runtime.lastError().empty(); }, "unsupported continuation fails");
+    juce::var status;
+    eventually([&] {
+        status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["warnings"].isArray() && status["warnings"].size() == 1;
+    }, "unsupported continuation is recorded as a warning");
     McpAdapter mcp(commands);
     const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getPlaybackStatus","arguments":{}}})");
     require(response.has_value(), "MCP status response");
     const auto wrapped = juce::JSON::parse(*response);
-    const auto status = juce::JSON::parse(wrapped["result"]["content"][0]["text"].toString());
-    require(status["state"] == "Stopped" && status["lastError"]["code"] == "UnsupportedNotation" &&
-            status["lastError"]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
-            status["lastError"]["position"]["measureId"] == juce::String(batch.inserted[1].id) &&
-            status["position"]["measureId"] == juce::String(batch.inserted[0].id) &&
-            status["position"]["beatOffset"] == "1999/500",
-            "MCP exposes the stopped continuation failure");
+    const auto mcpStatus = juce::JSON::parse(wrapped["result"]["content"][0]["text"].toString());
+    require(mcpStatus["lastError"].isVoid() &&
+            mcpStatus["warnings"][0]["code"] == "UnsupportedNotation" &&
+            mcpStatus["warnings"][0]["details"][0]["measureId"] == juce::String(batch.inserted[1].id) &&
+            mcpStatus["warnings"][0]["position"]["measureId"] == juce::String(batch.inserted[1].id) &&
+            static_cast<int>(status["warnings"][0]["revision"]) == 1,
+            "MCP exposes the recoverable continuation warning");
     require(ix::initNetSystem(), "initialize websocket network");
     {
         const auto port = ix::getFreePort();
@@ -4547,18 +4661,17 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
             return juce::JSON::parse(reply);
         };
         const auto wsStatus = call(R"({"type":"getPlaybackStatus"})");
-        require(wsStatus["state"] == status["state"] && wsStatus["lastError"]["code"] == status["lastError"]["code"] &&
-                wsStatus["lastError"]["details"][0]["measureId"] == status["lastError"]["details"][0]["measureId"],
-                "websocket and MCP expose the same failure");
-        const auto restart = call(R"({"type":"startPlayback","position":{"measureId":")" +
-                                  batch.inserted[0].id + R"(","beatOffset":"0/1"}})");
-        require(restart["error"]["code"] == "InvalidPlaybackState", "websocket rejects restart");
+        require(wsStatus["lastError"].isVoid() &&
+                wsStatus["warnings"][0]["id"] == status["warnings"][0]["id"] &&
+                wsStatus["warnings"][0]["details"][0]["measureId"] ==
+                    status["warnings"][0]["details"][0]["measureId"],
+                "websocket and MCP expose the same warning history");
         client.stop();
     }
     ix::uninitNetSystem();
     require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "acknowledge failure");
-    require(!commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
-            "stop acceptance alone does not clear failure");
+    require(commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+            "recoverable warning does not create a fatal failure");
     std::uint64_t cleanupReceipt = 0;
     eventually([&] { return runtime.render(128, output, written, consumed, cleanupReceipt) && written != 0; },
                "emit active voice cleanup");
@@ -4566,7 +4679,7 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
             "failed continuation releases existing note without new note-on");
     runtime.acknowledgeProcessed(initialReceipt);
     require(!runtime.shutdownReady() &&
-            !commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid(),
+            commands.executeJson(R"({"type":"getPlaybackStatus"})")["warnings"].size() == 1,
             "stale acknowledgement does not complete cleanup");
     std::uint64_t blockedReceipt = 0;
     require(!runtime.render(128, output, written, consumed, blockedReceipt),
@@ -4574,9 +4687,9 @@ void releaseActiveVoiceAfterFailure(HummingbirdProfile profile)
     runtime.acknowledgeProcessed(cleanupReceipt);
     eventually([&] {
         processedRender(runtime, 128, output, written, consumed);
-        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["lastError"].isVoid();
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped";
     },
-               "failure clears after cleanup");
+               "stop cleanup settles after recoverable warning");
     require(processedRender(runtime, 128, output, written, consumed) && written == 0 && consumed == 128,
             "PCM timeline continues after failure cleanup");
 }
@@ -4711,11 +4824,15 @@ void failedSkipKeepsConfirmedPosition(HummingbirdProfile profile, bool skipWhile
         release = true;
     }
     cv.notify_all();
-    eventually([&] { return !runtime.lastError().empty(); }, "skipped plan fails");
-    const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(status["lastError"]["code"] == "UnsupportedNotation" &&
-            status["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
-            status["position"]["beatOffset"] == "1/750", "failed skip preserves processed position");
+    juce::var status;
+    eventually([&] {
+        status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["warnings"].isArray() && status["warnings"].size() == 1;
+    }, "skipped plan records unsupported event warning");
+    require(status["lastError"].isVoid() && status["state"] == "Playing" &&
+            status["warnings"][0]["code"] == "UnsupportedNotation" &&
+            status["warnings"][0]["position"]["measureId"] == juce::String(measures.inserted[1].id),
+            "skipping an unsupported event remains nonfatal and identifies its target");
 }
 
 void pausedSkipReportsTarget(HummingbirdProfile profile)
@@ -4785,12 +4902,12 @@ void pausedSkipReportsTarget(HummingbirdProfile profile)
         processedRender(runtime, 128, output, written, consumed);
         for (std::size_t i = 0; i < written; ++i)
             require(output[i].message != MidiMessage::noteOn, "failed paused seek emits no new notes");
-        return !runtime.lastError().empty();
-    }, "unsupported paused target fails after seek");
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["warnings"].size() == 1;
+    }, "unsupported paused target is warned after seek");
     const auto failed = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(failed["state"] == "Stopped" && failed["lastError"]["code"] == "UnsupportedNotation" &&
-            failed["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
-            failed["position"]["beatOffset"] == "1/750", "failed seek retains last processed position");
+    require(failed["state"] == "Paused" && failed["lastError"].isVoid() &&
+            failed["warnings"][0]["position"]["measureId"] == juce::String(measures.inserted[1].id),
+            "paused seek skips the unsupported event without a fatal error");
 }
 
 void waitingRewindStartsImmediately(const HummingbirdProfile& profile)
@@ -5172,11 +5289,12 @@ void stoppedInFlightBlockKeepsHistory(HummingbirdProfile profile)
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                  measures.inserted[1].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
             "restart at unsupported note");
-    eventually([&] { return !runtime.lastError().empty(); }, "restart fails");
+    eventually([&] {
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["warnings"].size() == 1;
+    }, "restart records unsupported event warning");
     const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
-    require(status["lastError"]["code"] == "UnsupportedNotation" &&
-            status["position"]["measureId"] == juce::String(measures.inserted[0].id) &&
-            status["position"]["beatOffset"] == "1/750", "processed history survives skip and stop");
+    require(status["lastError"].isVoid() && status["warnings"][0]["position"]["measureId"] ==
+            juce::String(measures.inserted[1].id), "restart warning preserves its source position");
 }
 
 void staleReceiptCannotRewindAfterSkip(const HummingbirdProfile& profile)
@@ -5259,7 +5377,8 @@ void playbackStoredDataFailure(const HummingbirdProfile& profile, int mode)
         {
             blob.clear();
             const std::array<std::string, 6> fields{"4/4", mode == 1 ? "bad" : "0/1",
-                                                   mode == 2 ? "bad" : "1/1", "singleNote", "F1", "normal"};
+                                                   mode == 2 || mode == 3 ? "bad" : "1/1", "singleNote",
+                                                   mode == 3 ? "Z9" : "F1", "normal"};
             for (const auto& value : fields)
             {
                 const auto size = static_cast<std::uint64_t>(value.size());
@@ -5446,6 +5565,12 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--cross-measure-connections")
+    {
+        crossMeasureConnections();
+        approvedPlayKeysAndTrillRoundTrip();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--delete-played")
     {
         playedDeletionRejectsHeldConflict(profile, 0);
@@ -5961,6 +6086,7 @@ int main(int argc, char** argv) try
     playbackStoredDataFailure(profile, 0);
     playbackStoredDataFailure(profile, 1);
     playbackStoredDataFailure(profile, 2);
+    playbackStoredDataFailure(profile, 3);
     hostFailureLatches(profile, false);
     hostFailureLatches(profile, true);
 }

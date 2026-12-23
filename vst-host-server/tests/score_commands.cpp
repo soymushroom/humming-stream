@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <string>
 #include <thread>
 
 using namespace humming;
@@ -53,9 +54,190 @@ public:
     std::size_t skipCount = 0;
 };
 
-int main()
+int main(int argc, char** argv)
 {
+    {
+        NotationCapabilities fxCapabilities;
+        fxCapabilities.fx["harmonicsFx"].insert("35");
+        ScoreStream fxStream(":memory:", fxCapabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands fxApi(fxStream, fxCapabilities, stopped, nullptr, true);
+        fxApi.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto written = fxApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"35","articulation":"harmonicsFx","velocity":83}]}]}]})");
+        const auto measureId = written["inserted"][0]["id"].toString().toStdString();
+        const auto read = fxApi.executeJson(R"({"type":"getMeasure","measureId":")" + measureId + R"("})");
+        require(read["measure"]["notes"][0]["kind"] == "fx" &&
+                read["measure"]["notes"][0]["notation"] == "35" &&
+                read["measure"]["notes"][0]["articulation"] == "harmonicsFx" &&
+                static_cast<int>(read["measure"]["notes"][0]["velocity"]) == 83,
+                "score API persists and reads FX kind, numeric notation, articulation, and velocity");
+        const auto rejected = fxApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"36","articulation":"harmonicsFx"}]}]}]})");
+        require(rejected["error"]["code"] == "UnsupportedNotation" && fxStream.revision() == 1,
+                "score API rejects an unmapped FX combination atomically");
+        const auto feature = fxApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(feature["fx"]["harmonicsFx"][0] == "35",
+                "score API advertises profile-backed FX combinations");
+        McpAdapter fxMcp(fxApi);
+        const auto mcpReply = fxMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"fx","notation":"35","articulation":"harmonicsFx"}]}]}]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*mcpReply)["result"]["content"][0]["text"].toString());
+        require(mcpPayload["inserted"][0]["notes"][0]["kind"] == "fx" &&
+                mcpPayload["inserted"][0]["notes"][0]["notation"] == "35",
+                "MCP persists and returns FX notation through the shared score API");
+
+        const HummingbirdMidi bundled(loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH));
+        const auto bundledCapabilities = bundled.capabilities();
+        ScoreStream harmonicsStream(":memory:", bundledCapabilities);
+        FakePlayback harmonicsPlayback;
+        harmonicsPlayback.state = "Stopped";
+        ScoreCommands harmonicsApi(harmonicsStream, bundledCapabilities, harmonicsPlayback, nullptr, true);
+        harmonicsApi.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto harmonicsFeatures =
+            harmonicsApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        require(harmonicsFeatures["singleNoteArticulationRanges"]["naturalHarmonics"]["min"] == "E3" &&
+                harmonicsFeatures["singleNoteArticulationRanges"]["naturalHarmonics"]["max"] == "A6",
+                "score capabilities report the Natural Harmonics label range");
+        const auto naturalHarmonics = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"A6","articulation":"naturalHarmonics"}]}]}]})");
+        require(naturalHarmonics["error"].isVoid(),
+                "score API accepts Natural Harmonics as a single-note articulation");
+        const auto naturalHarmonicsMeasureId =
+            naturalHarmonics["inserted"][0]["id"].toString().toStdString();
+        const auto naturalHarmonicsMeasure = harmonicsApi.executeJson(
+            R"({"type":"getMeasure","measureId":")" + naturalHarmonicsMeasureId + R"("})");
+        require(naturalHarmonicsMeasure["measure"]["notes"][0]["kind"] == "singleNote" &&
+                naturalHarmonicsMeasure["measure"]["notes"][0]["notation"] == "A6" &&
+                naturalHarmonicsMeasure["measure"]["notes"][0]["articulation"] == "naturalHarmonics",
+                "score API persists and reads Natural Harmonics using note-label notation");
+        const auto outsideHarmonicsRange = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"naturalHarmonics"}]}]}]})");
+        require(outsideHarmonicsRange["error"]["code"] == "UnsupportedNotation" &&
+                harmonicsStream.revision() == 1,
+                "score API rejects Natural Harmonics beyond A6 without changing the score");
+        const auto ordinaryHighNote = harmonicsApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C7","articulation":"normal"}]}]}]})");
+        require(ordinaryHighNote["error"].isVoid(),
+                "Natural Harmonics range does not restrict ordinary single notes");
+        McpAdapter harmonicsMcp(harmonicsApi);
+        const auto harmonicsMcpCapabilities = harmonicsMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"getNotationCapabilities","arguments":{}}})");
+        const auto harmonicsMcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*harmonicsMcpCapabilities)["result"]["content"][0]["text"].toString());
+        require(harmonicsMcpPayload["singleNoteArticulationRanges"]["naturalHarmonics"]["max"] == "A6",
+                "MCP capabilities preserve the constrained Natural Harmonics range");
+
+        const auto toolsReply = fxMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":10,"method":"tools/list"})");
+        const auto toolsJson = juce::JSON::parse(*toolsReply);
+        const auto tools = toolsJson["result"]["tools"].getArray();
+        require(tools != nullptr, "MCP returns its tool list");
+        for (const auto* toolName : {"applyScoreBatch", "applyScoreTempoBatch"})
+        {
+            const auto tool = std::find_if(tools->begin(), tools->end(), [toolName](const auto& item) {
+                return item["name"] == toolName;
+            });
+            require(tool != tools->end(), "MCP lists both score mutation tools");
+            const auto noteSchema = (*tool)["inputSchema"]["$defs"]["measure"]["properties"]
+                ["notes"]["items"];
+            const auto variants = noteSchema["oneOf"].getArray();
+            const auto fxVariant = std::find_if(variants->begin(), variants->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "fx";
+            });
+            const auto singleNoteVariant = std::find_if(variants->begin(), variants->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "singleNote";
+            });
+            require(fxVariant != variants->end() &&
+                    (*fxVariant)["properties"]["notation"]["pattern"] == "^[0-9]+$" &&
+                    (*fxVariant)["properties"]["articulation"]["enum"].isArray() &&
+                    std::find_if((*fxVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "noiseFx"; }) !=
+                        (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end() &&
+                    std::find_if((*fxVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "brushStrokeFx"; }) ==
+                        (*fxVariant)["properties"]["articulation"]["enum"].getArray()->end() &&
+                    (*fxVariant)["not"]["required"][0] == "shape",
+                    "MCP exposes the canonical FX names with numeric notation and no chord shape");
+            require(singleNoteVariant != variants->end() &&
+                    std::find_if((*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->begin(),
+                                 (*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                                 [](const auto& value) { return value == "naturalHarmonics"; }) !=
+                        (*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->end(),
+                    "MCP exposes Natural Harmonics as a single-note articulation");
+        }
+    }
+    if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;
+
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
+    {
+        HummingbirdProfile profile;
+        profile.channel = 1;
+        profile.velocity = 100;
+        profile.singleInstrumentKey = 40;
+        profile.autoSustainOff = 127;
+        profile.stageGap = std::chrono::milliseconds(1);
+        profile.singleNoteMappings = {{"C4", 60}, {"D4", 62}, {"E4", 64}, {"F4", 65}};
+        profile.singleNoteArticulations = {"legatoSlide", "hammerOn", "pullOff"};
+        const HummingbirdMidi converter(profile);
+        const auto legacyCapabilities = converter.capabilities();
+        ScoreStream legacyStream(":memory:", legacyCapabilities);
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands legacyApi(legacyStream, legacyCapabilities, stopped, nullptr, true);
+        legacyApi.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+            validateScoreSchedule(bpm, next, converter, legacyCapabilities, 48000, std::nullopt, "0/1", {});
+        });
+        const auto added = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"9/2","kind":"singleNote","notation":"C4"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"D4","connectedBy":"slide"},{"beatOffset":"1/1","duration":"3/2","kind":"singleNote","notation":"E4","connectedBy":"hammerOn"},{"beatOffset":"2/1","duration":"1/2","kind":"singleNote","notation":"F4","connectedBy":"pullOff"}]}]}]})");
+        require(!added.getDynamicObject()->hasProperty("error"),
+                "legacy single-note connections are accepted");
+        const auto id = added["inserted"][1]["id"].toString().toStdString();
+        const auto read = legacyApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})");
+        const auto& notes = *read["measure"]["notes"].getArray();
+        require(notes[0]["articulation"] == "legatoSlide" &&
+                notes[1]["articulation"] == "hammerOn" &&
+                notes[2]["articulation"] == "pullOff" &&
+                !notes[0].getDynamicObject()->hasProperty("connectedBy"),
+                "legacy connections read back as canonical articulation fields");
+        const auto advertised = legacyApi.executeJson(R"({"type":"getNotationCapabilities"})");
+        const auto* articulationArray = advertised["articulations"].getArray();
+        const auto advertises = [&](const char* value) {
+            return articulationArray && std::any_of(
+                articulationArray->begin(), articulationArray->end(),
+                [&](const auto& entry) { return entry == value; });
+        };
+        require(advertises("legatoSlide") && advertises("hammerOn") && advertises("pullOff"),
+                "notation capabilities advertise supported single-note connections");
+        require(legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","connectedBy":"slide"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"chord","notation":"C","articulation":"strumDown","connectedBy":"slide"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","connectedBy":"vibrato"}]}]}]})")["error"]["code"] == "InvalidArgument" &&
+                legacyStream.revision() == 1,
+                "ambiguous and non-single-note legacy connections are rejected");
+        const auto firstNoteConnection = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"legatoSlide"}]}]}]})");
+        const auto nonOverlappingConnection = legacyApi.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"D4","articulation":"hammerOn"}]}]}]})");
+        require(firstNoteConnection["error"]["code"] == "InvalidScore" &&
+                nonOverlappingConnection["error"]["code"] == "InvalidScore" &&
+                legacyStream.revision() == 1,
+                "connections without an adjacent overlapping predecessor are rejected atomically");
+        McpAdapter legacyMcp(legacyApi);
+        const auto answer = legacyMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"C4"},{"beatOffset":"1/1","duration":"1/2","kind":"singleNote","notation":"D4","connectedBy":"slide"}]}]}]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*answer)["result"]["content"][0]["text"].toString());
+        require(!static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
+                mcpPayload["inserted"][0]["notes"][1]["articulation"] == "legatoSlide",
+                "MCP accepts the same legacy connection and returns canonical notation");
+    }
     {
         ScoreStream memoStream(":memory:", capabilities);
         FakePlayback stopped;
@@ -707,6 +889,10 @@ articulations:
             static_cast<int>(velocitySchema["minimum"]) == 1 &&
             static_cast<int>(velocitySchema["maximum"]) == 127,
             "MCP schema constrains optional event velocity");
+    const auto connectedBySchema = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
+        ["notes"]["items"]["properties"]["connectedBy"]["enum"];
+    require(connectedBySchema.isArray() && connectedBySchema.getArray()->size() == 3,
+            "MCP input schema accepts only the three legacy connection values");
     const auto requiredFields = (*applyTool)["inputSchema"]["$defs"]["measure"]["properties"]
         ["notes"]["items"]["required"].getArray();
     require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {
@@ -719,10 +905,22 @@ articulations:
         const auto fields = schema["required"].getArray();
         require(kinds && std::any_of(kinds->begin(), kinds->end(), [](const auto& item) {
             return item == "playKey";
+        }) && std::any_of(kinds->begin(), kinds->end(), [](const auto& item) {
+            return item == "fx";
         }) && fields && std::none_of(fields->begin(), fields->end(), [](const auto& item) {
             return item == "articulation";
-        }) && schema["properties"]["shape"]["type"] == "string" && schema["oneOf"].isArray(),
+        }) && schema["properties"]["shape"]["type"] == "string" &&
+              schema["oneOf"].isArray() && schema["oneOf"].getArray()->size() == 4,
                 "MCP advertises kind-specific score events");
+        const auto fxVariant = std::find_if(schema["oneOf"].getArray()->begin(),
+            schema["oneOf"].getArray()->end(), [](const auto& item) {
+                return item["properties"]["kind"]["const"] == "fx";
+            });
+        require(fxVariant != schema["oneOf"].getArray()->end() &&
+                (*fxVariant)["properties"]["notation"]["pattern"] == "^[0-9]+$" &&
+                (*fxVariant)["properties"]["articulation"]["enum"].isArray() &&
+                (*fxVariant)["not"]["required"][0] == "shape",
+                "MCP requires numeric FX notation and forbids chord shape");
     }
     const auto memoSchema = (*applyTool)["inputSchema"]["properties"]["memo"];
     const auto applyRequired = (*applyTool)["inputSchema"]["required"].getArray();

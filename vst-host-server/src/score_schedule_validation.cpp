@@ -144,7 +144,8 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                            const HummingbirdMidi& converter, const NotationCapabilities& capabilities,
                            std::int64_t sampleRate, const std::optional<ScorePosition>& start,
                            const std::string& samplePhase,
-                           const std::vector<SoundingValidationVoice>& sounding)
+                           const std::vector<SoundingValidationVoice>& sounding,
+                           bool skipRecoverableEvents)
 {
     if (sampleRate <= 0) throw ScoreError("PlaybackLimitReached", "invalid sample rate");
     auto bpm = defaultBpm;
@@ -153,7 +154,15 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
     auto scoreBeat = zero();
     auto measureStart = zero();
     std::optional<BeatFraction> rangeOrigin;
-    struct PreviousNote { BeatFraction elapsed; ValidationError detail; bool hasSelection; };
+    struct PreviousNote
+    {
+        BeatFraction elapsed;
+        ValidationError detail;
+        bool hasSelection;
+        BeatFraction onsetBeat;
+        BeatFraction endBeat;
+        std::string kind;
+    };
     std::optional<PreviousNote> previous;
     struct Voice
     {
@@ -224,6 +233,15 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                     compareOffsets(measure.data.notes[*error.noteIndex].beatOffset, start->beatOffset) < 0;
             });
         }
+        std::vector<bool> skippedNotes(measure.data.notes.size());
+        if (skipRecoverableEvents && !candidate->operationIndex)
+        {
+            std::erase_if(errors, [&](const ValidationError& error) {
+                if (!error.noteIndex || *error.noteIndex >= measure.data.notes.size()) return false;
+                skippedNotes[*error.noteIndex] = true;
+                return true;
+            });
+        }
         if (!errors.empty())
         {
             for (auto& error : errors)
@@ -250,8 +268,9 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         std::vector<Event> events;
         events.reserve(measure.data.notes.size() + candidate->tempoPoints.size());
         for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
-            if (!start || measure.id != start->measureId ||
-                compareOffsets(measure.data.notes[i].beatOffset, start->beatOffset) >= 0)
+            if (!skippedNotes[i] &&
+                (!start || measure.id != start->measureId ||
+                 compareOffsets(measure.data.notes[i].beatOffset, start->beatOffset) >= 0))
                 events.push_back({measure.data.notes[i].beatOffset, i, false});
         for (std::size_t i = 0; i < candidate->tempoPoints.size(); ++i)
         {
@@ -289,8 +308,24 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 perBeat = samplesPerBeat(sampleRate, bpm);
                 continue;
             }
+            const auto& scoreNote = measure.data.notes[event.index];
+            if (singleNoteConnectionArticulation(scoreNote.articulation) &&
+                (!previous || previous->kind != "singleNote" ||
+                 scoreBeat <= previous->onsetBeat || previous->endBeat <= scoreBeat))
+            {
+                ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index,
+                                       "connection requires an adjacent overlapping single note",
+                                       event.offset, candidate->operationIndex, candidate->measureIndex};
+                if (candidate->operationIndex)
+                {
+                    detail.measureId.clear();
+                    detail.operationIndex = candidate->operationIndex;
+                    detail.measureIndex = candidate->measureIndex;
+                }
+                throw ScoreError("InvalidScore", "ambiguous or invalid single-note connection", {detail});
+            }
             const auto onset = rounded(rangeOrigin ? elapsed - *rangeOrigin : elapsed);
-            const auto actions = converter.convert(measure.data.notes[event.index]);
+            const auto actions = converter.convert(scoreNote);
             ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index, "",
                                    event.offset, candidate->operationIndex, candidate->measureIndex};
             std::int64_t first = 0;
@@ -417,7 +452,8 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             voices[(trigger->channel - 1) * 128 + trigger->number] =
                 Voice{scoreBeat + BeatFraction::parse(measure.data.notes[event.index].duration), onset, std::nullopt,
                       elapsed, std::nullopt, detail, measure.id};
-            previous = PreviousNote{elapsed, std::move(detail), hasSelection};
+            previous = PreviousNote{elapsed, std::move(detail), hasSelection, scoreBeat,
+                                    scoreBeat + BeatFraction::parse(scoreNote.duration), scoreNote.kind};
         }
         const auto end = BeatFraction::parse(measure.data.timeSignature) *
             BeatFraction(Integer(4), Integer(1));

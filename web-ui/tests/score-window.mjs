@@ -107,6 +107,7 @@ server.on("connection", (socket) =>
         position: state.position,
         revision: state.revision,
         lastError: null,
+        warnings: [],
       };
     } else if (command.type === "startPlayback") {
       state.playback = "Playing";

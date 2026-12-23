@@ -69,6 +69,7 @@ server.on("connection", (socket) =>
         position: state.position,
         revision: state.revision,
         lastError: null,
+        warnings: [],
       };
     } else if (command.type === "seekPlayback") {
       state.position = command.position;

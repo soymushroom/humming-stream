@@ -102,9 +102,9 @@ WebSocketの既定接続先は `ws://127.0.0.1:8765` です。認証はなく、
 
 - Score UIは譜面表示、再生制御とPCM受信を行い、譜面編集、テンポ変更や直接MIDI送信は行いません。UIを開いただけでは音は出ません。
 - [Web Audioレシーバー](web-audio/README.md)はAudioWorklet対応ブラウザーと48 kHzのAudioContextを必要とし、PCM購読は一つに限られます。利用できない場合も譜面操作は継続できます。
-- 同梱profileは単音のNormal Keyラベル `E3` から `C7` と `normal` のみを公開します。ラベルは入力キーの識別子であり、実音高やオクターブの保証ではありません。コードmapとストラム奏法は未公開です。スケジュール上の重なりは音響的な同時発音を保証しません。
+- 同梱profileが公開する記譜は `getNotationCapabilities` で確認できます。単音はNormal Keyラベル `E3` から `C7` の`normal`に加え、`legatoSlide`・`hammerOn`・`pullOff`・`trill`（同範囲）と、`naturalHarmonics`（`E3`〜`A6`）を受け付けます。`fx`は`harmonicsFx`・`percussionFx`・`glissFx`・`noiseFx`の承認済み範囲、`playKey`は`fingerReleaseFretNoise`・`glissDown`・`fretPositionChangeNoise`・`pickingNoise`・`mutedBrush`、`chord`はprofileが定義するコード・シェイプ・奏法の組合せのみ受け付けます。範囲外と未対応の組合せは拒否されます。ラベルは入力キーの識別子であり、実音高やオクターブの保証ではありません。アフタータッチを使う奏法（ビブラート等）と同音リピートは未対応です。スケジュール上の重なりは音響的な同時発音を保証しません。
 - 科学的音高、識別なし、未知規約の旧DBは読み取れますが、単音の書き込みと再生を拒否します。自動変換せず、新しい単音譜面には別の新規projectを使ってください。[単音記法切替手順](docs/score-notation-cutover.md)を参照してください。
-- コマンドの受理は発音成功を保証しません。`getPlaybackStatus` の `lastError` を確認し、失敗時は明示停止と原因の修正を行ってください。プラグインの設定や実音をホストが自動検証することはありません。
+- コマンドの受理は発音成功を保証しません。`getPlaybackStatus` の致命的な `lastError` は停止と原因修正が必要ですが、回復可能な `warnings` は該当イベントを飛ばして再生を継続した履歴です。プラグインの設定や実音をホストが自動検証することはありません。
 - 仮想MIDIケーブルや仮想オーディオデバイスは使いません。実機を使う前に専用コピーで設定と出力を確認してください。
 
 開発・score-onlyサーバー・テストは[開発手順](docs/development.md)、過去の限定的な実機・合成検証は[検証記録](docs/verification/README.md)を参照してください。過去の結果は現在の環境や公開音域全体の成功を示しません。

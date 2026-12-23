@@ -17,15 +17,16 @@ import {
   SkipForward,
 } from "lucide-react";
 import {
-  articulationMark,
   advanceContinuations,
   beatsPerMeasure,
   noteSegments,
+  noteKindPresentation,
   pitchLane,
   ratio,
   type Measure,
   type MeasureNote,
   type MeasureSummary,
+  type PlaybackError,
   type PlaybackPosition,
   type PlaybackStatus,
 } from "./model";
@@ -38,6 +39,15 @@ declare global {
 
 function errorPositionLabel(position: PlaybackPosition): string {
   return `${position.measureId} · ${position.beatOffset}`;
+}
+
+function formatIssueDetails(details: PlaybackError["details"]): string {
+  return details
+    .map(
+      (detail) =>
+        `${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason}`,
+    )
+    .join(" ");
 }
 
 const MEASURE_WIDTH = 228;
@@ -74,6 +84,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const playbackUnavailableRef = useRef(false);
+  const seenPlaybackWarnings = useRef(new Set<number>());
 
   useEffect(() => {
     const pcm = new PcmClient({
@@ -116,12 +127,7 @@ function App() {
     const position = playbackError.position
       ? ` 失敗位置 ${errorPositionLabel(playbackError.position)}`
       : "";
-    const details = playbackError.details
-      .map(
-        (detail) =>
-          `${detail.measureId}${detail.noteIndex === undefined ? "" : ` #${detail.noteIndex}`}: ${detail.reason}`,
-      )
-      .join(" ");
+    const details = formatIssueDetails(playbackError.details);
     toast({
       type: "error",
       body: `${playbackError.code}: ${playbackError.message}${position} ${details} 停止で確認し、原因を修正してください。`,
@@ -129,6 +135,26 @@ function App() {
       autoHideDuration: 4000,
     });
   }, [playbackError, toast]);
+  useEffect(() => {
+    const warnings = status?.warnings ?? [];
+    if (warnings.length === 0) {
+      seenPlaybackWarnings.current.clear();
+      return;
+    }
+    const unseen = warnings.filter((warning) => !seenPlaybackWarnings.current.has(warning.id));
+    seenPlaybackWarnings.current.clear();
+    for (const warning of warnings) seenPlaybackWarnings.current.add(warning.id);
+    for (const warning of unseen) {
+      const position = ` ${errorPositionLabel(warning.position)}`;
+      const details = formatIssueDetails(warning.details);
+      toast({
+        type: "info",
+        body: `警告 ${warning.code}: ${warning.message}${position} ${details} 該当イベントをスキップして再生を継続しました。`,
+        isAutoHide: true,
+        autoHideDuration: 4000,
+      });
+    }
+  }, [status?.warnings, toast]);
   useEffect(() => {
     if (pcmState.state === "error") setError(pcmState.message ?? "音声開始に失敗しました");
   }, [pcmState]);
@@ -155,7 +181,8 @@ function App() {
         current.revision === response.revision &&
         current.position?.measureId === response.position?.measureId &&
         current.position?.beatOffset === response.position?.beatOffset &&
-        JSON.stringify(current.lastError) === JSON.stringify(response.lastError)
+        JSON.stringify(current.lastError) === JSON.stringify(response.lastError) &&
+        JSON.stringify(current.warnings) === JSON.stringify(response.warnings)
       ) {
         return current;
       }
@@ -640,32 +667,25 @@ function App() {
                           </div>
                           {segments.map((segment, noteIndex) => {
                             const { note } = segment;
-                            const mark =
-                              note.kind === "chord"
-                                ? articulationMark(note.articulation ?? "")
-                                : "";
-                            const label = segment.continuesFromPrevious
-                              ? ""
-                              : note.kind === "chord"
-                                ? `${note.notation}${note.shape ? ` ${note.shape}` : ""}`
-                                : note.notation;
-                            const lane = note.kind === "singleNote" ? pitchLane(note.notation) : 50;
+                            const presentation = noteKindPresentation(note);
+                            const label = segment.continuesFromPrevious ? "" : presentation.label;
+                            const lane = presentation.lane ?? pitchLane(note.notation);
                             return (
                               <div
-                                className={`note absolute z-10 flex h-5 min-w-[5px] items-center overflow-hidden border px-1 text-[10px] whitespace-nowrap ${note.kind === "singleNote" ? "single-note border-blue-ring bg-blue-subtle text-primary" : "chord-note border-border-strong bg-accent-bg text-on-accent"} ${segment.continuesFromPrevious ? "continues-in border-l-0" : ""} ${segment.continuesToNext ? "continues-out border-r-0" : ""}`}
+                                className={`note absolute z-10 flex h-5 min-w-[5px] items-center overflow-hidden border px-1 text-[10px] whitespace-nowrap ${presentation.className} ${segment.continuesFromPrevious ? "continues-in border-l-0" : ""} ${segment.continuesToNext ? "continues-out border-r-0" : ""}`}
                                 data-continues-from-previous={segment.continuesFromPrevious}
                                 data-continues-to-next={segment.continuesToNext}
                                 key={`${index}-${noteIndex}-${note.beatOffset}-${note.notation}`}
                                 style={{
                                   left: `${segment.left}%`,
                                   width: `${segment.width}%`,
-                                  top: note.kind === "singleNote" ? `${lane}%` : "46%",
+                                  top: `${lane}%`,
                                 }}
-                                aria-label={`${note.kind === "chord" ? "コード" : note.kind === "singleNote" ? "単音" : "Play Key"} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
+                                aria-label={`${presentation.kindLabel} ${note.notation}${note.shape ? ` ${note.shape}` : ""}${segment.continuesFromPrevious ? " 継続" : ""}`}
                               >
-                                {!segment.continuesFromPrevious && mark && (
+                                {!segment.continuesFromPrevious && presentation.mark && (
                                   <span className="note-mark" aria-hidden="true">
-                                    {mark}
+                                    {presentation.mark}
                                   </span>
                                 )}
                                 {label}

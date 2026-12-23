@@ -12,6 +12,16 @@ struct PlaybackStatus
     std::string state;
     std::optional<ScorePosition> position;
     std::optional<ScoreError> lastError;
+    struct Warning
+    {
+        std::uint64_t id;
+        std::string code;
+        std::string message;
+        std::int64_t revision;
+        ScorePosition position;
+        std::vector<ValidationError> details;
+    };
+    std::vector<Warning> warnings;
 };
 
 struct PlaybackLease

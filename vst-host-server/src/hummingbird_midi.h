@@ -20,6 +20,18 @@ struct ChordAction
     std::optional<int> normalKey;
 };
 
+struct FxAction
+{
+    int selectionKey = -1;
+    std::map<std::string, int> noteMappings;
+};
+
+struct SingleNoteArticulationAction
+{
+    int selectionKey = -1;
+    std::map<std::string, int> noteMappings;
+};
+
 // Values are supplied explicitly; this type does not imply hardware verification.
 struct HummingbirdProfile
 {
@@ -35,6 +47,8 @@ struct HummingbirdProfile
     std::map<std::string, ChordAction> chordActions;
     std::map<std::string, int> strumKeys;
     std::map<std::string, int> singleNoteMappings;
+    std::set<std::string> singleNoteArticulations;
+    std::map<std::string, int> singleNoteArticulationSelectionKeys;
     // Zero uses stageGap for profiles constructed in code.
     std::chrono::microseconds chordStageGap{};
     std::map<std::string, int> chordShapeKeys;
@@ -42,6 +56,8 @@ struct HummingbirdProfile
     std::map<std::string, std::set<std::string>> chordAllowedShapes;
     std::map<std::string, std::set<std::string>> chordAllowedArticulations;
     std::map<std::string, std::map<std::string, std::set<std::string>>> chordAllowedShapeArticulations;
+    std::map<std::string, FxAction> fxMappings;
+    std::map<std::string, SingleNoteArticulationAction> singleNoteArticulationMappings;
 };
 
 enum class MidiMessage { noteOn, noteOff, controlChange };
