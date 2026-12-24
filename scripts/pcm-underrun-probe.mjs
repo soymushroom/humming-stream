@@ -21,7 +21,8 @@ const recoveryFrames = 2048;
 const project = path.join(outDir, "project");
 mkdirSync(project, { recursive: true });
 for (const name of ["hummingbird_state.bin", "score_stream.db"])
-  if (existsSync(path.join(source, name))) copyFileSync(path.join(source, name), path.join(project, name));
+  if (existsSync(path.join(source, name)))
+    copyFileSync(path.join(source, name), path.join(project, name));
 
 const host = spawn(
   hostExe,
@@ -58,7 +59,11 @@ try {
   });
   socket.on("message", (data, binary) => {
     if (binary)
-      arrivals.push({ t: process.hrtime.bigint(), position: Number(data.readBigUInt64LE()), samples: Buffer.from(data.subarray(8)) });
+      arrivals.push({
+        t: process.hrtime.bigint(),
+        position: Number(data.readBigUInt64LE()),
+        samples: Buffer.from(data.subarray(8)),
+      });
   });
   const request = (command) =>
     new Promise((resolve, reject) => {
@@ -83,7 +88,13 @@ try {
     const fromOrdinal = Math.max(1, listed.totalCount - lastMeasures + 1);
     const tail = await request({ type: "listMeasures", fromOrdinal, limit: 1, summaryOnly: true });
     first = tail.measures?.[0] ?? first;
-    console.log(JSON.stringify({ totalCount: listed.totalCount, startOrdinal: first.ordinal, memo: first.memo }));
+    console.log(
+      JSON.stringify({
+        totalCount: listed.totalCount,
+        startOrdinal: first.ordinal,
+        memo: first.memo,
+      }),
+    );
   }
   if (!first) throw Error("project has no measures: " + JSON.stringify(listed).slice(0, 300));
   const subscription = await request({ type: "subscribePcm" });
@@ -92,7 +103,10 @@ try {
   const started = process.hrtime.bigint();
   const start = process.env.PROBE_NO_PLAY
     ? "not started"
-    : await request({ type: "startPlayback", position: { measureId: first.id, beatOffset: "0/1" } });
+    : await request({
+        type: "startPlayback",
+        position: { measureId: first.id, beatOffset: "0/1" },
+      });
   const states = [];
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end) {
@@ -120,7 +134,8 @@ try {
     const due = play0 + BigInt(Math.round(((a.position - base) / rate) * 1e9));
     lateMs.push(Number(a.t - due) / 1e6);
   }
-  for (let i = 1; i < arrivals.length; i++) gaps.push(Number(arrivals[i].t - arrivals[i - 1].t) / 1e6);
+  for (let i = 1; i < arrivals.length; i++)
+    gaps.push(Number(arrivals[i].t - arrivals[i - 1].t) / 1e6);
   const sorted = [...gaps].sort((x, y) => x - y);
   const pct = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
   const wallS = Number(arrivals.at(-1).t - arrivals[0].t) / 1e9;
@@ -140,7 +155,13 @@ try {
     finalState: status.state,
     startOk: start,
   };
-  writeFileSync(path.join(outDir, "arrivals.csv"), "position,arrivalMs,lateMs\n" + arrivals.map((a, i) => `${a.position},${Number(a.t - started) / 1e6},${lateMs[i]}`).join("\n"));
+  writeFileSync(
+    path.join(outDir, "arrivals.csv"),
+    "position,arrivalMs,lateMs\n" +
+      arrivals
+        .map((a, i) => `${a.position},${Number(a.t - started) / 1e6},${lateMs[i]}`)
+        .join("\n"),
+  );
 
   // clean.wav is what the host produced; heard.wav is what the receiver would play:
   // frames that arrive after their playback time are lost and replaced by silence.
@@ -153,12 +174,15 @@ try {
     const offset = (a.position - base) * 2;
     clean.set(samples, offset);
     const lost = Math.min(block, Math.max(0, Math.ceil((lateMs[i] / 1000) * rate)));
-    if (lost > 0) glitches.push({ atSeconds: (a.position - base) / rate, lostMs: (lost / rate) * 1000 });
+    if (lost > 0)
+      glitches.push({ atSeconds: (a.position - base) / rate, lostMs: (lost / rate) * 1000 });
     heard.set(samples.subarray(lost * 2), offset + lost * 2);
   });
   const wav = (file, data) => {
     const pcm = Buffer.alloc(data.length * 2);
-    data.forEach((v, i) => pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), i * 2));
+    data.forEach((v, i) =>
+      pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), i * 2),
+    );
     const head = Buffer.alloc(44);
     head.write("RIFF", 0);
     head.writeUInt32LE(36 + pcm.length, 4);
