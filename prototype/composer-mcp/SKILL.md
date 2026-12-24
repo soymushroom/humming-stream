@@ -17,7 +17,9 @@ Write these down in your own words; the piece is done when each has an answer:
 
 - **Mood and key**: one sentence, from the request.
 - **Progression**: one chord per beat-group, with a role for every 4 measures (state, move, answer, resolve). Delay the resolution; speed up chord motion only just before the cadence.
-- **Theme**: one short rhythmic idea (for example "two short notes up, two long notes sing"). Reuse its rhythm; change its pitches to fit each chord.
+- **Theme**: one short rhythmic idea (for example "two short notes up, two long notes sing"). Keep its identity, but state it in four forms across the piece: the plain form, a shifted form (starts an eighth early or late), a shortened form (drops or merges a note), and an answer form (the same shape with its long note moved). Pitches always follow the current chord.
+- **Rhythm arc**: give each 4-measure role its own density. State is sparse, move adds notes and off-beat accents, the peak is the busiest, the ending thins out. Within a role, vary which beat the chord lands on and where the rests are. Fix the anchors so the variety stays coherent: the first measure of each role starts on the downbeat, and every measure still has one beat where the theme or the chord is clearly heard.
+- **Harmonic rhythm**: most measures hold one chord for the whole measure, some change at the half measure, and the measure before a role change may carry a passing or turnaround chord. Use one chord from outside the key on purpose, once.
 - **Peak**: one measure holds the highest note.
 - **Ending**: close on a theme fragment and a long chord, with room for the sound to ring.
 
@@ -34,7 +36,8 @@ Compose measure by measure as JSON for `appendMeasures`.
 
 - Long melody notes sit on chord tones or tensions, so a chord change is audible from the melody alone.
 - Chords ring: hold low-string chords for most of a measure and layer high strings above.
-- Cutting (muted strums) belongs where the arrangement needs groove: under long melody notes and in answer measures.
+- Cutting (muted strums) belongs where the arrangement needs groove: under long melody notes and in answer measures. Move it around: on the offbeat in some measures, a single accent in others, and none in the sparse ones.
+- Melody timing: mix long, short, and rest-led entries. Put one anticipation (a note just before the chord change) in each move or answer role, and leave a breath before the peak.
 - Percussive hits and FX fill gaps in the melody.
 
 ## 4. Validate, repair, append
@@ -52,6 +55,8 @@ Before step 4.3, read your own measures once for musical fit:
 - Does every long note belong to its chord?
 - Do chords ring long enough to carry the progression, with cutting placed on purpose?
 - Is the peak a single measure?
+- Lay the measures side by side: do two neighbouring measures share the same onset pattern for both chord and melody? Change one of them with a theme form from step 1, and keep the anchors so it stays one piece.
+- Could each rhythm change be explained as one of the four theme forms or the density arc? If not, undo it; unexplained variation is noise.
 
 Revise, then validate again.
 

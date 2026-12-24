@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path";
 
 const temp = process.env.TEMP;
-const skill = path.join(temp, "humming-stream-composer-proto", "SKILL.md");
+const skill = path.join(import.meta.dirname, "SKILL.md");
 const prompts = {
   A: "humming-stream に、夏祭りの夜を思わせるにぎやかで跳ねる20小節の曲を追加して。",
   B: "humming-stream に、雨上がりの午後のしっとり切ないゆったりした20小節の曲を追加して。",

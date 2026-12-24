@@ -27,16 +27,19 @@ measures.forEach((m, i) => {
 pieces.forEach((p, i) => (p.nextId = pieces[i + 1]?.startId ?? null));
 console.log(pieces.map((p) => `${p.index + 1}: ${p.model} / ${p.request}`).join("\n"));
 
-const pcm = new WebSocket("ws://127.0.0.1:18765");
-await new Promise((r) => pcm.once("open", r));
 let chunks = [];
-pcm.on("message", (data, isBinary) => {
-  if (isBinary) chunks.push(Buffer.from(data));
-  else console.log("pcm text:", data.toString().slice(0, 120));
-});
-pcm.on("close", (code) => console.log("pcm closed", code));
-pcm.send(JSON.stringify({ type: "subscribePcm" }));
-await sleep(500);
+async function subscribe() {
+  const pcm = new WebSocket("ws://127.0.0.1:18765");
+  await new Promise((r) => pcm.once("open", r));
+  pcm.on("message", (data, isBinary) => {
+    if (isBinary) chunks.push(Buffer.from(data));
+    else console.log("pcm text:", data.toString().slice(0, 120));
+  });
+  pcm.on("close", (code) => console.log("pcm closed", code));
+  pcm.send(JSON.stringify({ type: "subscribePcm" }));
+  await sleep(500);
+  return pcm;
+}
 
 function wav(blocks) {
   const frames = blocks.map((b) => b.subarray(8));
@@ -72,6 +75,7 @@ for (let k = 0; k < order.length; k++) {
   await host.call({ type: "stopPlayback" });
   await sleep(1000);
   chunks = [];
+  const pcm = await subscribe();
   const started = await host.call({ type: "startPlayback", position: { measureId: p.startId, beatOffset: "0/1" } });
   const t0 = Date.now();
   let status;
@@ -85,6 +89,7 @@ for (let k = 0; k < order.length; k++) {
   }
   await host.call({ type: "stopPlayback" });
   await sleep(2500);
+  pcm.close();
   const { buf, peak } = wav(chunks);
   const file = `piece-${k + 1}.wav`;
   writeFileSync(path.join(outDir, file), buf);
@@ -92,5 +97,4 @@ for (let k = 0; k < order.length; k++) {
   console.log(file, key[file].seconds + "s", "peak", peak.toFixed(3), status.state, status.lastError ?? "");
 }
 writeFileSync(path.join(outDir, "key.json"), JSON.stringify(key, null, 2));
-pcm.close();
 host.close();
