@@ -164,7 +164,7 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
       getMeasure: { measureId: "measure-1" },
       getScoreContinuations: { measureId: "measure-1" },
       getTempoMap: {},
-      getNotationCapabilities: {},
+      getNotationCapabilities: { chords: ["C", "Missing"] },
       getStorageMetrics: {},
       getPlaybackStatus: {},
       startPlayback: { position: { measureId: "measure-1", beatOffset: "0/1" } },

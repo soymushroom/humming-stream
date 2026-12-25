@@ -61,8 +61,18 @@
   },
   {
     "name": "getNotationCapabilities",
-    "description": "Get supported notation and articulations; singleNoteArticulationRanges reports constrained note-label ranges, and fx maps FX articulations to profile-supported numeric notation",
-    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    "description": "Get supported notation and articulations; optional chords filters chord-specific shapes, defaults, and allowed articulations while preserving single-note, Play Key, and FX information",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "chords": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional chord names to include; unknown names are returned in unknownChords"
+        }
+      },
+      "additionalProperties": false
+    }
   },
   {
     "name": "getStorageMetrics",
