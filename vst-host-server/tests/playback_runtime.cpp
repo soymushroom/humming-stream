@@ -1082,6 +1082,167 @@ void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& ela
     }
 }
 
+void currentTempoIsRuntimeState(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData earlier;
+        earlier.timeSignature = "4/4";
+        earlier.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        MeasureData later;
+        later.timeSignature = "4/4";
+        later.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{earlier, later}}}, 0);
+
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const auto start = runtime.commands().executeJson(
+            R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[1].id +
+            R"(","beatOffset":"0/1"}})");
+        require(start["error"].isVoid(), "start at a later measure without replaying earlier tempo");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 26000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 24000,
+                "a fresh host starts at 120 BPM instead of reconstructing a passed tempo event");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData slower;
+        slower.timeSignature = "4/4";
+        slower.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        MeasureData closeNotes;
+        closeNotes.timeSignature = "4/4";
+        closeNotes.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        closeNotes.notes = {
+            {"1/1000", "1/4", "singleNote", "E1", "normal"},
+            {"1/375", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{slower, closeNotes}}}, 0);
+        require(added.revision == 1, "a score that is safe at its recorded tempo can be saved");
+
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const auto start = runtime.commands().executeJson(
+            R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[1].id +
+            R"(","beatOffset":"1/1000"}})");
+        if (start["error"].isVoid())
+        {
+            juce::var status;
+            eventually([&] {
+                status = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+                return !status["lastError"].isVoid();
+            }, "relocation at the actual 120 BPM reports its schedule conflict");
+            require(status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+                    status["state"] == "Stopped",
+                    "a conflicting relocation is rejected without invalidating the saved score");
+        }
+        else
+            require(start["error"]["code"] == "PlaybackScheduleConflict",
+                    "a conflicting relocation is rejected at its public operation boundary");
+
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        processedRender(runtime, 128, output, written, consumed);
+        require(written == 0 && stream.revision() == 1 &&
+                stream.getMeasure(added.inserted[1].id).data.notes.size() == 2,
+                "failed relocation emits no MIDI and leaves the schedulable score intact");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData measure;
+        measure.timeSignature = "4/4";
+        measure.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto id = stream.applyScoreBatch({AppendMeasures{{measure}}}, 0).inserted[0].id;
+        {
+            PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+            auto& commands = runtime.commands();
+            require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before manual tempo change");
+            const auto changed = commands.executeJson(
+                R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":1})");
+            const auto map = commands.executeJson(R"({"type":"getTempoMap"})");
+            require(static_cast<int>(changed["revision"]) == 1 &&
+                    static_cast<int>(map["revision"]) == 1 && static_cast<int>(map["defaultBpm"]) == 120 &&
+                    map["points"].getArray()->isEmpty(),
+                    "manual tempo changes runtime state without changing the saved score or revision");
+            std::uint64_t elapsed = 0;
+            std::vector<TimedMidi> events;
+            renderTo(runtime, 50000, elapsed, events);
+            std::vector<std::uint64_t> onsets;
+            for (const auto& [sample, event] : events)
+                if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                    onsets.push_back(sample);
+            require(onsets.size() >= 2 && onsets[1] - onsets[0] == 28800,
+                    "manual tempo controls subsequent note timing");
+        }
+        PlaybackRuntime restarted(stream, {profile, 48000, 0, 1, 64});
+        require(restarted.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "restart host with unchanged score");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(restarted, 26000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 24000,
+                "manual tempo resets to 120 BPM when a new host starts");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData eventMeasure;
+        eventMeasure.timeSignature = "4/4";
+        eventMeasure.tempoChanges = std::vector<TempoChange>{{"1/1", 90}};
+        eventMeasure.notes = {{"0/1", "1/4", "singleNote", "E1", "normal"}};
+        MeasureData later;
+        later.timeSignature = "4/4";
+        later.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{eventMeasure, later}}}, 0);
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                    added.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "start before an upcoming tempo event");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 48000, elapsed, events);
+        require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                "stop after encountering the tempo event");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] {
+            return processedRender(runtime, 128, output, written, consumed) && runtime.shutdownReady();
+        }, "settle stop after encountering the tempo event");
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                    added.inserted[1].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "re-enter an unspecified measure after stopping");
+        elapsed = 0;
+        events.clear();
+        renderTo(runtime, 33000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        const auto diagnostic = "stopping and re-entering retains an encountered 90 BPM event (" +
+                                std::to_string(onsets.size()) + " onsets, interval " +
+                                (onsets.size() >= 2 ? std::to_string(onsets[1] - onsets[0]) : "n/a") + ")";
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 32000, diagnostic.c_str());
+    }
+}
+
 void approvedPlayKeysAndTrillRoundTrip()
 {
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
@@ -1646,9 +1807,9 @@ void racesAndShutdown(const HummingbirdProfile& profile)
         });
         go.store(true, std::memory_order_release);
         first.join(); second.join();
-        require((static_cast<int>(a["revision"]) == 2 && b["error"]["code"] == "RevisionConflict") ||
-                (static_cast<int>(b["revision"]) == 2 && a["error"]["code"] == "RevisionConflict"),
-                "concurrent commands serialize and reject stale write");
+        require(static_cast<int>(a["revision"]) == 1 && static_cast<int>(b["revision"]) == 1 &&
+                a["error"].isVoid() && b["error"].isVoid(),
+                "concurrent runtime tempo commands do not create stale score writes");
         require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop during replan");
         eventually([&] { return runtime.lastError().empty() &&
                                api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped"; },
@@ -2479,7 +2640,7 @@ void stoppedTempoPlayback()
         const auto changed = api.executeJson(
             std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
             R"(,"expectedRevision":1})");
-        require(static_cast<int>(changed["revision"]) == 2, "apply stopped tempo");
+        require(static_cast<int>(changed["revision"]) == 1, "apply stopped tempo without a score write");
         require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
                 "start after stopped tempo edit");
@@ -2542,9 +2703,10 @@ void stoppedTempoDensePlayback()
         PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 64});
         auto& api = runtime.commands();
         require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop before dense tempo edit");
-        require(static_cast<int>(api.executeJson(
+        const auto tempoResult = api.executeJson(
             std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
-            R"(,"expectedRevision":1})")["revision"]) == 2, "apply dense tempo while stopped");
+            R"(,"expectedRevision":1})");
+        require(static_cast<int>(tempoResult["revision"]) == 1, "apply dense tempo while stopped");
         require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
                 "start dense score after tempo edit");
@@ -2585,10 +2747,10 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
     std::uint32_t consumed = 0;
     eventually([&] { return processedRender(runtime, 7680, output, written, consumed); },
                "render to dense live tempo boundary");
-    require(consumed == 7680, "dense live edit is at beat 7/50");
+    require(consumed == 7680, "dense live edit is at beat 3/25");
     const auto changed = runtime.commands().executeJson(
         R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})");
-    require(changed["error"].isVoid() && changed["position"]["beatOffset"] == "7/50",
+    require(changed["error"].isVoid() && changed["position"]["beatOffset"] == "3/25",
             "apply dense live tempo at the next unrendered position");
     if (repeatDuringPreparation)
     {
@@ -2596,8 +2758,8 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                    "render part of dense live preparation");
         require(consumed == 128, "advance dense live preparation");
         const auto repeated = runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})");
-        require(repeated["error"].isVoid() && repeated["position"]["beatOffset"] == "7/50",
+            R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})");
+        require(repeated["error"].isVoid() && repeated["position"]["beatOffset"] == "3/25",
                 "repeated preparation edit preserves the accepted score position");
     }
     int noteOns = 1, noteOffs = 0;
@@ -2617,7 +2779,7 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                     if (output[i].message == MidiMessage::noteOff)
                     {
                         if (!noteOffs)
-                            require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
+                            require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 1952 : 2080),
                                     "held note gains only the missing 640 preparation samples");
                         ++noteOffs;
                     }
@@ -2666,7 +2828,7 @@ void fractionalTempoWindows(int tempoChanges = 0)
             renderTo(runtime, 40371, elapsed, events);
             require(events.size() == previousEvents, "held voice survives first fractional live edit");
             require(runtime.commands().executeJson(
-                R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})")["error"].isVoid(),
+                R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})")["error"].isVoid(),
                 "apply another live tempo while holding the same voice");
         }
     }
@@ -2710,7 +2872,7 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
             R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"].isVoid(),
             "apply tempo while waiting with a fractional held endpoint");
     }
-    const auto revision = editWhileWaiting ? "3" : "2";
+    const auto revision = "2";
     const auto onset = editWhileWaiting ? "209/144" : "3/2";
     const auto append =
         std::string(R"({"type":"applyScoreBatch","expectedRevision":)") + revision +
@@ -2961,13 +3123,13 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
         require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
                 "pause for repeated tempo changes");
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "first tempo change while paused");
         eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                    "apply first tempo while paused");
         require(written == 0, "paused pending note stays silent");
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})")["revision"]) == 3,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":120})")["revision"]) == 1,
             "second tempo change while paused");
         require(runtime.commands().executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(),
                 "resume after repeated tempo changes");
@@ -3026,7 +3188,7 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
     {
         const auto tempo = runtime.commands().executeJson(
             R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})");
-        require(static_cast<int>(tempo["revision"]) == 2, "change tempo before rounded tail onset");
+        require(static_cast<int>(tempo["revision"]) == 1, "change tempo before rounded tail onset");
     }
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                "render rounded tail onset");
@@ -3037,7 +3199,7 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
             "onset rounded to the tail is not lost");
     if (test == RoundedTailCase::tempoAfterStart)
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "change tempo after pending tail starts");
     eventually([&] { return processedRender(runtime, 3, output, written, consumed) && consumed; },
                "render rounded tail note end");
@@ -3096,7 +3258,7 @@ void preciseTempoPlayback(const HummingbirdProfile& profile, bool maximumPrecisi
     const auto offset = status["position"]["beatOffset"].toString();
     const auto changed = commands.executeJson(
         R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})");
-    require(static_cast<int>(changed["revision"]) == 3 &&
+    require(static_cast<int>(changed["revision"]) == 2 &&
             changed["position"]["beatOffset"] == offset,
             "live tempo change accepts the exact reported position");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
@@ -3145,7 +3307,7 @@ void roundedTailSameKey(const HummingbirdProfile& profile)
         return runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData";
     }, "reach same-key tail");
     require(static_cast<int>(runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
         "retime same-key pending note");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                "release and start same key at tail");
@@ -3155,7 +3317,7 @@ void roundedTailSameKey(const HummingbirdProfile& profile)
             output[2].role == MidiRole::trigger && output[2].message == MidiMessage::noteOn &&
             output[2].number == 40, "same-key release precedes pending start");
     require(static_cast<int>(runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})")["revision"]) == 3,
+        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":120})")["revision"]) == 1,
         "retime started same-key note");
     eventually([&] { return processedRender(runtime, 2, output, written, consumed) && consumed; },
                "finish started same-key note");
@@ -3468,7 +3630,7 @@ void tailRoundedOnsetWithoutWorker(const HummingbirdProfile& profile, bool tempo
     if (tempoBeforeStart)
     {
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "accept tempo change at exhausted rounded tail before trigger");
         {
             std::lock_guard lock(mutex);
@@ -3490,7 +3652,7 @@ void tailRoundedOnsetWithoutWorker(const HummingbirdProfile& profile, bool tempo
             "rounded tail trigger does not wait for worker preparation");
     if (tempoWhileInFlight)
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "retime rounded tail while its trigger receipt is in flight");
     runtime.acknowledgeProcessed(receipt);
     {
@@ -3900,7 +4062,7 @@ void tempoAtDelayedWindowBoundary(const HummingbirdProfile& profile)
             "held voice starts before boundary tempo change");
     const auto changed = commands.executeJson(
         R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(changed["revision"]) == 2 &&
+    require(static_cast<int>(changed["revision"]) == 1 &&
             changed["position"]["measureId"] == juce::String(first) &&
             changed["position"]["beatOffset"] == "499/500",
             "tempo edit is accepted at the exhausted safe boundary");
@@ -4032,17 +4194,17 @@ void spanningReadAhead(const HummingbirdProfile& profile)
     eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "spanning onset");
     require(written == 3 && output[2].number == 40 && consumed == 128, "spanning onset is rendered");
     auto changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":2})");
-    require(static_cast<int>(changed["revision"]) == 3 && changed["position"]["beatOffset"] == "1/750",
+    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "1/750",
             "first tempo change is at the next unrendered sample");
-    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
-    require(static_cast<int>(changed["revision"]) == 4 && changed["position"]["beatOffset"] == "1/750",
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "1/750",
             "coalesced tempo changes preserve the same boundary");
     std::uint64_t elapsed = 128;
     std::vector<TimedMidi> events;
     renderTo(runtime, 144085, elapsed, events);
     require(events.empty(), "spanning voice survives across the retimed window");
-    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":4})");
-    require(static_cast<int>(changed["revision"]) == 5 && changed["position"]["measureId"] == second &&
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["measureId"] == second &&
             changed["position"]["beatOffset"] == "47999/96000",
             "spanning tempo uses next unrendered position including the preceding window's sample phase");
     renderTo(runtime, 204086, elapsed, events);
@@ -4191,7 +4353,7 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
                    "render part of appended preparation");
         const auto changed = commands.executeJson(
             R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
-        require(static_cast<int>(changed["revision"]) == 3, "tempo change during appended preparation");
+        require(static_cast<int>(changed["revision"]) == 2, "tempo change during appended preparation");
         bool triggered = false;
         std::uint32_t renderedAfterEdit = 0;
         std::uint32_t triggerAfterEdit = 0;
@@ -4277,11 +4439,11 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     eventually([&] { return processedRender(runtime, 24, output, written, consumed); },
                "render preparation before first tempo edit");
     auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":400,"expectedRevision":2})");
-    require(static_cast<int>(changed["revision"]) == 3, "shorten held note below one sample");
+    require(static_cast<int>(changed["revision"]) == 2, "shorten held note below one sample");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
                "render replanned preparation");
-    changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
-    require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
+    changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 2, "edit tempo again during preparation");
     eventually([&] {
         return !runtime.lastError().empty() || processedRender(runtime, 25, output, written, consumed);
     }, "finish preparation after second tempo edit");
@@ -4442,7 +4604,7 @@ void failedEditCapture(const HummingbirdProfile& profile)
                "render after rejected edit");
     require(written == 0, "no MIDI after rejected edit");
     const auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "751/750",
+    require(static_cast<int>(changed["revision"]) == 1 && changed["position"]["beatOffset"] == "751/750",
             "tempo uses position after rejected edit");
     eventually([&] { return processedRender(runtime, 150000, output, written, consumed); }, "render retimed tail");
     require(consumed == 143936 && written == 0, "voice remains active at tail");
@@ -5666,6 +5828,11 @@ int main(int argc, char** argv) try
         invalidSavedTempoPosition(profile);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--current-tempo")
+    {
+        currentTempoIsRuntimeState(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--read-ahead-boundary")
     {
         readAheadBoundaryOnset(profile);
@@ -6024,7 +6191,7 @@ int main(int argc, char** argv) try
             return playingStatus["position"]["beatOffset"] == "1/750" && playingStatus["lastError"].isVoid();
         }, "worker updates playback position without status-side clock tracking");
         auto result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-        require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/750",
+        require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/750",
                 "tempo command captures next unrendered sample");
         eventually([&] { return render(192000); }, "automatic tempo replan");
         require(consumed == 191936, "block is split exactly at the score boundary");
@@ -6032,19 +6199,19 @@ int main(int argc, char** argv) try
                    "automatic score end");
         eventually([&] { return render(12000); }, "held note advances while waiting");
         require(written == 0, "waiting block contains no MIDI");
-        result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":2})");
-        require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "4/1",
+        result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":1})");
+        require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "4/1",
                 "waiting tempo command");
         eventually([&] { return render(12000); }, "automatic waiting retime");
         require(written == 0, "voice survives waiting tempo");
-        result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-        require(static_cast<int>(result["revision"]) == 4, "append");
+        result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+        require(static_cast<int>(result["revision"]) == 2, "append");
         const auto next = result["inserted"][0]["id"].toString().toStdString();
         eventually([&] { return api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing"; },
                    "worker resumes appended score");
         result = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                                 next + R"(","beatOffset":"1/2"},"bpm":60}],"deletePoints":[],"expectedRevision":4})");
-        require(static_cast<int>(result["revision"]) == 5, "future tempo edit");
+                                 next + R"(","beatOffset":"1/2"},"bpm":60}],"deletePoints":[],"expectedRevision":2})");
+        require(static_cast<int>(result["revision"]) == 3, "future tempo edit");
         eventually([&] { return render(40000); }, "replan after waiting");
         require(written == 3 && output[2].number == 41 && output[2].sampleOffset == 36000,
                 "future onset uses new tempo");

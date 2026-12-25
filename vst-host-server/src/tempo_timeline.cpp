@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 
 namespace humming
@@ -55,7 +56,8 @@ public:
     struct Bar { std::string id, signature; BeatFraction start; };
     struct Point { BeatFraction beat; double bpm; std::string measureId; std::size_t barIndex; };
 
-    Impl(const ReadAhead& snapshot, std::int64_t rate, const std::string& phase)
+    Impl(const ReadAhead& snapshot, std::int64_t rate, const std::string& phase,
+         const ScorePosition* origin, std::optional<double> initialBpm)
         : revision(snapshot.revision), sampleRate(rate), end(zero()), samplePhase(BeatFraction::parse(phase))
     {
         if (samplePhase.n >= samplePhase.d)
@@ -72,11 +74,15 @@ public:
             bars.push_back({measure.id, measure.data.timeSignature, end});
             end = end + BeatFraction::parse(measure.data.timeSignature) * BeatFraction(Integer(4), Integer(1));
         }
-        points.push_back({zero(), snapshot.initialBpm, {}, 0});
+        const auto originBeat = origin ? std::optional(absoluteTempo(*origin)) : std::nullopt;
+        const auto startBpm = initialBpm.value_or(snapshot.initialBpm);
+        checkBpm(startBpm);
+        points.push_back({zero(), startBpm, {}, 0});
         for (const auto& point : snapshot.tempoPoints)
         {
             checkBpm(point.bpm);
             const auto beat = absoluteTempo(point.position);
+            if (originBeat && beat < *originBeat) continue;
             const auto bar = std::find_if(bars.begin(), bars.end(), [&](const Bar& b) {
                 return b.id == point.position.measureId;
             });
@@ -138,6 +144,12 @@ public:
     {
         return roundedSamples(samplePhase + samplesExact(from, to)) - roundedSamples(samplePhase);
     }
+    double bpmAt(const BeatFraction& beat) const
+    {
+        const auto after = std::upper_bound(points.begin(), points.end(), beat,
+            [](const BeatFraction& position, const Point& point) { return position < point.beat; });
+        return after == points.begin() ? points.front().bpm : std::prev(after)->bpm;
+    }
 
     BeatFraction elapsedSamples(std::int64_t samples) const
     {
@@ -173,10 +185,17 @@ public:
 };
 
 TempoTimeline::TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate, const std::string& samplePhase)
-    : impl_(std::make_unique<Impl>(snapshot, sampleRate, samplePhase)) {}
+    : impl_(std::make_unique<Impl>(snapshot, sampleRate, samplePhase, nullptr, std::nullopt)) {}
+TempoTimeline::TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
+                             const ScorePosition& origin, double initialBpm, const std::string& samplePhase)
+    : impl_(std::make_unique<Impl>(snapshot, sampleRate, samplePhase, &origin, initialBpm)) {}
 TempoTimeline::~TempoTimeline() = default;
 std::int64_t TempoTimeline::revision() const noexcept { return impl_->revision; }
 std::int64_t TempoTimeline::sampleRate() const noexcept { return impl_->sampleRate; }
+double TempoTimeline::bpmAt(const ScorePosition& position) const
+{
+    return impl_->bpmAt(impl_->absolute(position));
+}
 double TempoTimeline::bpmAtWindowEnd() const noexcept { return impl_->points.back().bpm; }
 std::string TempoTimeline::durationForSamples(const ScorePosition& from, std::uint64_t samples,
                                               bool atScoreEnd) const

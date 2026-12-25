@@ -22,11 +22,15 @@ public:
     // Fractional sample offset at the query origin, carried from the previous window.
     TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
                   const std::string& samplePhase = "0/1");
+    TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
+                  const ScorePosition& origin, double initialBpm,
+                  const std::string& samplePhase = "0/1");
     ~TempoTimeline();
     TempoTimeline(const TempoTimeline&) = delete;
     TempoTimeline& operator=(const TempoTimeline&) = delete;
     std::int64_t revision() const noexcept;
     std::int64_t sampleRate() const noexcept;
+    double bpmAt(const ScorePosition& position) const;
     double bpmAtWindowEnd() const noexcept;
     std::string durationForSamples(const ScorePosition& from, std::uint64_t samples,
                                    bool atScoreEnd = false) const;

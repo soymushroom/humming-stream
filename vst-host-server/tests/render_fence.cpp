@@ -57,8 +57,8 @@ void waitingTempoIntegration()
     require(response["error"]["code"] == "RevisionConflict" && stream.revision() == 1,
             "stale waiting tempo rejected");
     response = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(response["revision"]) == 2 && response["position"]["beatOffset"] == "4/1" &&
-            boundary.takeScoreChange() && !boundary.completeWaitingTempo(1) && !fence.tryBeginWaitingBlock(1),
+    require(static_cast<int>(response["revision"]) == 1 && response["position"]["beatOffset"] == "4/1" &&
+            boundary.takeScoreChange() && !fence.tryBeginWaitingBlock(1),
             "waiting tempo command fences rendering at score end");
     std::thread snapshot([&] {
         ok = fence.tryBeginMaintenance() && renderer.snapshotVoices(voices, count);
@@ -72,7 +72,7 @@ void waitingTempoIntegration()
         if (ok) fence.finishMaintenance();
     });
     apply.join();
-    require(ok && boundary.completeWaitingTempo(2), "install waiting tempo and resume wait");
+    require(ok && boundary.completeWaitingTempo(1), "install waiting tempo and resume wait");
     std::thread moreWait([&] {
         ok = fence.tryBeginWaitingBlock(12000) && renderer.render(PlaybackState::WaitingForData, 12000, output, written);
         if (ok) fence.finishBlock(false);
@@ -80,8 +80,8 @@ void waitingTempoIntegration()
     moreWait.join();
     require(ok && written == 0, "retimed voice survives continued wait");
 
-    response = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(response["revision"]) == 3 && boundary.takeScoreChange(), "append during waiting");
+    response = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(response["revision"]) == 2 && boundary.takeScoreChange(), "append during waiting");
     const auto candidate = boundary.findAppended();
     require(candidate && candidate->position, "find appended measure");
     const auto first = *candidate->position;
@@ -90,15 +90,15 @@ void waitingTempoIntegration()
     ScorePlanHandoff handoff(16);
     require(handoff.publish(stale), "queue original lookahead");
     response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                               first.measureId + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":3})");
-    require(static_cast<int>(response["revision"]) == 4 && boundary.takeScoreChange() &&
-            !boundary.completeWaitingTempo(4), "new successor prevents waiting refresh from resuming");
+                               first.measureId + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":2})");
+    require(static_cast<int>(response["revision"]) == 3 && boundary.takeScoreChange() &&
+            !boundary.completeWaitingTempo(3), "new successor prevents waiting refresh from resuming");
     ScorePlanHandoff::View view{};
     std::thread reject([&] {
         ok = fence.tryBeginMaintenance();
         if (!ok) return;
         view = handoff.take();
-        ok = view.plan && !installScorePlan(renderer, *view.plan, 4, output, written) &&
+        ok = view.plan && !installScorePlan(renderer, *view.plan, 3, output, written) &&
              renderer.snapshotVoices(voices, count);
         fence.finishMaintenance();
     });
@@ -171,7 +171,7 @@ void waitingTempoExpiry()
     });
     before.join();
     require(ok && written == 0 &&
-            static_cast<int>(api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})")["revision"]) == 2 &&
+            static_cast<int>(api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})")["revision"]) == 1 &&
             boundary.takeScoreChange(), "waiting expiry tempo command");
     std::thread snapshot([&] {
         ok = fence.tryBeginMaintenance() && renderer.snapshotVoices(voices, count);
@@ -185,7 +185,7 @@ void waitingTempoExpiry()
         if (ok) fence.finishMaintenance();
     });
     apply.join();
-    require(ok && boundary.completeWaitingTempo(2), "waiting expiry refreshed");
+    require(ok && boundary.completeWaitingTempo(1), "waiting expiry refreshed");
     std::thread after([&] {
         ok = fence.tryBeginWaitingBlock(12001) && renderer.render(PlaybackState::WaitingForData, 12001, output, written);
         if (ok) fence.finishBlock(false);
@@ -270,7 +270,7 @@ int main()
     release.store(true, std::memory_order_release);
     nextAudio.join();
     tempoCommand.join();
-    require(rendered && static_cast<int>(tempo["revision"]) == 2 &&
+    require(rendered && static_cast<int>(tempo["revision"]) == 1 &&
             tempo["position"]["measureId"].toString().toStdString() == second &&
             tempo["position"]["beatOffset"] == "1/250", "tempo uses exact next unrendered position");
     require(!fence.tryBeginBlock(128) && boundary.takeScoreChange(), "write suspends stale render plan");
@@ -298,16 +298,14 @@ int main()
     fence.finishBlock();
     require(api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing",
             "status remains readable at an exhausted window");
-    require(api.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"]["code"] == "ReadAheadLimitReached",
-            "window exhaustion requires worker transition before editing the clock");
     boundary.reachedEnd();
     require(boundary.takeNotice(notice) && notice.state == PlaybackState::WaitingForData,
             "score end enters waiting");
-    result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
-    require(static_cast<int>(result["revision"]) == 3 && result["position"]["measureId"].toString().toStdString() == second &&
+    result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && result["position"]["measureId"].toString().toStdString() == second &&
             result["position"]["beatOffset"] == "4/1" && boundary.takeScoreChange(),
             "waiting tempo is anchored at the exact end of the score");
-    require(boundary.completeWaitingTempo(3), "worker completes waiting tempo refresh");
+    require(boundary.completeWaitingTempo(1), "worker completes waiting tempo refresh");
     require(fence.tryBeginWaitingBlock(512) &&
             renderer.render(PlaybackState::WaitingForData, 512, output, written), "waiting block does not advance score");
     fence.finishBlock(false);

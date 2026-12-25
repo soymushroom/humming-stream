@@ -275,6 +275,9 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         for (std::size_t i = 0; i < candidate->tempoPoints.size(); ++i)
         {
             validateTempoPointPosition(candidate->tempoPoints[i], measure.data.timeSignature);
+            if (start && measure.id == start->measureId &&
+                compareOffsets(candidate->tempoPoints[i].position.beatOffset, start->beatOffset) < 0)
+                continue;
             events.push_back({candidate->tempoPoints[i].position.beatOffset, i, true});
         }
         if (start && measure.id == start->measureId)

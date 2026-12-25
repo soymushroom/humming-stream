@@ -61,6 +61,11 @@ public:
         throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
     }
     virtual ScorePosition nextUnrenderedPosition() = 0;
+    virtual std::int64_t setPlaybackTempo(double, std::int64_t)
+    {
+        throw ScoreError("PlaybackUnavailable", "playback engine is not implemented");
+    }
+    virtual void validatePlaybackTempo(double, std::int64_t) {}
     virtual void beforeScoreChange() {}
     virtual void scoreChanged() noexcept = 0;
     virtual void scoreAppended(ScorePosition) noexcept {}

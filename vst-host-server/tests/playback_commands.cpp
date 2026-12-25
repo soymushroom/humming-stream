@@ -52,6 +52,10 @@ public:
         if (!control.position()) throw ScoreError("InvalidPosition", "no position");
         return *control.position();
     }
+    std::int64_t setPlaybackTempo(double bpm, std::int64_t expectedRevision) override
+    {
+        return control.setPlaybackTempo(bpm, expectedRevision);
+    }
     void scoreChanged() noexcept override {}
     void scoreMeasuresDeleted(const std::vector<std::string>& ids, std::optional<ScorePosition> position,
                               std::optional<ScorePosition>, std::optional<ScorePosition>,
@@ -134,17 +138,17 @@ int main()
     call(R"({"type":"resumePlayback"})");
     boundary.control.acknowledgeNextUnrendered({id1, "1/2"});
     auto result = call(R"({"type":"setPlaybackTempo","bpm":96,"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/2",
+    require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/2",
             "next-unrendered tempo position");
-    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":1})");
+    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":0})");
     require(result["error"]["code"] == "RevisionConflict", "stale tempo rejected");
-    result = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+    result = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
                   id2 + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
     require(result["error"]["code"] == "PlaybackConflict", "guard survives backwards skip");
     call(R"({"type":"stopPlayback"})");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Stopped" && status["position"]["measureId"].toString().toStdString() == id0 &&
-            static_cast<int>(status["revision"]) == 2, "stop visible without revision change");
+            static_cast<int>(status["revision"]) == 1, "stop visible without revision change");
     seek = call(R"({"type":"seekPlayback","position":{"measureId":")" + id2 + R"(","beatOffset":"3/2"}})");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(seek["error"].isVoid() && status["state"] == "Paused" &&

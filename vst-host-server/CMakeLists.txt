@@ -316,6 +316,7 @@ if(BUILD_TESTING)
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_current_tempo COMMAND humming_playback_runtime_test --current-tempo)
   add_test(NAME humming_playback_cross_measure_connections COMMAND humming_playback_runtime_test --cross-measure-connections)
   add_test(NAME humming_playback_skip_past_tail COMMAND humming_playback_runtime_test --skip-past-tail)
   add_test(NAME humming_playback_waiting_rewind COMMAND humming_playback_runtime_test --waiting-rewind)

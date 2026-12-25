@@ -46,9 +46,9 @@ int main()
     // position: 32 samples after onset at 120 BPM is 1/750 quarter note.
     boundary.acknowledgeNextUnrendered({id, "1/750"});
     result = call(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/750" &&
-            boundary.takeScoreChange(), "tempo change is stored at acknowledged boundary");
-    result = call(R"({"type":"setPlaybackTempo","bpm":80,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/750" &&
+            boundary.takeScoreChange(), "tempo change updates runtime state at acknowledged boundary");
+    result = call(R"({"type":"setPlaybackTempo","bpm":80,"expectedRevision":0})");
     require(result["error"]["code"] == "RevisionConflict" && !boundary.takeScoreChange(), "stale tempo rejected");
 
     TempoTimeline timeline(*stream.readAhead(id, 1), 48000);

@@ -41,6 +41,7 @@ public:
     void stop() override { ++stops; }
     void skip(SkipDirection direction, std::size_t count) override { skipDirection = direction; skipCount = count; }
     ScorePosition nextUnrenderedPosition() override { return next; }
+    std::int64_t setPlaybackTempo(double, std::int64_t expectedRevision) override { return expectedRevision; }
     void scoreChanged() noexcept override { ++changes; }
     void scoreAppended(ScorePosition position) noexcept override { appended.push_back(std::move(position)); }
     EditGuard guard;
@@ -1019,22 +1020,22 @@ articulations:
             "tempo-map payload rejects requestId");
     playback.next = {id, "1/1"};
     result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2})");
-    require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "1/1", "tempo uses next unrendered position");
-    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":3,"requestId":"x"})");
-    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 3, "tempo payload rejects requestId");
+    require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/1", "tempo uses next unrendered position without changing score revision");
+    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2,"requestId":"x"})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 2, "tempo payload rejects requestId");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"4/1"}})");
     require(result["error"]["code"] == "InvalidPosition", "invalid playback start rejected");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"1/1"}})");
     require(playback.started.measureId == id, "playback boundary receives valid position");
     result = call(R"({"type":"getPlaybackStatus"})");
-    require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 3, "playback status revision");
+    require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 2, "playback status revision");
     call(R"({"type":"pausePlayback"})");
     call(R"({"type":"resumePlayback"})");
     call(R"({"type":"stopPlayback"})");
     call(R"({"type":"skipPlayback","direction":"next","measureCount":4})");
     require(playback.pauses == 1 && playback.resumes == 1 && playback.stops == 1 &&
             playback.skipDirection == SkipDirection::next && playback.skipCount == 4 &&
-            stream.revision() == 3, "playback commands preserve score revision");
+            stream.revision() == 2, "playback commands preserve score revision");
     result = call(R"({"type":"skipPlayback","direction":"next","measureCount":2})");
     require(result["error"]["code"] == "InvalidArgument" && playback.skipCount == 4, "invalid skip rejected");
     result = call(R"({"type":"pausePlayback","requestId":"x"})");

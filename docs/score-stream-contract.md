@@ -65,7 +65,9 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 - `getTempoMap()` はテンポ情報、`getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法、profile内のFX記譜対応を返します。`chords` を省略すると従来どおり全候補を返します。配列を指定すると既知のコードだけを `chords`、`chordAllowedShapes`、`chordAllowedArticulations`、`chordAllowedShapeArticulations`、`chordDefaultShapes` に残し、未知名を重複を除いて `unknownChords` に返します。絞り込みでも `singleNotes`、`singleNoteRange`、`singleNoteArticulationRanges`、`playKeys`、`fx`、通常の `articulations` と `chordShapes` のうち該当コードに関係する情報は欠落させません。FXの数値文字列は入力キーラベルであり、未登録キーを追加で指定できません。
 - `getStorageMetrics()` はホット譜面・アーカイブの使用量と上限、先読み上限、DB/アーカイブ領域の空き容量と必要な最低空き容量を返します。
 - `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。
-- `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から適用し、テンポマップ上のその位置を追加または更新します。revision検証は他の書込みと共通です。
+- ホスト起動時の現在テンポは120 BPMです。`setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から現在テンポだけに適用します。`expectedRevision` は譜面revisionとの一致を確認しますが、この操作は保存済み譜面・テンポイベント・revisionを変更しません。結果の `revision` は変更前と同じ値です。
+- テンポイベントは再生位置が実際に通過したときだけ現在テンポを更新します。停止・再開・シーク・スキップは現在テンポを維持し、飛ばしたイベントや移動先より前のイベントを適用しません。移動先ちょうどのイベントは適用します。ホスト再起動後は120 BPMから始めます。
+- 譜面の保存時は記録イベントを含む意図した通し再生を検証します。手動テンポ変更は変更後のBPM、再生開始・シーク・スキップは実際の現在テンポと移動先以降のイベントで検証し、競合すればその操作だけを拒否します。既存譜面を変更・無効化したり、自動で減速・音符移動したりしません。
 - `startPlayback(position)` は指定ScorePositionから再生します。指定位置より前に始まったノートは再発音せず、指定位置ちょうどとそれ以降のノートを再生します。起動時に保存済み譜面を自動再生しません。
 - `seekPlayback(position)` は有効な保存済みScorePositionへ移動し、発音中のノートを終了します。位置より前に始まったノートは再発音しません。PlayingはPlayingのまま、PausedはPausedのまま、Stoppedは無音のままPausedへ移り、WaitingForDataは指定位置からPlayingになります。これは譜面revisionを変更しません。
 - `pausePlayback()` は位置と発音中ノートを保持し、`resumePlayback()` はPaused時のみ受け付けます。再開時は新しいノートを再発音せず、位置をまたぐノートの残り時間を維持します。

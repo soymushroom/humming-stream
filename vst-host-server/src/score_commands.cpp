@@ -482,9 +482,9 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
             const auto next = playback.nextUnrenderedPosition();
-            const auto defaultBpm = stream.defaultTempo();
+            playback.validatePlaybackTempo(bpm, revision);
             playback.beforeScoreChange();
-            const auto updated = stream.updateTempoMap(defaultBpm, {{next, bpm}}, {}, revision, candidateValidator);
+            const auto updated = playback.setPlaybackTempo(bpm, revision);
             playback.scoreChanged();
             put(result, "revision", integer(updated)); put(result, "position", positionJson(next));
         }

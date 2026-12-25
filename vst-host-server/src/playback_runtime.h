@@ -83,7 +83,7 @@ private:
     };
     std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
                                                          PlanMode, std::int64_t, std::uint64_t,
-                                                         const std::optional<std::string>&);
+                                                         const std::optional<std::string>&, double);
     void run() noexcept;
     bool service(std::uint64_t& attempted);
     void servicePendingStop();

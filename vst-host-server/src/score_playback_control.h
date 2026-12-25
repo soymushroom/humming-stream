@@ -36,6 +36,8 @@ public:
     bool appended(const ScorePosition& firstNewPosition);
     BatchResult applyScoreBatch(const std::vector<ScoreOperation>& operations, std::int64_t expectedRevision);
     std::int64_t setPlaybackTempo(double bpm, std::int64_t expectedRevision);
+    double currentTempo() const noexcept { return currentTempo_; }
+    void observeTempo(double bpm) noexcept { currentTempo_ = bpm; }
     std::shared_ptr<const ReadAhead> readAhead(std::size_t count);
     HeldNotes heldNotes(std::size_t maxActiveNotes);
 
@@ -47,5 +49,6 @@ private:
     ScoreStream& stream_;
     PlaybackStateMachine state_;
     std::optional<std::string> startedThrough_;
+    double currentTempo_ = 120.0;
 };
 }

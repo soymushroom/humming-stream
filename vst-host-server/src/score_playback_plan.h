@@ -5,6 +5,7 @@
 #include "score_read_budget.h"
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -52,7 +53,8 @@ struct ContinuousScoreRead
 ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
                                         const ScorePosition& origin, std::size_t measuresPerWindow,
                                         std::int64_t sampleRate, const std::string& samplePhase,
-                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget);
+                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget,
+                                        std::optional<double> initialBpm = std::nullopt);
 
 struct ContinuousScorePlan
 {
@@ -97,5 +99,6 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
                                    const ScorePosition& position, std::size_t maxMeasures,
                                    std::int64_t sampleRate, std::int64_t preRollSamples,
                                    std::size_t maxEvents, PlanMode mode,
-                                   const std::string& samplePhase = "0/1");
+                                   const std::string& samplePhase = "0/1",
+                                   std::optional<double> initialBpm = std::nullopt);
 }

@@ -47,6 +47,8 @@ public:
     void skip(SkipDirection, std::size_t) override;
     void seek(const ScorePosition&) override;
     ScorePosition nextUnrenderedPosition() override;
+    std::int64_t setPlaybackTempo(double bpm, std::int64_t expectedRevision) override;
+    void validatePlaybackTempo(double bpm, std::int64_t expectedRevision) override;
     void beforeScoreChange() override;
     void scoreChanged() noexcept override;
     bool canDeleteMeasures() override;
@@ -112,6 +114,7 @@ private:
     std::optional<std::string> deletionStartedFallback_;
     std::optional<ScorePosition> deletionConfirmedFallback_;
     std::function<void()> beforeChange_;
+    std::function<void(double, std::int64_t)> validateTempo_;
     std::function<void(const std::vector<std::string>&)> afterDeletion_;
     std::function<void()> synchronizePlan_;
     std::function<void()> prepareTailEdit_;
