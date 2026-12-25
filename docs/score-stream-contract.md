@@ -37,7 +37,7 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 
 ## 書込みと検証
 
-譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` を使います。小節、イベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
+譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` または `applyScoreTempoBatch(operations, tempo, expectedRevision, memo?)` を使います。小節、イベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由と修正案を返します。保存拒否と事前検証はいずれも、判定できる演奏上の違反を一件で打ち切らず `details` にまとめます。版競合、プロファイル不在、読取り失敗など検証自体を完了できない場合は、違反結果ではなく実行エラーを返します。
 
 保存前には `validateScoreBatch(operations, expectedRevision, memo?)` を使えます。これは `applyScoreBatch` と同じ候補構築・プロファイル・演奏スケジュール判定を使いますが、成功時は小節、メモ、revision、再生位置、待機状態を変えず `{"valid":true,"revision":<target revision>}` を返します。失敗時は保存時と同じ検証エラーを返し、古いrevisionやプロファイル不在も検証成功として扱いません。検証結果は予約ではなく、保存時に同じ候補と現在のrevisionで再検証します。
 
@@ -45,7 +45,7 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 
 追加・挿入・置換、テンポ変更、両者の同時編集は、現在のプロファイルを使い、同一トランザクション内で候補の譜面全体を検証します。小節と先読み窓をまたぐ選択シーケンスと同一MIDIキーの競合を拒否し、ノートや選択時間を自動変更しません。既存譜面は読取り可能なまま保持し、現在のプロファイルで競合がなくなる修復だけを確定します。読取りは一小節ずつ有界に行い、読取り失敗や容量超過も書込み全体を拒否します。プロファイルがないscore-onlyサーバーは書込みを `PlaybackUnavailable` で拒否します。
 
-競合時は `PlaybackScheduleConflict` の `details` に両ノートの `noteIndex`、`beatOffset`、`reason`、`requiredIntervalSamples`、`actualIntervalSamples`、`sampleRate` を返します。保存済み小節は `measureId`、未保存小節は要求内の0始まり `operationIndex` と `measureIndex` で示します。間隔は指定された `sampleRate` におけるサンプル数です。端数がある場合は、競合が生じる開始位置での値を示します。再生・一時停止・待機中に保持音と候補ノートのトリガー・選択・shapeキーが競合するときは、候補ノートの位置を返します。
+競合時は `PlaybackScheduleConflict` の `details` に両ノートの `noteIndex`、`beatOffset`、`reason`、`conflictingWith`、`requiredIntervalSamples`、`actualIntervalSamples`、`sampleRate` と `suggestion` を返します。`conflictingWith` は競合相手の小節IDまたは未保存操作・小節位置とノート位置です。個別ノートに関する不正も同じ形式の詳細項目として返します。保存済み小節は `measureId`、未保存小節は要求内の0始まり `operationIndex` と `measureIndex` で示します。間隔は有効なHummingbirdプロファイルから算出した、指定 `sampleRate` におけるサンプル数です。端数がある場合は、競合が生じる開始位置での値を示します。再生・一時停止・待機中に保持音と候補ノートのトリガー・選択・shapeキーが競合するときは、候補ノートの位置を返します。WebSocket、stdio MCP、HTTP MCPはこの同じ診断詳細を返し、サーバーは音符を自動移動しません。
 
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えません。
@@ -156,7 +156,24 @@ type PlaybackErrorView = {
   message: string;
   revision: number | null;
   position: ScorePositionView | null;
-  details: Array<{ measureId: string; noteIndex?: number; reason: string }>;
+  details: ScoreValidationDetailView[];
+};
+
+type ScoreValidationLocationView = {
+  measureId?: string;
+  noteIndex?: number;
+  beatOffset?: string;
+  operationIndex?: number;
+  measureIndex?: number;
+};
+
+type ScoreValidationDetailView = ScoreValidationLocationView & {
+  reason: string;
+  suggestion: string;
+  conflictingWith?: ScoreValidationLocationView;
+  requiredIntervalSamples?: number;
+  actualIntervalSamples?: number;
+  sampleRate?: number;
 };
 
 type PlaybackWarningView = PlaybackErrorView & {

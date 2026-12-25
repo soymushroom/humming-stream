@@ -31,3 +31,4 @@
 /web-ui/**/*.jsonc text eol=lf
 /vst-host-server/schemas/**/*.json text eol=lf
 /vst-host-server/schemas/**/*.jsonc text eol=lf
+/.github/skills/humming-stream-composer/examples/**/*.json text eol=lf

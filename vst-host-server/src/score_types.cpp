@@ -1,6 +1,7 @@
 #include "score_types.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 
@@ -183,6 +184,43 @@ int compareOffsets(const std::string& a, const std::string& b)
     const auto x = multiply(left.numerator, right.denominator);
     const auto y = multiply(right.numerator, left.denominator);
     return x == y ? 0 : (lessUnsigned(x, y) ? -1 : 1);
+}
+
+std::string validationSuggestion(const ValidationError& error)
+{
+    if (error.reason == "overlapping MIDI selection sequences" ||
+        error.reason == "overlapping MIDI keys")
+    {
+        if (error.requiredIntervalSamples && error.actualIntervalSamples && error.sampleRate)
+        {
+            const auto difference = static_cast<long double>(*error.requiredIntervalSamples) -
+                static_cast<long double>(*error.actualIntervalSamples);
+            const auto increase = difference <= 0 ? std::int64_t{0} :
+                difference >= static_cast<long double>(std::numeric_limits<std::int64_t>::max())
+                    ? std::numeric_limits<std::int64_t>::max()
+                    : static_cast<std::int64_t>(difference);
+            return "Move one of the notes to increase the interval by at least " +
+                std::to_string(increase) + " samples at " + std::to_string(*error.sampleRate) +
+                " Hz (actual " + std::to_string(*error.actualIntervalSamples) +
+                ", required " + std::to_string(*error.requiredIntervalSamples) + ").";
+        }
+        return "Move one of the notes so the conflicting MIDI keys no longer overlap.";
+    }
+    if (error.reason == "connection requires an adjacent overlapping single note")
+        return "Change this note to normal articulation, or make the preceding event an overlapping single note.";
+    if (error.reason.find("unsupported") != std::string::npos)
+        return "Choose a notation and articulation supported by getNotationCapabilities().";
+    if (error.reason == "invalid beat offset" || error.reason == "beat offset outside measure")
+        return "Move the note to a valid beat offset within the measure.";
+    if (error.reason == "invalid duration")
+        return "Give the note a positive fractional duration.";
+    if (error.reason == "invalid velocity")
+        return "Set velocity to an integer from 1 through 127, or omit it.";
+    if (error.reason == "invalid time signature")
+        return "Use a time signature with positive integer numerator and denominator.";
+    if (error.reason == "tempo point outside measure")
+        return "Move the tempo change to a beat offset within the measure.";
+    return "Correct the affected event so it is valid for the active Hummingbird profile.";
 }
 
 std::vector<ValidationError> validateMeasure(
