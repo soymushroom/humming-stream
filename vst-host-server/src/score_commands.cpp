@@ -73,8 +73,18 @@ V positionJson(const ScorePosition& p)
 }
 MeasureData measureData(const V& v)
 {
-    fields(v, {"timeSignature", "notes"});
+    fields(v, {"timeSignature", "notes", "tempoChanges"});
     MeasureData result{string(property(v, "timeSignature")), {}};
+    if (v.getDynamicObject()->hasProperty("tempoChanges"))
+    {
+        std::vector<TempoChange> changes;
+        for (const auto& change : array(property(v, "tempoChanges")))
+        {
+            fields(change, {"beatOffset", "bpm"});
+            changes.push_back({string(property(change, "beatOffset")), number(property(change, "bpm"))});
+        }
+        result.tempoChanges = std::move(changes);
+    }
     auto notes = property(v, "notes");
     for (const auto& n : array(notes))
     {
@@ -138,7 +148,18 @@ V measureJson(const Measure& m)
     put(o, "timeSignature", text(m.data.timeSignature));
     A notes;
     for (const auto& n : m.data.notes) notes.add(noteJson(n));
-    put(o, "notes", V(notes)); return o;
+    put(o, "notes", V(notes));
+    A changes;
+    if (m.data.tempoChanges)
+        for (const auto& change : *m.data.tempoChanges)
+        {
+            auto item = object();
+            put(item, "beatOffset", text(change.beatOffset));
+            put(item, "bpm", V(change.bpm));
+            changes.add(item);
+        }
+    put(o, "tempoChanges", V(changes));
+    return o;
 }
 V measureSummaryJson(const Measure& m)
 {

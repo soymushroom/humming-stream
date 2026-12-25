@@ -230,6 +230,22 @@
                   }
                 ]
               }
+            },
+            "tempoChanges": {
+              "type": "array",
+              "description": "Optional measure-local quarter-note tempo changes, applied in beatOffset order",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "bpm": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "required": ["beatOffset", "bpm"],
+                "additionalProperties": false
+              }
             }
           },
           "required": ["timeSignature", "notes"]
@@ -459,6 +475,22 @@
                     "not": { "required": ["shape"] }
                   }
                 ]
+              }
+            },
+            "tempoChanges": {
+              "type": "array",
+              "description": "Optional measure-local quarter-note tempo changes, applied in beatOffset order",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "bpm": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "required": ["beatOffset", "bpm"],
+                "additionalProperties": false
               }
             }
           },
