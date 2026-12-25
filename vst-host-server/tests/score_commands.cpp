@@ -66,11 +66,11 @@ int main(int argc, char** argv)
 
         const auto valid = api.executeJson(
             R"({"type":"validateScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
-        require(valid["valid"] == true && static_cast<std::int64_t>(valid["revision"]) == 1,
+        require(static_cast<bool>(valid["valid"]) && static_cast<std::int64_t>(valid["revision"]) == 1,
                 "validateScoreBatch reports a valid target revision without saving");
         require(stream.revision() == 0,
                 "validateScoreBatch leaves the score revision unchanged");
-        require(api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->empty(),
+        require(api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
                 "validateScoreBatch does not insert measures");
         require(playback.started.measureId.empty() && playback.changes == 0,
                 "validateScoreBatch does not start playback or notify score changes");
@@ -82,19 +82,21 @@ int main(int argc, char** argv)
 
         const auto stale = api.executeJson(
             R"({"type":"validateScoreBatch","expectedRevision":99,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
-        require(stale["error"]["code"] == "RevisionConflict" && stream.revision() == 0,
+        require(stale["error"]["code"] == "RevisionConflict" && stream.revision() == 1,
                 "validateScoreBatch rejects stale revisions without saving");
 
         McpAdapter mcp(api);
         const auto mcpValid = mcp.handleLine(
-            R"({"jsonrpc":"2.0","id":149,"method":"tools/call","params":{"name":"validateScoreBatch","arguments":{"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]}}})");
+            R"({"jsonrpc":"2.0","id":149,"method":"tools/call","params":{"name":"validateScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]}}})");
         const auto mcpPayload = juce::JSON::parse(
             juce::JSON::parse(*mcpValid)["result"]["content"][0]["text"].toString());
-        require(mcpPayload["valid"] == true && static_cast<std::int64_t>(mcpPayload["revision"]) == 1,
+        require(static_cast<bool>(mcpPayload["valid"]) && static_cast<std::int64_t>(mcpPayload["revision"]) == 2 &&
+                stream.revision() == 1,
                 "MCP exposes validateScoreBatch through the shared public command");
 
         const auto toolsReply = mcp.handleLine(R"({"jsonrpc":"2.0","id":150,"method":"tools/list"})");
-        const auto tools = juce::JSON::parse(*toolsReply)["result"]["tools"].getArray();
+        const auto toolsJson = juce::JSON::parse(*toolsReply);
+        const auto tools = toolsJson["result"]["tools"].getArray();
         require(tools && std::find_if(tools->begin(), tools->end(), [](const auto& item) {
             return item["name"] == "validateScoreBatch";
         }) != tools->end(), "MCP tool list advertises validateScoreBatch");
