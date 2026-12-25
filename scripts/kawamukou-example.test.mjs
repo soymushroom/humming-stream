@@ -83,3 +83,12 @@ test("the paired lesson states the form, handoffs, and honest listening status",
   assert.match(status, /重ね録り|外部ミックス/);
   assert.doesNotMatch(`${lesson}\n${status}`, /user-attachments|sessionId|session ID/i);
 });
+
+test("the lesson links its own recording without claiming human listening", async () => {
+  const lesson = await readFile(path.join(example, "lesson.md"), "utf8");
+  const status = await readFile(path.join(example, "listening-status.md"), "utf8");
+  assert.match(lesson, /\]\(isolated-render\.flac\)/);
+  assert.match(status, /聴取確認.*未実施/);
+  const audio = await readFile(path.join(example, "isolated-render.flac"));
+  assert.equal(audio.subarray(0, 4).toString("ascii"), "fLaC");
+});
