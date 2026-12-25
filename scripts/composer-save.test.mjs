@@ -142,6 +142,23 @@ test("the Composer Skill authorizes ordinary composition and requires safe valid
   assert.match(skill, /proposal|preview/i);
 });
 
+test("the Composer Skill preserves continuation boundaries, downstream tempo, and generation notes", async () => {
+  const skill = await readFile(skillPath, "utf8");
+  assert.match(
+    skill,
+    /## Continue an existing piece[\s\S]*at the score tail[\s\S]*appendMeasures[\s\S]*another piece follows[\s\S]*insertMeasuresBefore/i,
+  );
+  assert.match(skill, /following piece[\s\S]*stable IDs[\s\S]*score[\s\S]*entry tempo/i);
+  assert.match(skill, /tempoChanges[\s\S]*same batch[\s\S]*compensat/i);
+  assert.match(
+    skill,
+    /first operation[\s\S]*replaceMeasureRange[\s\S]*exact existing content[\s\S]*target head the first affected measure/i,
+  );
+  assert.match(skill, /Preserve the existing generation memo verbatim[\s\S]*Append/i);
+  assert.match(skill, /ambiguous[\s\S]*(?:boundary|tempo)[\s\S]*(?:ask|confirm)/i);
+  assert.match(skill, /report[\s\S]*(?:tempo compensation|compensating tempo)/i);
+});
+
 test("a short composition request is validated, atomically appended, and verified at its actual ordinal", async () => {
   const local = await createLocalComposerMcp();
   try {
