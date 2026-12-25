@@ -1419,7 +1419,6 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         for (std::size_t i = 0; i < measures.size(); ++i)
         {
             auto data = measures[i];
-            normalizeTempoChanges(data);
             auto id = uuid7();
             for (;;)
             {
@@ -1516,7 +1515,6 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                         validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
                     auto data = value.replacementMeasures[i];
                     if (!data.tempoChanges) data.tempoChanges = old.data.tempoChanges.value_or(std::vector<TempoChange>{});
-                    normalizeTempoChanges(data);
                     const auto replacement = encode(data);
                     if (!sameMeasureData(old.data, data))
                     {
@@ -1618,9 +1616,12 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         update.real(1, tempo->defaultBpm); update.step();
     }
     std::vector<ValidationError> errors;
-    if (!validateOnly) for (const auto& id : changed)
+    for (const auto& id : changed)
     {
-        const auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
+        auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
+        normalizeTempoChanges(measure.data);
+        Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
+        update.blob(1, encode(measure.data)); update.text(2, id); update.step();
         auto result = validateMeasure(measure, impl->capabilities);
         errors.insert(errors.end(), result.begin(), result.end());
         Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
