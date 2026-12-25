@@ -2,6 +2,7 @@
 #include "read_ahead_queue.h"
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <chrono>
 #include <atomic>
 #include <cstdlib>
@@ -73,7 +74,8 @@ int main(int argc, char** argv)
             shaped.shape = "shape2";
             const auto inserted = mixed.applyScoreBatch({AppendMeasures{{
                 {"4/4", {{"0/1", "1/1", "singleNote", "C4", "normal"}, shaped,
-                          {"2/1", "1/1", "playKey", "noise", "", 80}}},
+                          {"2/1", "1/1", "playKey", "noise", "", 80}},
+                 std::vector<TempoChange>{{"1/2", 87.0}}},
                 {"4/4", {{"0/1", "1/1", "chord", "C", "strumDown"}}}}}}, 0, {}, "saved memo").inserted;
             firstId = inserted[0].id;
             secondId = inserted[1].id;
@@ -89,9 +91,18 @@ int main(int argc, char** argv)
                     first.data.notes.size() == 3 && first.data.notes[0].notation == "C4" &&
                     first.data.notes[1].shape == "shape2" && first.data.notes[1].velocity == 81 &&
                     first.data.notes[2].kind == "playKey" && first.data.notes[2].velocity == 80 &&
+                    first.data.tempoChanges && first.data.tempoChanges->size() == 1 &&
+                    first.data.tempoChanges->front().beatOffset == "1/2" &&
+                    first.data.tempoChanges->front().bpm == 87.0 &&
                     second.id == secondId && reopened.revision() == 2 &&
                     reopened.defaultTempo() == 90 && reopened.getTempoMap().points.size() == 1,
                     "archived mixed events, identities, memo and tempo survive reopen");
+            const auto snapshot = reopened.readAhead(firstId, 2);
+            require(std::any_of(snapshot->tempoPoints.begin(), snapshot->tempoPoints.end(),
+                                [&](const TempoPoint& point) {
+                return point.position.measureId == firstId && point.position.beatOffset == "1/2" &&
+                       point.bpm == 87.0;
+            }), "archived measure-local tempo change survives in the playback snapshot");
         }
     }
     StorageOptions options;

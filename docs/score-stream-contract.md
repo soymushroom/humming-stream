@@ -14,14 +14,15 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 
 ## データ型と不変条件
 
-- `Measure { id: MeasureId, orderKey, timeSignature, notes, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
-- 小節の入力データは `{ timeSignature, notes }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。
+- `Measure { id: MeasureId, orderKey, timeSignature, notes, tempoChanges, createdAt, updatedAt, memo? }`。MeasureIdはScoreStreamが生成するUUIDv7で、編集後も変わりません。再生順は安定した `orderKey` で管理します。`memo` は任意のMarkdown生成メモで、未設定時は読取り結果から省略します。
+- 小節の入力データは `{ timeSignature, notes, tempoChanges? }` で、IDや順序キーは含めません。ノート単位のIDは持ちません。新規小節で `tempoChanges` を省略するとイベントなしです。既存小節の置換では省略すると既存イベントを保持し、空配列は全消去、配列指定は全置換です。
 - `ScoreNote { beatOffset, duration, kind, notation, velocity? }`。`kind` は `chord`、`singleNote`、`playKey` または `fx`。コードは `articulation` と任意の `shape` を持ちます。単音の `articulation` は省略時 `normal` となり、対応機能に含まれる場合は `legatoSlide`、`hammerOn`、`pullOff`、`trill` または `naturalHarmonics` も指定できます。Natural Harmonicsは `kind: "singleNote"` とHummingbirdキーラベル `E3–A6` を使い、番号付きFXとは別に扱います。`getNotationCapabilities().singleNoteArticulationRanges` は制限される奏法の範囲を示し、各奏法の記譜は個別に検証します。接続奏法は対象となる次音に記し、直前の単音が次音の開始後も重なることが必要です。小節境界をまたぐ接続も同じ規則で検証します。単音ラベルはNormal Keyの入力キー識別であり、実音の周波数や発音オクターブではありません。
 - 同梱Hummingbirdプロファイルは単音奏法ごとにInstrument Selectキーを送ります。既定対応は `normal` = E1/MIDI 40、`legatoSlide` = C0/MIDI 24、`hammerOn` / `pullOff` = D1/MIDI 38（公式マニュアル p.18）です。選択キーはプロファイルに置き、`ScoreNote`にはarticulationだけを記録します。Kontakt側の割当が異なる場合はプロファイルを合わせる必要があります。
 - 互換入力として単音に `connectedBy: "slide" | "hammerOn" | "pullOff"` を指定できます。新規保存と読戻しではそれぞれ `articulation: "legatoSlide" | "hammerOn" | "pullOff"` に正規化されます。`connectedBy` と `articulation` の同時指定、単音以外への指定、接続先が一意でない場合、重なりのない接続は拒否されます。接続奏法にアフタータッチは使いません。Web UIで奏法を編集する機能はありません。
 - FXノートは数値文字列の `notation` と `articulation` を持ちます。正規articulationは `harmonicsFx`、`percussionFx`、`glissFx`、`noiseFx` です。Noiseはマニュアル上のFX4ラベルで、brush-strokeは観測された音の説明です。プロファイルに定義された選択キーとノートキーの組だけが有効で、未対応の組合せを推測しません。`getNotationCapabilities().fx` はarticulationごとに許可された数値文字列を返します。FXノートに `shape` は指定できません。
 - 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
+- `tempoChanges` は `{ beatOffset, bpm }` の配列です。`beatOffset` は小節頭からの四分音符基準の分数文字列、`bpm` は四分音符基準の有限な正値です。イベントは小節内の位置順に適用され、`0 <= beatOffset < L` を満たす必要があります。同じ拍位置を異なる分数表記で重複指定することも拒否します。音符のない小節にも指定でき、配列が省略された小節には暗黙の120 BPMイベントを保存しません。
 - `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
 - ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。FXの `notation` だけは対応表を参照する数値文字列の入力キーラベルで、スコアにMIDI値を直接保存する一般則の例外です。未対応の記譜・奏法・アクションは推測せず拒否します。
@@ -36,7 +37,7 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 
 ## 書込みと検証
 
-譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` または `applyScoreTempoBatch(operations, tempo, expectedRevision, memo?)` を使います。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
+譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` を使います。小節、イベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由を返します。
 
 保存前には `validateScoreBatch(operations, expectedRevision, memo?)` を使えます。これは `applyScoreBatch` と同じ候補構築・プロファイル・演奏スケジュール判定を使いますが、成功時は小節、メモ、revision、再生位置、待機状態を変えず `{"valid":true,"revision":<target revision>}` を返します。失敗時は保存時と同じ検証エラーを返し、古いrevisionやプロファイル不在も検証成功として扱いません。検証結果は予約ではなく、保存時に同じ候補と現在のrevisionで再検証します。
 

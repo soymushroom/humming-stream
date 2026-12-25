@@ -143,7 +143,8 @@ int main(int argc, char** argv)
             R"({"jsonrpc":"2.0","id":149,"method":"tools/call","params":{"name":"validateScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]}}})");
         const auto mcpPayload = juce::JSON::parse(
             juce::JSON::parse(*mcpValid)["result"]["content"][0]["text"].toString());
-        require(static_cast<bool>(mcpPayload["valid"]) && static_cast<std::int64_t>(mcpPayload["revision"]) == 2,
+        require(static_cast<bool>(mcpPayload["valid"]) && static_cast<std::int64_t>(mcpPayload["revision"]) == 2 &&
+                stream.revision() == 1,
                 "MCP exposes validateScoreBatch through the shared public command");
 
         const auto toolsReply = mcp.handleLine(R"({"jsonrpc":"2.0","id":150,"method":"tools/list"})");
@@ -275,6 +276,88 @@ int main(int argc, char** argv)
         }
     }
     if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;
+
+    {
+        ScoreStream tempoStream(":memory:", documentedHummingbirdCapabilities());
+        FakePlayback stopped;
+        stopped.state = "Stopped";
+        ScoreCommands api(tempoStream, documentedHummingbirdCapabilities(), stopped, nullptr, true);
+        api.setCandidateValidator([](double, const CandidateNext&) {});
+
+        const auto added = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"2/1","bpm":104},{"beatOffset":"0/1","bpm":112}]}]}]})");
+        require(added["error"].isVoid(),
+                "score batch adds a new measure with ordered local tempo changes");
+        const auto measureId = added["inserted"][0]["id"].toString().toStdString();
+        const auto read = api.executeJson(
+            R"({"type":"getMeasure","measureId":")" + measureId + R"("})");
+        const auto& changes = *read["measure"]["tempoChanges"].getArray();
+        require(changes.size() == 2 &&
+                changes[0]["beatOffset"] == "0/1" &&
+                static_cast<double>(changes[0]["bpm"]) == 112.0 &&
+                changes[1]["beatOffset"] == "2/1" &&
+                static_cast<double>(changes[1]["bpm"]) == 104.0,
+                "new measure tempo changes round-trip in beat order");
+        const auto legacyTempo = api.executeJson(R"({"type":"getTempoMap"})");
+        require(static_cast<double>(legacyTempo["defaultBpm"]) == 120.0 &&
+                legacyTempo["points"].getArray()->size() == 0,
+                "measure-local changes are not duplicated into the legacy tempo map");
+
+        const auto invalid = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":100},{"beatOffset":"0/2","bpm":90}]}]}]})");
+        require(invalid["error"]["code"] == "InvalidTempo" && tempoStream.revision() == 1,
+                "equivalent tempo offsets are rejected without changing the score");
+        const auto invalidEnd = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"4/1","bpm":90}]}]}]})");
+        const auto invalidBpm = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"1/1","bpm":0}]}]}]})");
+        require(invalidEnd["error"]["code"] == "InvalidPosition" &&
+                invalidBpm["error"]["code"] == "InvalidTempo" && tempoStream.revision() == 1,
+                "measure-end tempo changes and non-positive BPM are rejected atomically");
+
+        const auto replaceTempo = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            measureId +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"1/1","bpm":100}]}]}]})");
+        require(replaceTempo["error"].isVoid() &&
+                api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
+                    R"("})")["measure"]["tempoChanges"].getArray()->size() == 1,
+                "specified tempo changes replace the measure's complete event list");
+        const auto keepTempo = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            measureId +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[] }]}]})");
+        require(keepTempo["error"].isVoid() &&
+                static_cast<double>(api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
+                    R"("})")["measure"]["tempoChanges"][0]["bpm"]) == 100.0,
+                "omitted tempo changes preserve existing events during measure replacement");
+        const auto clearTempo = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            measureId +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[]}]}]})");
+        require(clearTempo["error"].isVoid() &&
+                api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
+                    R"("})")["measure"]["tempoChanges"].getArray()->size() == 0,
+                "empty tempo changes clear all events without adding an implicit default tempo");
+
+        McpAdapter mcp(api);
+        const auto mcpReply = mcp.handleLine(
+            R"({"jsonrpc":"2.0","id":148,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":4,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"3/1","bpm":88}]}]}]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*mcpReply)["result"]["content"][0]["text"].toString());
+        require(mcpPayload["inserted"][0]["tempoChanges"][0]["beatOffset"] == "3/1" &&
+                static_cast<double>(mcpPayload["inserted"][0]["tempoChanges"][0]["bpm"]) == 88.0,
+                "stdio MCP applies and returns measure-local tempo changes");
+        const auto tools = juce::JSON::parse(
+            *mcp.handleLine(R"({"jsonrpc":"2.0","id":149,"method":"tools/list"})"));
+        const auto toolList = tools["result"]["tools"].getArray();
+        const auto batchTool = std::find_if(toolList->begin(), toolList->end(), [](const auto& tool) {
+            return tool["name"] == "applyScoreBatch";
+        });
+        require(batchTool != toolList->end() &&
+                (*batchTool)["inputSchema"]["$defs"]["measure"]["properties"]["tempoChanges"].isObject(),
+                "stdio MCP schema documents measure-local tempo changes");
+    }
 
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
     {

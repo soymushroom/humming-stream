@@ -21,12 +21,21 @@ struct ScoreNote
     std::string articulation;
     std::optional<int> velocity;
     std::optional<std::string> shape;
+    bool operator==(const ScoreNote&) const = default;
+};
+
+struct TempoChange
+{
+    std::string beatOffset;
+    double bpm;
+    bool operator==(const TempoChange&) const = default;
 };
 
 struct MeasureData
 {
     std::string timeSignature;
     std::vector<ScoreNote> notes;
+    std::optional<std::vector<TempoChange>> tempoChanges;
 };
 
 struct Measure

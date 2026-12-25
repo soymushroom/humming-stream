@@ -17,6 +17,18 @@ template<typename F> void expect(const char* code, F action)
 
 int main()
 {
+    {
+        ScoreStream localTempo(":memory:", {});
+        const auto measure = localTempo.applyScoreBatch({AppendMeasures{{
+            {"4/4", {}, std::vector<TempoChange>{{"2/1", 60.0}, {"0/1", 120.0}}}
+        }}}, 0).inserted[0].id;
+        const auto snapshot = localTempo.readAhead(measure, 1);
+        TempoTimeline timeline(*snapshot, 48000);
+        require(timeline.samplesBetween({measure, "0/1"}, {measure, "2/1"}) == 48000 &&
+                timeline.samplesBetween({measure, "2/1"}, {measure, "3/1"}) == 48000,
+                "measure-local tempo events drive playback time from the bar head through intra-bar changes");
+    }
+
     ScoreStream stream(":memory:", {});
     auto score = stream.applyScoreBatch({AppendMeasures{{{"4/4", {}}, {"3/4", {}}}}}, 0);
     auto a = score.inserted[0].id, b = score.inserted[1].id;

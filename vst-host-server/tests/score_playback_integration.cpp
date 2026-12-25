@@ -21,6 +21,27 @@ int main() try
 {
     {
         HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+        ScoreStream localTempoStream(":memory:", singles.capabilities());
+        const auto measure = localTempoStream.applyScoreBatch({AppendMeasures{{
+            {"4/4",
+             {{"0/1", "1/1", "singleNote", "E1", "normal"},
+              {"3/1", "1/1", "singleNote", "F1", "normal"}},
+             std::vector<TempoChange>{{"0/1", 120.0}, {"2/1", 60.0}}}
+        }}}, 0).inserted.front().id;
+        const ScorePosition origin{measure, "0/1"};
+        const auto read = readContinuousScore(localTempoStream, singles, origin, 1, 48000, "0/1", 1,
+                                              ScoreReadBudget(16));
+        const auto plan = prepareContinuousScore(localTempoStream, read, singles, 1, 0, 96, true);
+        std::vector<std::int64_t> triggerSamples;
+        for (const auto& event : plan.schedule->events())
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                triggerSamples.push_back(event.sample);
+        require(triggerSamples.size() == 2 && triggerSamples[1] - triggerSamples[0] == 96000,
+                "MIDI trigger timing follows measure-local tempo changes inside an appended measure");
+    }
+
+    {
+        HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
         ScoreStream shortStream(":memory:", singles.capabilities());
         const auto batch = shortStream.applyScoreBatch({AppendMeasures{{
             {"1/4000", {}}, {"1/4000", {}},

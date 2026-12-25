@@ -92,7 +92,10 @@
       "additionalProperties": false,
       "properties": {
         "expectedRevision": { "type": "integer", "minimum": 0 },
-        "memo": { "type": "string", "description": "Optional Markdown generation memo for the affected measure" },
+        "memo": {
+          "type": "string",
+          "description": "Optional Markdown generation memo for the affected measure"
+        },
         "operations": {
           "type": "array",
           "minItems": 1,
@@ -300,6 +303,22 @@
                     "not": { "required": ["shape"] }
                   }
                 ]
+              }
+            },
+            "tempoChanges": {
+              "type": "array",
+              "description": "Optional measure-local quarter-note tempo changes, applied in beatOffset order",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "bpm": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "required": ["beatOffset", "bpm"],
+                "additionalProperties": false
               }
             }
           },
@@ -530,6 +549,22 @@
                     "not": { "required": ["shape"] }
                   }
                 ]
+              }
+            },
+            "tempoChanges": {
+              "type": "array",
+              "description": "Optional measure-local quarter-note tempo changes, applied in beatOffset order",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "beatOffset": {
+                    "type": "string",
+                    "description": "Quarter-note offset as numerator/denominator"
+                  },
+                  "bpm": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "required": ["beatOffset", "bpm"],
+                "additionalProperties": false
               }
             }
           },
