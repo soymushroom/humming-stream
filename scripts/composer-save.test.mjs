@@ -229,6 +229,11 @@ test("the Composer Skill specifies continuation insertion, tempo compensation, a
   assert.match(skill, /first operation[\s\S]*target piece's first measure/i);
   assert.match(skill, /following measure IDs and score content unchanged/i);
   assert.match(skill, /ask before writing if either boundary[\s\S]*following piece is ambiguous/i);
+  assert.match(skill, /original BPM is not known from the score, ask rather than guessing/i);
+  assert.match(
+    skill,
+    /use `getScoreContinuations` on the existing following piece's first measure[\s\S]*After saving, check continuation notes/i,
+  );
   assert.match(skill, /if tempo compensation was applied[\s\S]*report its restored BPM/i);
 });
 
