@@ -521,16 +521,38 @@ juce::var ScoreCommands::execute(const juce::var& command)
         }
         else if (type == "getNotationCapabilities")
         {
-            fields(command, {"type"});
+            fields(command, {"type", "chords"});
             A chords, pitches, articulations, shapes, playKeys;
             auto fx = object();
             auto singleNoteArticulationRanges = object();
+            std::set<std::string> chordFilter;
+            A unknownChords;
+            bool hasChordFilter = false;
+            if (auto* commandObject = command.getDynamicObject(); commandObject && commandObject->hasProperty("chords"))
+            {
+                hasChordFilter = true;
+                const auto filterValue = commandObject->getProperty("chords");
+                const auto* filterArray = filterValue.getArray();
+                if (!filterArray) throw ScoreError("InvalidArgument", "chords must be an array");
+                std::set<std::string> unknown;
+                for (const auto& chordValue : *filterArray)
+                {
+                    if (!chordValue.isString()) throw ScoreError("InvalidArgument", "chord names must be strings");
+                    const auto name = chordValue.toString().toStdString();
+                    if (capabilities.chords.contains(name) ||
+                        capabilities.chordAllowedShapes.contains(name) ||
+                        capabilities.chordAllowedShapeArticulations.contains(name))
+                        chordFilter.insert(name);
+                    else if (unknown.insert(name).second)
+                        unknownChords.add(text(name));
+                }
+            }
             std::set<std::string> all;
             for (const auto& [name, values] : capabilities.chords)
             {
                 bool supported = false;
                 for (const auto& value : values) if (knownArticulation(value)) { all.insert(value); supported = true; }
-                if (supported) chords.add(text(name));
+                if (supported && (!hasChordFilter || chordFilter.contains(name))) chords.add(text(name));
             }
             std::optional<std::pair<int, std::string>> lowest, highest;
             if (capabilities.singleNoteArticulations.contains("normal"))
@@ -572,8 +594,44 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     put(singleNoteArticulationRanges, articulation.c_str(), V(range));
                 }
             }
+            if (hasChordFilter)
+            {
+                all.clear();
+                for (const auto& name : chordFilter)
+                {
+                    const auto chord = capabilities.chords.find(name);
+                    if (chord != capabilities.chords.end())
+                        for (const auto& articulation : chord->second)
+                            if (knownArticulation(articulation)) all.insert(articulation);
+                    const auto shapeMap = capabilities.chordAllowedShapeArticulations.find(name);
+                    if (shapeMap != capabilities.chordAllowedShapeArticulations.end())
+                        for (const auto& [shape, names] : shapeMap->second)
+                        {
+                            shapes.add(text(shape));
+                            for (const auto& articulation : names)
+                                if (knownArticulation(articulation)) all.insert(articulation);
+                        }
+                    const auto allowedShapes = capabilities.chordAllowedShapes.find(name);
+                    if (allowedShapes != capabilities.chordAllowedShapes.end())
+                        for (const auto& shape : allowedShapes->second)
+                            if (std::find_if(shapes.begin(), shapes.end(), [&shape](const V& value) {
+                                    return value.toString().toStdString() == shape;
+                                }) == shapes.end())
+                                shapes.add(text(shape));
+                    if (shapeMap == capabilities.chordAllowedShapeArticulations.end() &&
+                        allowedShapes == capabilities.chordAllowedShapes.end())
+                        for (const auto& shape : capabilities.chordShapes)
+                            if (std::find_if(shapes.begin(), shapes.end(), [&shape](const V& value) {
+                                    return value.toString().toStdString() == shape;
+                                }) == shapes.end())
+                                shapes.add(text(shape));
+                }
+            }
+            else
+            {
+                for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
+            }
             for (const auto& a : all) articulations.add(text(a));
-            for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
             for (const auto& key : capabilities.playKeys) playKeys.add(text(key));
             for (const auto& [articulation, notations] : capabilities.fx)
             {
@@ -592,12 +650,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto allowedArticulations = object();
                 for (const auto& [chord, names] : capabilities.chordAllowedShapes)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedShapes, chord.c_str(), V(values));
                 }
                 for (const auto& [chord, names] : capabilities.chords)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedArticulations, chord.c_str(), V(values));
@@ -611,6 +671,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto defaults = object();
                 for (const auto& [chord, shapesForChord] : capabilities.chordAllowedShapeArticulations)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     auto shapeMap = object();
                     for (const auto& [shape, names] : shapesForChord)
                     {
@@ -621,10 +682,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     put(matrix, chord.c_str(), shapeMap);
                 }
                 for (const auto& [chord, shape] : capabilities.chordDefaultShapes)
+                {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     put(defaults, chord.c_str(), text(shape));
+                }
                 put(result, "chordAllowedShapeArticulations", matrix);
                 put(result, "chordDefaultShapes", defaults);
             }
+            if (hasChordFilter) put(result, "unknownChords", V(unknownChords));
         }
         else if (type == "getStorageMetrics")
         {
