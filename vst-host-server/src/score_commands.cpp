@@ -311,6 +311,23 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "startIndex", integer(page.startIndex));
             put(result, "anchorIndex", page.anchorIndex ? integer(*page.anchorIndex) : V());
         }
+        else if (type == "validateScoreBatch")
+        {
+            fields(command, {"type", "operations", "expectedRevision", "memo"});
+            auto ops = operations(property(command, "operations"));
+            std::optional<std::string> memo;
+            auto* obj = command.getDynamicObject();
+            if (obj->hasProperty("memo")) memo = string(obj->getProperty("memo"));
+            const auto revision = numberInteger(property(command, "expectedRevision"));
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
+            auto batch = stream.validateScoreBatch(ops, revision, lease->guard, std::move(memo),
+                                                   std::nullopt, candidateValidator);
+            put(result, "valid", V(true));
+            put(result, "revision", integer(batch.revision));
+        }
         else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
         {
             if (type == "applyScoreBatch") fields(command, {"type", "operations", "expectedRevision", "memo"});

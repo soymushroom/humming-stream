@@ -188,7 +188,14 @@ public:
                                 const EditGuard& guard = {},
                                 std::optional<std::string> memo = std::nullopt,
                                 std::optional<TempoUpdate> tempo = std::nullopt,
-                                const CandidateValidator& validator = {});
+                                const CandidateValidator& validator = {},
+                                bool validateOnly = false);
+    BatchResult validateScoreBatch(const std::vector<ScoreOperation>& operations,
+                                   std::int64_t expectedRevision,
+                                   const EditGuard& guard = {},
+                                   std::optional<std::string> memo = std::nullopt,
+                                   std::optional<TempoUpdate> tempo = std::nullopt,
+                                   const CandidateValidator& validator = {});
 
 private:
     class Impl;
