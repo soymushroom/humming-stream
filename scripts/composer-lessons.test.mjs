@@ -41,6 +41,11 @@ test("the two example scores retain their opening tempos and recognizable phrase
       .map((note) => note.notation),
     ["E3", "B4", "D5", "E5"],
   );
-  const phrase = (notes) => notes.map(({ velocity: _velocity, ...note }) => note);
+  const phrase = (notes) =>
+    notes.map((note) => {
+      const result = { ...note };
+      delete result.velocity;
+      return result;
+    });
   assert.deepEqual(phrase(green[12].notes), phrase(green[0].notes));
 });
