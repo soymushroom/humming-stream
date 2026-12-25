@@ -127,11 +127,20 @@ test("negotiates the 2025-06-18 protocol version over Streamable HTTP", async ()
 });
 
 test("the official Streamable HTTP client initializes, lists the shared schemas and calls tools", async () => {
-  const host = await syntheticHost((command) =>
-    command.expectedRevision === 9
-      ? { error: { code: "RevisionConflict", message: "stale revision" } }
-      : { accepted: command.type, expectedRevision: command.expectedRevision ?? null },
-  );
+  const continuationNotes = [
+    {
+      beatOffset: "0/1",
+      duration: "2/1",
+      kind: "singleNote",
+      notation: "E4",
+    },
+  ];
+  const host = await syntheticHost((command) => {
+    if (command.type === "getScoreContinuations") return { revision: 12, notes: continuationNotes };
+    if (command.expectedRevision === 9)
+      return { error: { code: "RevisionConflict", message: "stale revision" } };
+    return { accepted: command.type, expectedRevision: command.expectedRevision ?? null };
+  });
   const bridge = new HostCommandClient({ port: host.port });
   const service = await startHttpMcpServer({ port: 0, hostPort: host.port, hostClient: bridge });
   const client = await connectMcp(service.url);
@@ -178,10 +187,12 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
     };
     for (const name of expectedTools) {
       const result = await client.client.callTool({ name, arguments: argumentsByTool[name] });
-      assert.deepEqual(JSON.parse(result.content[0].text), {
-        accepted: name,
-        expectedRevision: argumentsByTool[name].expectedRevision ?? null,
-      });
+      assert.deepEqual(
+        JSON.parse(result.content[0].text),
+        name === "getScoreContinuations"
+          ? { revision: 12, notes: continuationNotes }
+          : { accepted: name, expectedRevision: argumentsByTool[name].expectedRevision ?? null },
+      );
     }
     const conflict = await client.client.callTool({
       name: "applyScoreBatch",

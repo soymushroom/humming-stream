@@ -10,7 +10,7 @@ Use the user's natural-language request as the brief. For an ordinary request to
 ## Decide whether writing is authorized
 
 - A request for an idea, proposal, preview, or plan only is read-only. Do not call score or playback tools for it.
-- A request to compose or add a song authorizes appending it. Do not interpret that as permission to edit, replace, or delete existing measures.
+- A request to compose or add a song authorizes appending it. A request to continue an existing song authorizes extending that identified piece, including before a following piece. Neither request authorizes unrelated edits, replacement, or deletion.
 - Feedback about an existing song is not a change request. Do not write unless the user explicitly asks for a revision.
 - A targeted revision authorizes only the specified changes to the identified piece. Preserve all other measures and events. Ask before writing only when the target or requested change is ambiguous.
 - Respect “do not save,” “do not play,” and other explicit constraints. Never start, stop, pause, seek, or otherwise change playback as part of composing or saving.
@@ -23,6 +23,15 @@ Use the user's natural-language request as the brief. For an ordinary request to
 4. Treat reactions such as “I like this” or “that ending works” as feedback, not authorization to edit. For a requested change, translate only the explicitly requested part into the smallest contiguous measure range that can express it. Do not rework adjacent pieces or infer additional changes from feedback.
 5. Read every measure in the target range before replacing it. A replacement is a full-measure replacement: preserve all notes, time signatures, and `tempoChanges` that the user did not ask to change. Never silently drop tempo events or other unrequested content. Do not change playback.
 
+## Continue an existing piece
+
+1. Use the current first and last measure IDs and the score context to confirm the piece boundary and identify its following piece, if any. Ask before writing if either boundary or the following piece is ambiguous.
+2. If the piece is at the score tail, append continuation measures with `appendMeasures`. If another piece follows, insert them immediately before that piece's first measure with `insertMeasuresBefore`; never append an internal continuation at the score tail as a workaround. Keep all following measure IDs and score content unchanged.
+3. Before an internal insertion, record the following piece's effective entry tempo from measure-local `tempoChanges` in score order. Do not use the legacy `getTempoMap` or a manually changed playback tempo as piece history. Preserve an explicit tempo event at the following piece's first beat. If no entry event exists and the continuation would change its inherited tempo, restore the known previous BPM with a `tempoChanges` event at `"0/1"` on that first measure. In the same batch, replace that measure with its unchanged ID, notes, time signature, and other tempo events plus the compensation. If the tempo would not change, do not add a redundant event. If the original BPM is not known from the score, ask rather than guessing.
+4. Preserve the target piece's generation memo verbatim, then append a concise continuation note. Since the batch memo applies to the first affected measure, make the first operation a `replaceMeasureRange` of the target piece's first measure with its exact current score content. Follow it with the append or insertion, and—only when required—the unchanged following-piece-head replacement containing the tempo compensation. This keeps the memo on the target piece's head and makes score and tempo changes atomic.
+5. Before writing, use `getScoreContinuations` on the existing following piece's first measure to record any notes already crossing into it. After saving, check continuation notes at the inserted measures and following boundary; confirm the result matches the planned score.
+6. If playback prevents the edit, ask whether the user wants playback stopped. Do not stop it or move playback yourself.
+
 ## Preserve generation memos during edits
 
 - A batch `memo` replaces the current memo on the first surviving affected measure in score order; it does not append to the old text. Read the relevant memo(s) first and compose the submitted memo to retain their existing content verbatim, then add a concise revision reason. Do not include private chain-of-thought or fabricate session/model identifiers.
@@ -31,7 +40,7 @@ Use the user's natural-language request as the brief. For an ordinary request to
 
 ## Validate and apply a targeted edit
 
-1. Build only the required `replaceMeasureRange` and/or `deleteMeasureRange` operations for the identified range. Keep the unaffected measures and all unrelated content out of the batch.
+1. For a revision, build only the required `replaceMeasureRange` and/or `deleteMeasureRange` operations for the identified range. For a continuation, use the ordered append/insert and optional tempo-compensation operations above. Keep unrelated content out of the batch.
 2. If the edit adds or changes notation, call `getNotationCapabilities` for the candidate notation and use only the returned supported forms and combinations. Use the revision from the fresh, consistent score read as `expectedRevision`. Submit the exact proposed operations and memo to `validateScoreBatch`. If a needed capability or validation tool is unavailable, validation is invalid, or validation returns a different revision, do not write. Address returned violations, then validate the complete final candidate again.
 3. Only after validation succeeds, call `applyScoreBatch` once with the identical `expectedRevision`, operations, and memo. The batch is atomic; never apply a subset or save the memo separately. On `RevisionConflict`, reload the target and its neighbors, rebuild the candidate, and validate it again at the latest revision.
 4. Read back the affected measures and memo after applying. Confirm the requested change, retained notes/events, surviving piece boundaries, and merged memo. If the response is missing, the result disagrees, or state cannot be read unambiguously, do not claim success or retry blindly; report the outcome as unknown.
@@ -61,12 +70,12 @@ Use the user's natural-language request as the brief. For an ordinary request to
 
 ## Conflicts and unknown outcomes
 
-- On `RevisionConflict`, reload the score tail and revision. Reconsider the current tail, then validate the complete append and memo again with the latest revision before any new save attempt. Never reuse stale validation.
-- A timeout, disconnect, or malformed response after `applyScoreBatch` may mean the write committed. Do not immediately retry. Reconnect and read the score, revision, measures, and memo. If the exact append is present once, contiguously after the previously read tail at the expected start ordinal, and its content and memo agree across `listMeasures` and `getMeasure`, report the verified result. If the append is definitely absent and the score is otherwise unchanged, rebuild and revalidate against the fresh revision before retrying. If the state is ambiguous, changed concurrently, or cannot be read, stop without retrying and say the outcome is unknown.
+- On `RevisionConflict`, reload the target piece, its boundary and successor, measure-local tempo events, and revision. Rebuild the complete continuation operation list and memo, then validate again at the latest revision. Never reuse stale validation.
+- A timeout, disconnect, or malformed response after `applyScoreBatch` may mean the write committed. Do not immediately retry. Reconnect and read the affected measures, revision, and memo. For a continuation, verify the extension is present once at the confirmed boundary, the following piece's IDs and score content are unchanged, any tempo compensation restores the known entry BPM, and the memo remains on the target head. If the edit is definitely absent and the score is otherwise unchanged, rebuild and revalidate against the fresh revision before retrying. If the state is ambiguous, changed concurrently, or cannot be read, stop without retrying and say the outcome is unknown.
 - Never claim success based only on validation, a transport acknowledgment, an estimated ordinal, or a partial read. Do not use request IDs or blind retries to suppress duplicates.
 
 ## Respond
 
 After a verified save, respond in the user's language with only the song title and its actual starting measure. For a preview, return a concise proposal without implying it was saved or verified. For missing tools, validation failures, conflicts, or an unknown save outcome, explain the blocker plainly and do not present an unverified title or measure as a successful result.
 
-After a verified edit, briefly identify the piece and describe only the requested change. For ambiguity, ask the smallest question needed to identify the target or scope. Never imply that an unverified edit was saved.
+After a verified edit, briefly identify the piece and describe only the requested change. For a continuation, report the added measures' actual starting ordinal; if tempo compensation was applied, also report its restored BPM and the following piece's starting measure. For ambiguity, ask the smallest question needed to identify the target or scope. Never imply that an unverified edit was saved.
