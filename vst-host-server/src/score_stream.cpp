@@ -1357,7 +1357,7 @@ void ScoreStream::validatePlaybackRange(const ScorePosition& position, std::int6
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard,
                                          std::optional<std::string> memo, std::optional<TempoUpdate> tempo,
-                                         const CandidateValidator& validator)
+                                         const CandidateValidator& validator, bool validateOnly)
 {
     if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
     std::lock_guard lock(impl->mutex);
@@ -1618,7 +1618,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         update.real(1, tempo->defaultBpm); update.step();
     }
     std::vector<ValidationError> errors;
-    for (const auto& id : changed)
+    if (!validateOnly) for (const auto& id : changed)
     {
         const auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
         auto result = validateMeasure(measure, impl->capabilities);
@@ -1659,6 +1659,15 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     }
     if (impl->hotBytes() > impl->options.maxHotBytes)
         throw ScoreError("StorageLimitReached", "hot storage capacity reached");
+    if (validateOnly)
+    {
+        BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, std::nullopt};
+        for (const auto& id : inserted)
+            if (const auto location = insertedLocations.find(id); location != insertedLocations.end())
+                result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+        return result;
+    }
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
     BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt, std::nullopt,
                        std::nullopt, std::nullopt};
@@ -1692,5 +1701,16 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     pending.committed = true;
     metadataColumnGuard.added = false;
     return result;
+}
+
+BatchResult ScoreStream::validateScoreBatch(const std::vector<ScoreOperation>& operations,
+                                             std::int64_t expectedRevision,
+                                             const EditGuard& guard,
+                                             std::optional<std::string> memo,
+                                             std::optional<TempoUpdate> tempo,
+                                             const CandidateValidator& validator)
+{
+    return applyScoreBatch(operations, expectedRevision, guard, std::move(memo),
+                           std::move(tempo), validator, true);
 }
 }
