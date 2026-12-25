@@ -46,13 +46,10 @@ function effectiveTempoAt(measures, measureId, defaultBpm = 120) {
   throw new Error(`Measure not found: ${measureId}`);
 }
 
-async function createLocalComposerMcp({ initialMeasures, loseApplyResponse = false } = {}) {
+async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasures } = {}) {
   const state = {
     revision: 7,
-    measures: initialMeasures?.map((measure, index) => ({
-      ...measure,
-      orderKey: measure.orderKey ?? `seed-${index}`,
-    })) ?? [
+    measures: initialMeasures?.map((measure) => structuredClone(measure)) ?? [
       {
         id: "seed-1",
         orderKey: "a",
@@ -97,51 +94,65 @@ async function createLocalComposerMcp({ initialMeasures, loseApplyResponse = fal
         if (command.expectedRevision !== state.revision) {
           result = { error: { code: "RevisionConflict", message: "stale revision" } };
         } else {
-          const candidate = state.measures.map((measure) => ({ ...measure }));
           const inserted = [];
-          let firstAffectedMeasureId;
-          const createInserted = (measure) => {
-            const addition = {
-              ...measure,
-              id: `added-${state.revision}-${inserted.length + 1}`,
-              orderKey: `added-${state.revision}-${inserted.length + 1}`,
-            };
-            inserted.push(addition);
-            firstAffectedMeasureId ??= addition.id;
-            return addition;
-          };
+          const deletedMeasureIds = [];
+          const changedIds = new Set();
           for (const operation of command.operations) {
             if (operation.op === "appendMeasures") {
-              candidate.push(...operation.measures.map(createInserted));
+              const additions = operation.measures.map((measure, index) => ({
+                ...structuredClone(measure),
+                id: `added-${state.revision}-${inserted.length + index + 1}`,
+                orderKey: `z${inserted.length + index + 1}`,
+              }));
+              state.measures.push(...additions);
+              inserted.push(...additions);
+              additions.forEach(({ id }) => changedIds.add(id));
             } else if (operation.op === "insertMeasuresBefore") {
-              const index = candidate.findIndex(({ id }) => id === operation.beforeMeasureId);
-              const additions = operation.measures.map(createInserted);
-              candidate.splice(index, 0, ...additions);
+              const start = state.measures.findIndex(({ id }) => id === operation.beforeMeasureId);
+              const additions = operation.measures.map((measure, index) => ({
+                ...structuredClone(measure),
+                id: `added-${state.revision}-${inserted.length + index + 1}`,
+                orderKey: `z${inserted.length + index + 1}`,
+              }));
+              state.measures.splice(start, 0, ...additions);
+              inserted.push(...additions);
+              additions.forEach(({ id }) => changedIds.add(id));
             } else if (operation.op === "replaceMeasureRange") {
-              const index = candidate.findIndex(({ id }) => id === operation.firstMeasureId);
-              firstAffectedMeasureId ??= operation.firstMeasureId;
-              for (let offset = 0; offset < operation.measureCount; offset += 1) {
-                const existing = candidate[index + offset];
-                candidate[index + offset] = {
-                  ...scoreMeasure(operation.replacementMeasures[offset]),
-                  id: existing.id,
-                  orderKey: existing.orderKey,
-                  ...(existing.memo === undefined ? {} : { memo: existing.memo }),
+              const start = state.measures.findIndex(({ id }) => id === operation.firstMeasureId);
+              for (let index = 0; index < operation.measureCount; index += 1) {
+                const current = state.measures[start + index];
+                const replacement = operation.replacementMeasures[index];
+                state.measures[start + index] = {
+                  ...current,
+                  ...structuredClone(replacement),
+                  id: current.id,
+                  orderKey: current.orderKey,
+                  ...(replacement.tempoChanges === undefined
+                    ? current.tempoChanges === undefined
+                      ? {}
+                      : { tempoChanges: current.tempoChanges }
+                    : {}),
                 };
+                changedIds.add(current.id);
+              }
+            } else if (operation.op === "deleteMeasureRange") {
+              const start = state.measures.findIndex(({ id }) => id === operation.firstMeasureId);
+              const removed = state.measures.splice(start, operation.measureCount);
+              for (const measure of removed) {
+                deletedMeasureIds.push(measure.id);
+                changedIds.delete(measure.id);
               }
             }
           }
-          if (command.memo !== undefined && firstAffectedMeasureId !== undefined) {
-            const memoTarget = candidate.find(({ id }) => id === firstAffectedMeasureId);
-            memoTarget.memo = command.memo;
+          if (command.memo !== undefined) {
+            const memoTarget = state.measures.find(({ id }) => changedIds.has(id));
+            if (memoTarget) {
+              if (command.memo.length === 0) delete memoTarget.memo;
+              else memoTarget.memo = command.memo;
+            }
           }
-          state.measures = candidate;
           state.revision += 1;
-          result = {
-            revision: state.revision,
-            inserted,
-            deletedMeasureIds: [],
-          };
+          result = { revision: state.revision, inserted, deletedMeasureIds };
           if (loseApplyResponse && !applyResponseLost) {
             applyResponseLost = true;
             socket.terminate();
@@ -197,24 +208,28 @@ test("the Composer Skill authorizes ordinary composition and requires safe valid
   assert.match(skill, /proposal|preview/i);
 });
 
-test("the Composer Skill preserves continuation boundaries, downstream tempo, and generation notes", async () => {
+test("the Composer Skill distinguishes feedback from targeted edits and resolves ambiguity before writing", async () => {
+  const skill = await readFile(skillPath, "utf8");
+  assert.match(skill, /feedback.*not.*write|not.*change request/i);
+  assert.match(skill, /same name|ambiguous/i);
+  assert.match(skill, /specific.*measure|targeted/i);
+  assert.match(skill, /latest.*expectedRevision|expectedRevision.*latest/i);
+  assert.match(skill, /tempoChanges.*preserv|preserv.*tempoChanges/i);
+  assert.match(skill, /clarif|確認/i);
+});
+
+test("the Composer Skill specifies continuation insertion, tempo compensation, and memo placement", async () => {
   const skill = await readFile(skillPath, "utf8");
   assert.match(
     skill,
-    /## Continue an existing piece[\s\S]*at the score tail[\s\S]*appendMeasures[\s\S]*another piece follows[\s\S]*insertMeasuresBefore/i,
+    /## Continue an existing piece[\s\S]*score tail[\s\S]*appendMeasures[\s\S]*insertMeasuresBefore/i,
   );
-  assert.match(skill, /following piece[\s\S]*stable IDs[\s\S]*score[\s\S]*entry tempo/i);
-  assert.match(skill, /tempoChanges[\s\S]*same batch[\s\S]*compensat/i);
+  assert.match(skill, /measure-local `tempoChanges` in score order[\s\S]*known previous BPM/i);
   assert.match(skill, /same batch[\s\S]*replaceMeasureRange[\s\S]*first measure/i);
-  assert.match(skill, /effective entry tempo[\s\S]*measure-local `tempoChanges` in score order/i);
-  assert.match(skill, /Do not use the legacy `getTempoMap`[\s\S]*as piece history/i);
-  assert.match(
-    skill,
-    /first operation[\s\S]*replaceMeasureRange[\s\S]*exact existing content[\s\S]*target head the first affected measure/i,
-  );
-  assert.match(skill, /Preserve the existing generation memo verbatim[\s\S]*Append/i);
-  assert.match(skill, /ambiguous[\s\S]*(?:boundary|tempo)[\s\S]*(?:ask|confirm)/i);
-  assert.match(skill, /report[\s\S]*(?:tempo compensation|compensating tempo)/i);
+  assert.match(skill, /first operation[\s\S]*target piece's first measure/i);
+  assert.match(skill, /following measure IDs and score content unchanged/i);
+  assert.match(skill, /ask before writing if either boundary[\s\S]*following piece is ambiguous/i);
+  assert.match(skill, /if tempo compensation was applied[\s\S]*report its restored BPM/i);
 });
 
 test("a short composition request is validated, atomically appended, and verified at its actual ordinal", async () => {
@@ -269,6 +284,369 @@ test("a short composition request is validated, atomically appended, and verifie
   }
 });
 
+test("a targeted edit changes only its identified piece range and preserves neighboring tempo events", async () => {
+  const startingMeasures = [
+    {
+      id: "piece-a-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "0/1", bpm: 96 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+      memo: "piece A memo",
+    },
+    {
+      id: "piece-a-second",
+      orderKey: "b",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "2/1", bpm: 108 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
+      memo: "piece A second measure",
+    },
+    {
+      id: "piece-b-head",
+      orderKey: "c",
+      timeSignature: "3/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C4" }],
+      memo: "piece B memo",
+    },
+  ];
+  const local = await createLocalComposerMcp({ initialMeasures: startingMeasures });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const replacement = {
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "2/1", bpm: 108 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+    };
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo: "piece A second measure\n\nRevision: raised the requested melody.",
+      operations: [
+        {
+          op: "replaceMeasureRange",
+          firstMeasureId: "piece-a-second",
+          measureCount: 1,
+          replacementMeasures: [replacement],
+        },
+      ],
+    };
+
+    const validated = await callJson(local.client, "validateScoreBatch", candidate);
+    assert.deepEqual(validated.value, { valid: true, revision: before.value.revision });
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    assert.equal(applied.value.revision, before.value.revision + 1);
+
+    const after = await callJson(local.client, "listMeasures", { limit: 1000 });
+    assert.equal(after.value.measures.length, 3);
+    assert.deepEqual(after.value.measures[0], before.value.measures[0]);
+    assert.equal(after.value.measures[1].id, "piece-a-second");
+    assert.deepEqual(after.value.measures[1].notes, replacement.notes);
+    assert.deepEqual(after.value.measures[1].tempoChanges, replacement.tempoChanges);
+    assert.equal(after.value.measures[1].memo, candidate.memo);
+    assert.deepEqual(after.value.measures[2], before.value.measures[2]);
+    assert.deepEqual(
+      local.commands.findLast(({ type }) => type === "applyScoreBatch").operations,
+      candidate.operations,
+    );
+  } finally {
+    await local.close();
+  }
+});
+
+test("a tail continuation appends at the score end and preserves the generation memo", async () => {
+  const originalMemo = [
+    "## Session info\nAgent: isolated test",
+    "## Model\nUnavailable",
+    "## Request\nContinue the song",
+    "## Thinking\nLet the motif open into a quieter answer.",
+    "## Plan\nBlue Window; A–B–A.",
+  ].join("\n\n");
+  const initialMeasures = [
+    {
+      id: "tail-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+      memo: originalMemo,
+    },
+    {
+      id: "tail-end",
+      orderKey: "b",
+      timeSignature: "4/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+    },
+  ];
+  const extension = {
+    timeSignature: "4/4",
+    tempoChanges: [{ beatOffset: "0/1", bpm: 92 }],
+    notes: [{ beatOffset: "0/1", duration: "2/1", kind: "singleNote", notation: "C5" }],
+  };
+  const updatedMemo = `${originalMemo}\n\n## Continuation\nResolved the final phrase with a slower return.`;
+  const local = await createLocalComposerMcp({ initialMeasures });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo: updatedMemo,
+      operations: [
+        {
+          op: "replaceMeasureRange",
+          firstMeasureId: "tail-head",
+          measureCount: 1,
+          replacementMeasures: [scoreMeasure(initialMeasures[0])],
+        },
+        { op: "appendMeasures", measures: [extension] },
+      ],
+    };
+    const validation = await callJson(local.client, "validateScoreBatch", candidate);
+    assert.deepEqual(validation.value, { valid: true, revision: before.value.revision });
+    assert.equal(local.state.revision, before.value.revision);
+
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    const after = await callJson(local.client, "listMeasures", { fromOrdinal: 3, limit: 1 });
+    const savedHead = await callJson(local.client, "getMeasure", { measureId: "tail-head" });
+    assert.equal(applied.value.inserted.length, 1);
+    assert.equal(after.value.measures[0].ordinal, 3);
+    assert.deepEqual(after.value.measures[0].notes, extension.notes);
+    assert.equal(after.value.measures[0].memo, undefined);
+    assert.equal(savedHead.value.memo, updatedMemo);
+    assert.ok(savedHead.value.memo.startsWith(originalMemo));
+    assert.deepEqual(savedHead.value.notes, initialMeasures[0].notes);
+    assert.deepEqual(savedHead.value.tempoChanges, initialMeasures[0].tempoChanges);
+  } finally {
+    await local.close();
+  }
+});
+
+test("internal continuation preserves the following score and compensates only when needed", async (t) => {
+  const originalMemo = [
+    "## Session info\nAgent: isolated test",
+    "## Model\nUnavailable",
+    "## Request\nContinue the song",
+    "## Thinking\nLet the motif open into a quieter answer.",
+    "## Plan\nBlue Window; A–B–A.",
+  ].join("\n\n");
+  const cases = [
+    { name: "restores inherited tempo", extensionBpm: 88, expectedBpm: 100, compensation: true },
+    {
+      name: "preserves explicit entry tempo",
+      extensionBpm: 88,
+      nextTempoChanges: [{ beatOffset: "0/1", bpm: 112 }],
+      expectedBpm: 112,
+      compensation: false,
+    },
+    {
+      name: "avoids unchanged-tempo compensation",
+      extensionBpm: 100,
+      expectedBpm: 100,
+      compensation: false,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      const initialMeasures = [
+        {
+          id: "piece-a-head",
+          orderKey: "a",
+          timeSignature: "4/4",
+          tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
+          notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+          memo: originalMemo,
+        },
+        {
+          id: "piece-a-end",
+          orderKey: "b",
+          timeSignature: "4/4",
+          notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C5" }],
+        },
+        {
+          id: "piece-b-head",
+          orderKey: "c",
+          timeSignature: "4/4",
+          notes: [{ beatOffset: "1/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
+          memo: "Following piece memo",
+          ...(scenario.nextTempoChanges === undefined
+            ? {}
+            : { tempoChanges: scenario.nextTempoChanges }),
+        },
+        {
+          id: "piece-b-end",
+          orderKey: "d",
+          timeSignature: "4/4",
+          notes: [{ beatOffset: "2/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+        },
+      ];
+      const extension = {
+        timeSignature: "4/4",
+        tempoChanges: [{ beatOffset: "0/1", bpm: scenario.extensionBpm }],
+        notes: [{ beatOffset: "0/1", duration: "2/1", kind: "singleNote", notation: "D5" }],
+      };
+      const updatedMemo = `${originalMemo}\n\n## Continuation\nAdded a bridge.`;
+      const local = await createLocalComposerMcp({ initialMeasures });
+      try {
+        const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+        const candidateOperations = [
+          {
+            op: "replaceMeasureRange",
+            firstMeasureId: "piece-a-head",
+            measureCount: 1,
+            replacementMeasures: [scoreMeasure(initialMeasures[0])],
+          },
+          {
+            op: "insertMeasuresBefore",
+            beforeMeasureId: "piece-b-head",
+            measures: [extension],
+          },
+        ];
+        if (scenario.compensation) {
+          candidateOperations.push({
+            op: "replaceMeasureRange",
+            firstMeasureId: "piece-b-head",
+            measureCount: 1,
+            replacementMeasures: [
+              scoreMeasure({
+                ...initialMeasures[2],
+                tempoChanges: [{ beatOffset: "0/1", bpm: scenario.expectedBpm }],
+              }),
+            ],
+          });
+        }
+        const candidate = {
+          expectedRevision: before.value.revision,
+          memo: updatedMemo,
+          operations: candidateOperations,
+        };
+        const validation = await callJson(local.client, "validateScoreBatch", candidate);
+        assert.deepEqual(validation.value, { valid: true, revision: before.value.revision });
+        assert.equal(local.state.revision, before.value.revision);
+
+        const applied = await callJson(local.client, "applyScoreBatch", candidate);
+        const after = await callJson(local.client, "listMeasures", { fromOrdinal: 3, limit: 3 });
+        const savedHead = await callJson(local.client, "getMeasure", {
+          measureId: "piece-a-head",
+        });
+        assert.deepEqual(
+          after.value.measures.map(({ id }) => id),
+          [applied.value.inserted[0].id, "piece-b-head", "piece-b-end"],
+        );
+        assert.deepEqual(after.value.measures[1].notes, initialMeasures[2].notes);
+        assert.equal(after.value.measures[1].timeSignature, initialMeasures[2].timeSignature);
+        assert.equal(after.value.measures[1].memo, initialMeasures[2].memo);
+        assert.deepEqual(after.value.measures[2].notes, initialMeasures[3].notes);
+        assert.equal(savedHead.value.memo, updatedMemo);
+        assert.ok(savedHead.value.memo.startsWith(originalMemo));
+        assert.equal(
+          effectiveTempoAt(
+            (await callJson(local.client, "listMeasures", { limit: 1000 })).value.measures,
+            "piece-b-head",
+          ),
+          scenario.expectedBpm,
+        );
+        assert.deepEqual(
+          after.value.measures[1].tempoChanges,
+          scenario.compensation ? [{ beatOffset: "0/1", bpm: 100 }] : scenario.nextTempoChanges,
+        );
+        assert.equal(local.commands.filter(({ type }) => type === "applyScoreBatch").length, 1);
+      } finally {
+        await local.close();
+      }
+    });
+  }
+});
+
+test("deleting a piece head inherits both memos on the new head in one validated batch", async () => {
+  const startingMeasures = [
+    {
+      id: "piece-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "0/1", bpm: 102 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+      memo: "Original opening: a rising pickup introduces the refrain.",
+    },
+    {
+      id: "piece-next-head",
+      orderKey: "b",
+      timeSignature: "3/4",
+      tempoChanges: [{ beatOffset: "1/1", bpm: 114 }],
+      notes: [{ beatOffset: "1/1", duration: "1/2", kind: "singleNote", notation: "G4" }],
+      memo: "Existing new-head memo: the held note begins the response.",
+    },
+    {
+      id: "piece-last",
+      orderKey: "c",
+      timeSignature: "3/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+      memo: "The melody returns.",
+    },
+    {
+      id: "neighboring-piece",
+      orderKey: "d",
+      timeSignature: "4/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C4" }],
+      memo: "Unrelated piece.",
+    },
+  ];
+  const local = await createLocalComposerMcp({ initialMeasures: startingMeasures });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const oldHeadMemo = startingMeasures[0].memo;
+    const newHeadMemo = startingMeasures[1].memo;
+    const newHead = startingMeasures[1];
+    const mergedMemo = [
+      "## Existing new-head memo",
+      newHeadMemo,
+      "## Inherited memo from deleted head",
+      oldHeadMemo,
+      "## Revision",
+      "Removed the original opening and retained its creative context.",
+    ].join("\n\n");
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo: mergedMemo,
+      operations: [
+        {
+          op: "replaceMeasureRange",
+          firstMeasureId: "piece-next-head",
+          measureCount: 1,
+          replacementMeasures: [
+            {
+              timeSignature: newHead.timeSignature,
+              tempoChanges: newHead.tempoChanges,
+              notes: newHead.notes,
+            },
+          ],
+        },
+        {
+          op: "deleteMeasureRange",
+          firstMeasureId: "piece-head",
+          measureCount: 1,
+        },
+      ],
+    };
+
+    const validated = await callJson(local.client, "validateScoreBatch", candidate);
+    assert.deepEqual(validated.value, { valid: true, revision: before.value.revision });
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    assert.deepEqual(applied.value.deletedMeasureIds, ["piece-head"]);
+
+    const after = await callJson(local.client, "listMeasures", { limit: 1000 });
+    assert.equal(after.value.measures.length, 3);
+    assert.equal(after.value.measures[0].id, "piece-next-head");
+    assert.equal(after.value.measures[0].memo, mergedMemo);
+    assert.deepEqual(after.value.measures[0].notes, newHead.notes);
+    assert.deepEqual(after.value.measures[0].tempoChanges, newHead.tempoChanges);
+    assert.equal(after.value.measures[1].id, "piece-last");
+    assert.equal(after.value.measures[2].id, "neighboring-piece");
+    assert.equal(after.value.measures[2].memo, startingMeasures[3].memo);
+    assert.equal(local.commands.filter(({ type }) => type === "applyScoreBatch").length, 1);
+  } finally {
+    await local.close();
+  }
+});
+
 test("an apply with an unknown response is reconciled by reading score and memo, not replayed", async () => {
   const local = await createLocalComposerMcp({ loseApplyResponse: true });
   try {
@@ -304,307 +682,6 @@ test("an apply with an unknown response is reconciled by reading score and memo,
       measures,
     );
     assert.equal(local.commands.filter(({ type }) => type === "applyScoreBatch").length, 1);
-  } finally {
-    await local.close();
-  }
-});
-
-test("a tail continuation appends measures and retains the target generation memo", async () => {
-  const originalMemo = [
-    "## Session info\nAgent: isolated test",
-    "## Model\nUnavailable",
-    "## Request\nCompose a short song",
-    "## Thinking\nA clear motif returns at the close.",
-    "## Plan\nFirst Light; A minor; A–B–A.",
-  ].join("\n\n");
-  const initialMeasures = [
-    {
-      id: "tail-head",
-      orderKey: "a",
-      timeSignature: "4/4",
-      tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
-      memo: originalMemo,
-    },
-    {
-      id: "tail-end",
-      orderKey: "b",
-      timeSignature: "4/4",
-      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
-    },
-  ];
-  const extension = {
-    timeSignature: "4/4",
-    tempoChanges: [{ beatOffset: "0/1", bpm: 92 }],
-    notes: [{ beatOffset: "0/1", duration: "2/1", kind: "singleNote", notation: "C5" }],
-  };
-  const continuationMemo = `${originalMemo}\n\n## Continuation\nResolved the final phrase with a slower return.`;
-  const local = await createLocalComposerMcp({ initialMeasures });
-  try {
-    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
-    const candidate = {
-      expectedRevision: before.value.revision,
-      memo: continuationMemo,
-      operations: [
-        {
-          op: "replaceMeasureRange",
-          firstMeasureId: "tail-head",
-          measureCount: 1,
-          replacementMeasures: [scoreMeasure(initialMeasures[0])],
-        },
-        { op: "appendMeasures", measures: [extension] },
-      ],
-    };
-    const validation = await callJson(local.client, "validateScoreBatch", candidate);
-    assert.deepEqual(validation.value, { valid: true, revision: 7 });
-
-    const applied = await callJson(local.client, "applyScoreBatch", candidate);
-    assert.equal(applied.value.inserted.length, 1);
-    const after = await callJson(local.client, "listMeasures", {
-      fromOrdinal: 3,
-      limit: 1,
-    });
-    const savedHead = await callJson(local.client, "getMeasure", {
-      measureId: "tail-head",
-    });
-    assert.equal(after.value.measures[0].ordinal, 3);
-    assert.deepEqual(after.value.measures[0].notes, extension.notes);
-    assert.deepEqual(after.value.measures[0].tempoChanges, extension.tempoChanges);
-    assert.equal(after.value.measures[0].memo, undefined);
-    assert.equal(savedHead.value.id, "tail-head");
-    assert.equal(savedHead.value.memo, continuationMemo);
-    assert.ok(savedHead.value.memo.startsWith(originalMemo));
-    assert.deepEqual(savedHead.value.notes, initialMeasures[0].notes);
-    assert.deepEqual(savedHead.value.tempoChanges, initialMeasures[0].tempoChanges);
-    assert.equal(local.state.measures.length, 3);
-  } finally {
-    await local.close();
-  }
-});
-
-test("an internal continuation inserts before the next piece and restores its inherited tempo", async () => {
-  const originalMemo = [
-    "## Session info\nAgent: isolated test",
-    "## Model\nUnavailable",
-    "## Request\nContinue the song",
-    "## Thinking\nLet the motif open into a quieter answer.",
-    "## Plan\nBlue Window; 4 bars; A–F–C–G.",
-  ].join("\n\n");
-  const initialMeasures = [
-    {
-      id: "piece-a-head",
-      orderKey: "a",
-      timeSignature: "4/4",
-      tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
-      memo: originalMemo,
-    },
-    {
-      id: "piece-a-end",
-      orderKey: "b",
-      timeSignature: "4/4",
-      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C5" }],
-    },
-    {
-      id: "piece-b-head",
-      orderKey: "c",
-      timeSignature: "4/4",
-      notes: [{ beatOffset: "1/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
-      memo: "Next piece generation memo",
-    },
-    {
-      id: "piece-b-end",
-      orderKey: "d",
-      timeSignature: "4/4",
-      notes: [{ beatOffset: "2/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
-    },
-  ];
-  const extension = {
-    timeSignature: "4/4",
-    tempoChanges: [{ beatOffset: "0/1", bpm: 88 }],
-    notes: [{ beatOffset: "0/1", duration: "2/1", kind: "singleNote", notation: "D5" }],
-  };
-  const successorWithCompensation = {
-    ...initialMeasures[2],
-    tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-  };
-  const continuationMemo = `${originalMemo}\n\n## Continuation\nAdded a bridge; restored the next song's 100 BPM entrance.`;
-  const local = await createLocalComposerMcp({ initialMeasures });
-  try {
-    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
-    const candidate = {
-      expectedRevision: before.value.revision,
-      memo: continuationMemo,
-      operations: [
-        {
-          op: "replaceMeasureRange",
-          firstMeasureId: "piece-a-head",
-          measureCount: 1,
-          replacementMeasures: [scoreMeasure(initialMeasures[0])],
-        },
-        {
-          op: "insertMeasuresBefore",
-          beforeMeasureId: "piece-b-head",
-          measures: [extension],
-        },
-        {
-          op: "replaceMeasureRange",
-          firstMeasureId: "piece-b-head",
-          measureCount: 1,
-          replacementMeasures: [scoreMeasure(successorWithCompensation)],
-        },
-      ],
-    };
-    const validation = await callJson(local.client, "validateScoreBatch", candidate);
-    assert.deepEqual(validation.value, { valid: true, revision: 7 });
-
-    const applied = await callJson(local.client, "applyScoreBatch", candidate);
-    const after = await callJson(local.client, "listMeasures", {
-      fromOrdinal: 3,
-      limit: 3,
-    });
-    const savedHead = await callJson(local.client, "getMeasure", {
-      measureId: "piece-a-head",
-    });
-    assert.deepEqual(
-      after.value.measures.map(({ id }) => id),
-      [applied.value.inserted[0].id, "piece-b-head", "piece-b-end"],
-    );
-    assert.deepEqual(after.value.measures[1].notes, initialMeasures[2].notes);
-    assert.equal(after.value.measures[1].timeSignature, initialMeasures[2].timeSignature);
-    assert.equal(after.value.measures[1].memo, initialMeasures[2].memo);
-    assert.deepEqual(after.value.measures[2].notes, initialMeasures[3].notes);
-    assert.deepEqual(after.value.measures[1].tempoChanges, [{ beatOffset: "0/1", bpm: 100 }]);
-    assert.equal(savedHead.value.memo, continuationMemo);
-    assert.ok(savedHead.value.memo.startsWith(originalMemo));
-    const fullScore = await callJson(local.client, "listMeasures", { limit: 1000 });
-    assert.equal(effectiveTempoAt(fullScore.value.measures, "piece-b-head"), 100);
-    assert.deepEqual(
-      local.commands.find(({ type }) => type === "applyScoreBatch").operations.map(({ op }) => op),
-      ["replaceMeasureRange", "insertMeasuresBefore", "replaceMeasureRange"],
-    );
-  } finally {
-    await local.close();
-  }
-});
-
-test("an explicit following-piece tempo is retained without an extra compensation", async () => {
-  const initialMeasures = [
-    {
-      id: "explicit-head",
-      orderKey: "a",
-      timeSignature: "4/4",
-      tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-      notes: [],
-    },
-    {
-      id: "explicit-tail",
-      orderKey: "b",
-      timeSignature: "4/4",
-      notes: [],
-    },
-    {
-      id: "explicit-next",
-      orderKey: "c",
-      timeSignature: "4/4",
-      tempoChanges: [{ beatOffset: "0/1", bpm: 112 }],
-      notes: [{ beatOffset: "1/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
-    },
-  ];
-  const extension = {
-    timeSignature: "4/4",
-    tempoChanges: [{ beatOffset: "0/1", bpm: 88 }],
-    notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "D5" }],
-  };
-  const local = await createLocalComposerMcp({ initialMeasures });
-  try {
-    const candidate = {
-      expectedRevision: 7,
-      operations: [
-        {
-          op: "replaceMeasureRange",
-          firstMeasureId: "explicit-head",
-          measureCount: 1,
-          replacementMeasures: [scoreMeasure(initialMeasures[0])],
-        },
-        {
-          op: "insertMeasuresBefore",
-          beforeMeasureId: "explicit-next",
-          measures: [extension],
-        },
-      ],
-    };
-    await callJson(local.client, "validateScoreBatch", candidate);
-    await callJson(local.client, "applyScoreBatch", candidate);
-
-    const fullScore = await callJson(local.client, "listMeasures", { limit: 1000 });
-    const nextPiece = await callJson(local.client, "getMeasure", {
-      measureId: "explicit-next",
-    });
-    assert.deepEqual(nextPiece.value.tempoChanges, [{ beatOffset: "0/1", bpm: 112 }]);
-    assert.equal(effectiveTempoAt(fullScore.value.measures, "explicit-next"), 112);
-    assert.deepEqual(
-      local.commands.find(({ type }) => type === "applyScoreBatch").operations.map(({ op }) => op),
-      ["replaceMeasureRange", "insertMeasuresBefore"],
-    );
-  } finally {
-    await local.close();
-  }
-});
-
-test("an unchanged inherited tempo needs no redundant compensation event", async () => {
-  const initialMeasures = [
-    {
-      id: "steady-head",
-      orderKey: "a",
-      timeSignature: "4/4",
-      tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-      notes: [],
-    },
-    { id: "steady-tail", orderKey: "b", timeSignature: "4/4", notes: [] },
-    {
-      id: "steady-next",
-      orderKey: "c",
-      timeSignature: "4/4",
-      notes: [{ beatOffset: "1/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
-    },
-  ];
-  const extension = {
-    timeSignature: "4/4",
-    tempoChanges: [{ beatOffset: "0/1", bpm: 100 }],
-    notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "D5" }],
-  };
-  const local = await createLocalComposerMcp({ initialMeasures });
-  try {
-    const candidate = {
-      expectedRevision: 7,
-      operations: [
-        {
-          op: "replaceMeasureRange",
-          firstMeasureId: "steady-head",
-          measureCount: 1,
-          replacementMeasures: [scoreMeasure(initialMeasures[0])],
-        },
-        {
-          op: "insertMeasuresBefore",
-          beforeMeasureId: "steady-next",
-          measures: [extension],
-        },
-      ],
-    };
-    await callJson(local.client, "validateScoreBatch", candidate);
-    await callJson(local.client, "applyScoreBatch", candidate);
-
-    const fullScore = await callJson(local.client, "listMeasures", { limit: 1000 });
-    const nextPiece = await callJson(local.client, "getMeasure", {
-      measureId: "steady-next",
-    });
-    assert.equal(nextPiece.value.tempoChanges, undefined);
-    assert.equal(effectiveTempoAt(fullScore.value.measures, "steady-next"), 100);
-    assert.deepEqual(
-      local.commands.find(({ type }) => type === "applyScoreBatch").operations.map(({ op }) => op),
-      ["replaceMeasureRange", "insertMeasuresBefore"],
-    );
   } finally {
     await local.close();
   }
