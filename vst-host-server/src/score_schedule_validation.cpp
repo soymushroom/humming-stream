@@ -148,6 +148,35 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                            bool skipRecoverableEvents)
 {
     if (sampleRate <= 0) throw ScoreError("PlaybackLimitReached", "invalid sample rate");
+    // Derive the voice-retention horizon from this candidate instead of a fixed preparation gap.
+    std::int64_t earliestPreRollSamples = 0;
+    std::optional<std::string> lookAfter;
+    while (auto candidate = next(lookAfter))
+    {
+        const auto& measure = candidate->measure;
+        lookAfter = measure.orderKey;
+        const auto errors = validateMeasure(measure, capabilities);
+        if (std::any_of(errors.begin(), errors.end(), [](const ValidationError& error) {
+                return !error.noteIndex;
+            }))
+            continue;
+        std::vector<bool> invalidNotes(measure.data.notes.size());
+        for (const auto& error : errors)
+            if (error.noteIndex && *error.noteIndex < invalidNotes.size())
+                invalidNotes[*error.noteIndex] = true;
+        for (std::size_t i = 0; i < measure.data.notes.size(); ++i)
+        {
+            const auto& note = measure.data.notes[i];
+            if (invalidNotes[i] ||
+                (start && measure.id == start->measureId &&
+                 compareOffsets(note.beatOffset, start->beatOffset) < 0))
+                continue;
+            for (const auto& action : converter.convert(note))
+                if (action.anchor == MidiAnchor::onset)
+                    earliestPreRollSamples = std::min(
+                        earliestPreRollSamples, offsetSamples(action.offset, sampleRate));
+        }
+    }
     auto bpm = defaultBpm;
     auto perBeat = samplesPerBeat(sampleRate, bpm);
     auto elapsed = zero();
@@ -175,7 +204,35 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         std::string sourceMeasureId;
         bool sounding = false;
     };
-    std::vector<std::optional<Voice>> voices(16 * 128);
+    std::vector<std::vector<Voice>> voices(16 * 128);
+    std::vector<ValidationError> diagnostics;
+    bool hasScheduleConflict = false;
+    const auto location = [](const ValidationError& error) {
+        return ValidationLocation{error.measureId, error.noteIndex, error.beatOffset,
+                                  error.operationIndex, error.measureIndex};
+    };
+    const auto addDiagnostic = [&](ValidationError error) {
+        if (error.suggestion.empty()) error.suggestion = validationSuggestion(error);
+        diagnostics.push_back(std::move(error));
+    };
+    const auto addPair = [&](ValidationError earlier, ValidationError later) {
+        earlier.conflictingWith = location(later);
+        later.conflictingWith = location(earlier);
+        if (earlier.suggestion.empty()) earlier.suggestion = validationSuggestion(earlier);
+        if (later.suggestion.empty()) later.suggestion = validationSuggestion(later);
+        for (std::size_t i = 0; i + 1 < diagnostics.size(); ++i)
+            if (diagnostics[i].reason == earlier.reason && diagnostics[i].measureId == earlier.measureId &&
+                diagnostics[i].noteIndex == earlier.noteIndex &&
+                diagnostics[i].operationIndex == earlier.operationIndex &&
+                diagnostics[i].measureIndex == earlier.measureIndex &&
+                diagnostics[i + 1].reason == later.reason && diagnostics[i + 1].measureId == later.measureId &&
+                diagnostics[i + 1].noteIndex == later.noteIndex &&
+                diagnostics[i + 1].operationIndex == later.operationIndex &&
+                diagnostics[i + 1].measureIndex == later.measureIndex)
+                return;
+        addDiagnostic(std::move(earlier));
+        addDiagnostic(std::move(later));
+    };
     const auto rejectKey = [&](const Voice& voice, const ValidationError& other,
                                const BeatFraction& onsetExact, std::int64_t offset,
                                const BeatFraction& origin) {
@@ -183,36 +240,40 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         auto later = other;
         earlier.reason = later.reason = "overlapping MIDI keys";
         if (voice.sounding)
-            throw ScoreError("PlaybackScheduleConflict", "note conflicts with a sounding voice", {later});
+        {
+            addDiagnostic(std::move(later));
+            hasScheduleConflict = true;
+            return;
+        }
         const auto onsetSample = rounded(voice.onsetExact - origin);
         earlier.requiredIntervalSamples = later.requiredIntervalSamples = rounded(*voice.endExact - origin) - onsetSample;
         earlier.actualIntervalSamples = later.actualIntervalSamples = rounded(onsetExact - origin) - onsetSample + offset;
         earlier.sampleRate = later.sampleRate = sampleRate;
-        ScoreError failure("PlaybackScheduleConflict", "overlapping MIDI keys", {earlier, later});
-        if (start && later.beatOffset)
-            failure.position = ScorePosition{later.measureId, *later.beatOffset};
-        throw failure;
+        addPair(std::move(earlier), std::move(later));
+        hasScheduleConflict = true;
     };
     const auto advance = [&](const BeatFraction& target) {
         for (;;)
         {
             std::optional<BeatFraction> earliest;
-            for (const auto& voice : voices)
-                if (voice && !voice->endSample && voice->endBeat <= target &&
-                    (!earliest || voice->endBeat < *earliest))
-                    earliest = voice->endBeat;
+            for (const auto& keyVoices : voices)
+                for (const auto& voice : keyVoices)
+                    if (!voice.endSample && voice.endBeat <= target &&
+                        (!earliest || voice.endBeat < *earliest))
+                        earliest = voice.endBeat;
             if (!earliest) break;
             elapsed = elapsed + (*earliest - scoreBeat) * perBeat;
             scoreBeat = *earliest;
             const auto end = rounded(rangeOrigin ? elapsed - *rangeOrigin : elapsed);
-            for (auto& voice : voices)
-                if (voice && !voice->endSample && voice->endBeat <= *earliest)
-                {
-                    if (!voice->sounding && end <= voice->onset)
-                        throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
-                    voice->endSample = end;
-                    voice->endExact = elapsed;
-                }
+            for (auto& keyVoices : voices)
+                for (auto& voice : keyVoices)
+                    if (!voice.endSample && voice.endBeat <= *earliest)
+                    {
+                        if (!voice.sounding && end <= voice.onset)
+                            throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
+                        voice.endSample = end;
+                        voice.endExact = elapsed;
+                    }
         }
         elapsed = elapsed + (target - scoreBeat) * perBeat;
         scoreBeat = target;
@@ -244,25 +305,27 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
         }
         if (!errors.empty())
         {
+            const bool invalidMeasure = std::any_of(errors.begin(), errors.end(), [](const ValidationError& error) {
+                return !error.noteIndex;
+            });
             for (auto& error : errors)
+            {
                 if (error.noteIndex && *error.noteIndex < measure.data.notes.size() &&
                     validPositionOffset(measure.data.notes[*error.noteIndex].beatOffset, measure.data.timeSignature))
                     error.beatOffset = measure.data.notes[*error.noteIndex].beatOffset;
-            const auto unsupported = std::any_of(errors.begin(), errors.end(), [](const ValidationError& error) {
-                return error.failure == ValidationFailure::unsupportedNotation;
-            });
-            if (candidate->operationIndex)
-                for (auto& error : errors)
+                if (candidate->operationIndex)
                 {
                     error.measureId.clear();
                     error.operationIndex = candidate->operationIndex;
                     error.measureIndex = candidate->measureIndex;
                 }
-            ScoreError failure(unsupported ? "UnsupportedNotation" : "InvalidScore",
-                               "candidate score is invalid", errors);
-            if (start && errors.front().beatOffset && !errors.front().measureId.empty())
-                failure.position = ScorePosition{errors.front().measureId, *errors.front().beatOffset};
-            throw failure;
+                if (error.noteIndex && *error.noteIndex < skippedNotes.size())
+                    skippedNotes[*error.noteIndex] = true;
+                error.suggestion = validationSuggestion(error);
+                addDiagnostic(std::move(error));
+            }
+            if (invalidMeasure)
+                throw ScoreError("InvalidScore", "candidate measure is invalid", std::move(diagnostics));
         }
         struct Event { std::string offset; std::size_t index; bool tempo; bool boundary = false; };
         std::vector<Event> events;
@@ -296,9 +359,9 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 {
                     const auto duration = BeatFraction::parse(voice.remainingBeats);
                     if (duration <= zero()) continue;
-                    voices[(voice.channel - 1) * 128 + voice.note] =
+                    voices[(voice.channel - 1) * 128 + voice.note].push_back(
                         Voice{scoreBeat + duration, rounded(elapsed - *rangeOrigin), std::nullopt,
-                              elapsed, std::nullopt, {}, {}, true};
+                              elapsed, std::nullopt, {}, {}, true});
                 }
                 continue;
             }
@@ -309,25 +372,18 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 continue;
             }
             const auto& scoreNote = measure.data.notes[event.index];
+            ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index, "",
+                                   event.offset, candidate->operationIndex, candidate->measureIndex};
             if (singleNoteConnectionArticulation(scoreNote.articulation) &&
                 (!previous || previous->kind != "singleNote" ||
                  scoreBeat <= previous->onsetBeat || previous->endBeat <= scoreBeat))
             {
-                ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index,
-                                       "connection requires an adjacent overlapping single note",
-                                       event.offset, candidate->operationIndex, candidate->measureIndex};
-                if (candidate->operationIndex)
-                {
-                    detail.measureId.clear();
-                    detail.operationIndex = candidate->operationIndex;
-                    detail.measureIndex = candidate->measureIndex;
-                }
-                throw ScoreError("InvalidScore", "ambiguous or invalid single-note connection", {detail});
+                detail.reason = "connection requires an adjacent overlapping single note";
+                if (previous) detail.conflictingWith = location(previous->detail);
+                addDiagnostic(detail);
             }
             const auto onset = rounded(rangeOrigin ? elapsed - *rangeOrigin : elapsed);
             const auto actions = converter.convert(scoreNote);
-            ValidationError detail{candidate->operationIndex ? "" : measure.id, event.index, "",
-                                   event.offset, candidate->operationIndex, candidate->measureIndex};
             std::int64_t first = 0;
             bool hasSelection = false;
             std::optional<std::pair<std::chrono::microseconds, std::int64_t>> previousStage;
@@ -354,10 +410,8 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 earlier.requiredIntervalSamples = detail.requiredIntervalSamples = -first;
                 earlier.actualIntervalSamples = detail.actualIntervalSamples = separation;
                 earlier.sampleRate = detail.sampleRate = sampleRate;
-                ScoreError failure("PlaybackScheduleConflict", "overlapping MIDI selection sequences",
-                                   {std::move(earlier), std::move(detail)});
-                if (start) failure.position = ScorePosition{measure.id, event.offset};
-                throw failure;
+                addPair(std::move(earlier), detail);
+                hasScheduleConflict = true;
             }
             const auto resolveEnd = [&](Voice& voice) {
                 if (voice.endExact) return;
@@ -417,31 +471,31 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
             for (const auto& action : actions)
                 if (action.anchor == MidiAnchor::onset && action.message == MidiMessage::noteOn)
                 {
-                    auto& voice = voices[(action.channel - 1) * 128 + action.number];
+                    auto& keyVoices = voices[(action.channel - 1) * 128 + action.number];
                     const auto offset = offsetSamples(action.offset, sampleRate);
-                    if (voice)
+                    for (auto& voice : keyVoices)
                     {
-                        resolveEnd(*voice);
-                        const bool reversed = voice->sourceMeasureId == measure.id && voice->detail.noteIndex &&
-                            event.index < *voice->detail.noteIndex;
+                        resolveEnd(voice);
+                        const bool reversed = voice.sourceMeasureId == measure.id && voice.detail.noteIndex &&
+                            event.index < *voice.detail.noteIndex;
                         bool overlap;
-                        if (*voice->endExact <= elapsed)
+                        if (*voice.endExact <= elapsed)
                         {
                             const auto gap = rangeOrigin
                                 ? SampleInterval{rounded(elapsed - *rangeOrigin) -
-                                                 rounded(*voice->endExact - *rangeOrigin), *rangeOrigin}
-                                : minimumSeparation(*voice->endExact, elapsed, voice->onsetExact);
+                                                 rounded(*voice.endExact - *rangeOrigin), *rangeOrigin}
+                                : minimumSeparation(*voice.endExact, elapsed, voice.onsetExact);
                             overlap = gap.samples < -offset || (gap.samples == -offset && reversed);
-                            if (overlap) rejectKey(*voice, detail, elapsed, offset, gap.origin);
+                            if (overlap) rejectKey(voice, detail, elapsed, offset, gap.origin);
                         }
                         else
                         {
                             const auto gap = rangeOrigin
-                                ? SampleInterval{rounded(*voice->endExact - *rangeOrigin) -
+                                ? SampleInterval{rounded(*voice.endExact - *rangeOrigin) -
                                                  rounded(elapsed - *rangeOrigin), *rangeOrigin}
-                                : maximumSeparation(elapsed, *voice->endExact, voice->onsetExact);
+                                : maximumSeparation(elapsed, *voice.endExact, voice.onsetExact);
                             overlap = gap.samples > offset || (gap.samples == offset && reversed);
-                            if (overlap) rejectKey(*voice, detail, elapsed, offset, gap.origin);
+                            if (overlap) rejectKey(voice, detail, elapsed, offset, gap.origin);
                         }
                     }
                 }
@@ -449,18 +503,42 @@ void validateScoreSchedule(double defaultBpm, const CandidateNext& next,
                 return action.role == MidiRole::trigger && action.message == MidiMessage::noteOn;
             });
             if (trigger == actions.end()) throw ScoreError("InvalidScore", "missing MIDI trigger");
-            voices[(trigger->channel - 1) * 128 + trigger->number] =
+            voices[(trigger->channel - 1) * 128 + trigger->number].push_back(
                 Voice{scoreBeat + BeatFraction::parse(measure.data.notes[event.index].duration), onset, std::nullopt,
-                      elapsed, std::nullopt, detail, measure.id};
+                      elapsed, std::nullopt, detail, measure.id});
             previous = PreviousNote{elapsed, std::move(detail), hasSelection, scoreBeat,
                                     scoreBeat + BeatFraction::parse(scoreNote.duration), scoreNote.kind};
+            const auto earliestFutureOnset = elapsed +
+                BeatFraction(Integer(earliestPreRollSamples), Integer(1));
+            for (auto& keyVoices : voices)
+                std::erase_if(keyVoices, [&](const Voice& voice) {
+                    return voice.endExact && *voice.endExact <= earliestFutureOnset;
+                });
         }
         const auto end = BeatFraction::parse(measure.data.timeSignature) *
             BeatFraction(Integer(4), Integer(1));
         measureStart = measureStart + end;
         advance(measureStart);
     }
-    for (const auto& voice : voices)
-        if (voice && !voice->endSample) advance(voice->endBeat);
+    for (const auto& keyVoices : voices)
+        for (const auto& voice : keyVoices)
+            if (!voice.endSample) advance(voice.endBeat);
+    if (!diagnostics.empty())
+    {
+        const auto unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const ValidationError& error) {
+            return error.failure == ValidationFailure::unsupportedNotation;
+        });
+        const auto code = hasScheduleConflict ? "PlaybackScheduleConflict" :
+            unsupported ? "UnsupportedNotation" : "InvalidScore";
+        ScoreError failure(code, "candidate score has playability violations", std::move(diagnostics));
+        if (start)
+            for (auto it = failure.details.rbegin(); it != failure.details.rend(); ++it)
+                if (!it->measureId.empty() && it->beatOffset)
+                {
+                    failure.position = ScorePosition{it->measureId, *it->beatOffset};
+                    break;
+                }
+        throw failure;
+    }
 }
 }

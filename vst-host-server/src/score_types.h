@@ -70,6 +70,14 @@ struct NotationCapabilities
 };
 
 enum class ValidationFailure { invalid, unsupportedNotation };
+struct ValidationLocation
+{
+    std::string measureId;
+    std::optional<std::size_t> noteIndex;
+    std::optional<std::string> beatOffset;
+    std::optional<std::size_t> operationIndex;
+    std::optional<std::size_t> measureIndex;
+};
 struct ValidationError
 {
     std::string measureId;
@@ -82,10 +90,13 @@ struct ValidationError
     std::optional<std::int64_t> actualIntervalSamples;
     std::optional<std::int64_t> sampleRate;
     ValidationFailure failure = ValidationFailure::invalid;
+    std::string suggestion;
+    std::optional<ValidationLocation> conflictingWith;
 };
 
 std::vector<ValidationError> validateMeasure(
     const Measure& measure, const NotationCapabilities& capabilities);
+std::string validationSuggestion(const ValidationError& error);
 bool validPositionOffset(const std::string& offset, const std::string& timeSignature);
 bool validNoteDuration(const std::string& duration);
 // Tempo points may also be anchored exactly at a measure's end.
