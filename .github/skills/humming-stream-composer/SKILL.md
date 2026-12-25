@@ -1,6 +1,6 @@
 ---
 name: humming-stream-composer
-description: "Compose original Humming Stream music from natural-language requests and safely append validated scores; keep ideas, previews, and feedback read-only."
+description: "Compose original Humming Stream music and safely make targeted, validated score edits from natural-language requests; keep ideas, previews, and feedback read-only."
 ---
 
 # Compose for Humming Stream
@@ -12,7 +12,29 @@ Use the user's natural-language request as the brief. For an ordinary request to
 - A request for an idea, proposal, preview, or plan only is read-only. Do not call score or playback tools for it.
 - A request to compose or add a song authorizes appending it. Do not interpret that as permission to edit, replace, or delete existing measures.
 - Feedback about an existing song is not a change request. Do not write unless the user explicitly asks for a revision.
+- A targeted revision authorizes only the specified changes to the identified piece. Preserve all other measures and events. Ask before writing only when the target or requested change is ambiguous.
 - Respect “do not save,” “do not play,” and other explicit constraints. Never start, stop, pause, seek, or otherwise change playback as part of composing or saving.
+
+## Identify a piece and scope an edit
+
+1. A piece is a contiguous run of measures identified during the conversation by its title and current first/last measure IDs. Do not create or assume persistent piece IDs, boundaries, or ownership for unassigned measures.
+2. Before an edit, read the current score with `listMeasures` through the last page. Require the same `revision` on every page; if it changes, restart the read. Use current measure IDs and contents, not a remembered ordinal, an old title, or a memo alone. Read the candidate range with `getMeasure`, including its memo.
+3. If a title matches multiple pieces, the current score no longer matches the remembered boundaries, a different session may be intended, or the requested range/change cannot be determined, ask one concise clarifying question and do not write. Do not guess or broaden the requested range. If current IDs and context identify one target unambiguously, proceed without unnecessary confirmation.
+4. Treat reactions such as “I like this” or “that ending works” as feedback, not authorization to edit. For a requested change, translate only the explicitly requested part into the smallest contiguous measure range that can express it. Do not rework adjacent pieces or infer additional changes from feedback.
+5. Read every measure in the target range before replacing it. A replacement is a full-measure replacement: preserve all notes, time signatures, and `tempoChanges` that the user did not ask to change. Never silently drop tempo events or other unrequested content. Do not change playback.
+
+## Preserve generation memos during edits
+
+- A batch `memo` replaces the current memo on the first surviving affected measure in score order; it does not append to the old text. Read the relevant memo(s) first and compose the submitted memo to retain their existing content verbatim, then add a concise revision reason. Do not include private chain-of-thought or fabricate session/model identifiers.
+- If deleting the first measure of a piece while later measures remain, carry the old head's memo to the new head without losing the new head's existing memo. In the same atomic batch, replace the new head with its unchanged score content (including `tempoChanges`) and delete the old head; include both existing memos verbatim in the merged `memo`, followed by a short note explaining the inheritance. Ensure the new head is the first surviving affected measure so the memo cannot land on a measure being deleted. Do not split score deletion and memo transfer across separate writes.
+- If no measures remain in that piece, there is no new head to inherit the memo. Do not promise recovery of a memo after the whole piece is deleted.
+
+## Validate and apply a targeted edit
+
+1. Build only the required `replaceMeasureRange` and/or `deleteMeasureRange` operations for the identified range. Keep the unaffected measures and all unrelated content out of the batch.
+2. Use the revision from the fresh, consistent score read as `expectedRevision`. Submit the exact proposed operations and memo to `validateScoreBatch`. If the tool is unavailable, validation is invalid, or validation returns a different revision, do not write. Address returned violations, then validate the complete final candidate again.
+3. Only after validation succeeds, call `applyScoreBatch` once with the identical `expectedRevision`, operations, and memo. The batch is atomic; never apply a subset or save the memo separately. On `RevisionConflict`, reload the target and its neighbors, rebuild the candidate, and validate it again at the latest revision.
+4. Read back the affected measures and memo after applying. Confirm the requested change, retained notes/events, surviving piece boundaries, and merged memo. If the response is missing, the result disagrees, or state cannot be read unambiguously, do not claim success or retry blindly; report the outcome as unknown.
 
 ## Make an original, playable arrangement
 
@@ -21,7 +43,7 @@ Use the user's natural-language request as the brief. For an ordinary request to
 3. Consider melody and harmony, a feelable pulse, phrase continuity, repetition and change, and space for notes to ring. These are listening questions, not quotas.
 4. Arrange for one Hummingbird performance from beginning to end without overdubs or external mixing. Hand parts off, thin the texture, or leave rests when useful. A score's note label (楽譜音高) does not guarantee sounding pitch (実音高), and notated overlap does not guarantee that a sound will sustain.
 
-## Validate and append the score
+## Validate and append a new piece
 
 1. Before writing, inspect the connected MCP tool list and schemas. Require `listMeasures`, `getMeasure`, `getNotationCapabilities`, `validateScoreBatch`, and `applyScoreBatch`. If validation or any needed tool is unavailable, do not write; explain what is missing.
 2. Read the score tail with `listMeasures`, paging with `nextCursor` until the last page. Keep a consistent `revision` across pages; if pages disagree, restart the read. Record `totalCount` and `revision`. The new song starts at ordinal `totalCount + 1` (or 1 for an empty score). Do not infer the current revision from a previous turn or use a guessed ordinal.
@@ -46,3 +68,5 @@ Use the user's natural-language request as the brief. For an ordinary request to
 ## Respond
 
 After a verified save, respond in the user's language with only the song title and its actual starting measure. For a preview, return a concise proposal without implying it was saved or verified. For missing tools, validation failures, conflicts, or an unknown save outcome, explain the blocker plainly and do not present an unverified title or measure as a successful result.
+
+After a verified edit, briefly identify the piece and describe only the requested change. For ambiguity, ask the smallest question needed to identify the target or scope. Never imply that an unverified edit was saved.
