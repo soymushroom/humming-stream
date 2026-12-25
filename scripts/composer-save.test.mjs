@@ -29,14 +29,13 @@ const measures = [
   },
 ];
 
-async function createLocalComposerMcp({ loseApplyResponse = false } = {}) {
+async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasures } = {}) {
   const state = {
     revision: 7,
-    measures: [
+    measures: initialMeasures?.map((measure) => structuredClone(measure)) ?? [
       {
         id: "seed-1",
         orderKey: "a",
-        ordinal: 1,
         timeSignature: "4/4",
         notes: [],
         memo: "existing score",
@@ -78,15 +77,55 @@ async function createLocalComposerMcp({ loseApplyResponse = false } = {}) {
         if (command.expectedRevision !== state.revision) {
           result = { error: { code: "RevisionConflict", message: "stale revision" } };
         } else {
-          const inserted = command.operations[0].measures.map((measure, index) => ({
-            ...measure,
-            id: `added-${state.revision}-${index + 1}`,
-            orderKey: `z${index + 1}`,
-            ...(index === 0 && command.memo !== undefined ? { memo: command.memo } : {}),
-          }));
-          state.measures.push(...inserted);
+          const inserted = [];
+          const deletedMeasureIds = [];
+          const changedIds = new Set();
+          for (const operation of command.operations) {
+            if (operation.op === "appendMeasures") {
+              const additions = operation.measures.map((measure, index) => ({
+                ...structuredClone(measure),
+                id: `added-${state.revision}-${inserted.length + index + 1}`,
+                orderKey: `z${inserted.length + index + 1}`,
+              }));
+              state.measures.push(...additions);
+              inserted.push(...additions);
+              additions.forEach(({ id }) => changedIds.add(id));
+            } else if (operation.op === "replaceMeasureRange") {
+              const start = state.measures.findIndex(({ id }) => id === operation.firstMeasureId);
+              for (let index = 0; index < operation.measureCount; index += 1) {
+                const current = state.measures[start + index];
+                const replacement = operation.replacementMeasures[index];
+                state.measures[start + index] = {
+                  ...current,
+                  ...structuredClone(replacement),
+                  id: current.id,
+                  orderKey: current.orderKey,
+                  ...(replacement.tempoChanges === undefined
+                    ? current.tempoChanges === undefined
+                      ? {}
+                      : { tempoChanges: current.tempoChanges }
+                    : {}),
+                };
+                changedIds.add(current.id);
+              }
+            } else if (operation.op === "deleteMeasureRange") {
+              const start = state.measures.findIndex(({ id }) => id === operation.firstMeasureId);
+              const removed = state.measures.splice(start, operation.measureCount);
+              for (const measure of removed) {
+                deletedMeasureIds.push(measure.id);
+                changedIds.delete(measure.id);
+              }
+            }
+          }
+          if (command.memo !== undefined) {
+            const memoTarget = state.measures.find(({ id }) => changedIds.has(id));
+            if (memoTarget) {
+              if (command.memo.length === 0) delete memoTarget.memo;
+              else memoTarget.memo = command.memo;
+            }
+          }
           state.revision += 1;
-          result = { revision: state.revision, inserted, deletedMeasureIds: [] };
+          result = { revision: state.revision, inserted, deletedMeasureIds };
           if (loseApplyResponse && !applyResponseLost) {
             applyResponseLost = true;
             socket.terminate();
@@ -142,6 +181,16 @@ test("the Composer Skill authorizes ordinary composition and requires safe valid
   assert.match(skill, /proposal|preview/i);
 });
 
+test("the Composer Skill distinguishes feedback from targeted edits and resolves ambiguity before writing", async () => {
+  const skill = await readFile(skillPath, "utf8");
+  assert.match(skill, /feedback.*not.*write|not.*change request/i);
+  assert.match(skill, /same name|ambiguous/i);
+  assert.match(skill, /specific.*measure|targeted/i);
+  assert.match(skill, /latest.*expectedRevision|expectedRevision.*latest/i);
+  assert.match(skill, /tempoChanges.*preserv|preserv.*tempoChanges/i);
+  assert.match(skill, /clarif|確認/i);
+});
+
 test("a short composition request is validated, atomically appended, and verified at its actual ordinal", async () => {
   const local = await createLocalComposerMcp();
   try {
@@ -189,6 +238,166 @@ test("a short composition request is validated, atomically appended, and verifie
       { title: "灯る道", startMeasure: after.value.measures[0].ordinal },
       { title: "灯る道", startMeasure: startOrdinal },
     );
+  } finally {
+    await local.close();
+  }
+});
+
+test("a targeted edit changes only its identified piece range and preserves neighboring tempo events", async () => {
+  const startingMeasures = [
+    {
+      id: "piece-a-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "0/1", bpm: 96 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+      memo: "piece A memo",
+    },
+    {
+      id: "piece-a-second",
+      orderKey: "b",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "2/1", bpm: 108 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "G4" }],
+      memo: "piece A second measure",
+    },
+    {
+      id: "piece-b-head",
+      orderKey: "c",
+      timeSignature: "3/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C4" }],
+      memo: "piece B memo",
+    },
+  ];
+  const local = await createLocalComposerMcp({ initialMeasures: startingMeasures });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const replacement = {
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "2/1", bpm: 108 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+    };
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo: "piece A second measure\n\nRevision: raised the requested melody.",
+      operations: [
+        {
+          op: "replaceMeasureRange",
+          firstMeasureId: "piece-a-second",
+          measureCount: 1,
+          replacementMeasures: [replacement],
+        },
+      ],
+    };
+
+    const validated = await callJson(local.client, "validateScoreBatch", candidate);
+    assert.deepEqual(validated.value, { valid: true, revision: before.value.revision });
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    assert.equal(applied.value.revision, before.value.revision + 1);
+
+    const after = await callJson(local.client, "listMeasures", { limit: 1000 });
+    assert.equal(after.value.measures.length, 3);
+    assert.deepEqual(after.value.measures[0], before.value.measures[0]);
+    assert.equal(after.value.measures[1].id, "piece-a-second");
+    assert.deepEqual(after.value.measures[1].notes, replacement.notes);
+    assert.deepEqual(after.value.measures[1].tempoChanges, replacement.tempoChanges);
+    assert.equal(after.value.measures[1].memo, candidate.memo);
+    assert.deepEqual(after.value.measures[2], before.value.measures[2]);
+    assert.deepEqual(
+      local.commands.findLast(({ type }) => type === "applyScoreBatch").operations,
+      candidate.operations,
+    );
+  } finally {
+    await local.close();
+  }
+});
+
+test("deleting a piece head inherits both memos on the new head in one validated batch", async () => {
+  const startingMeasures = [
+    {
+      id: "piece-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      tempoChanges: [{ beatOffset: "0/1", bpm: 102 }],
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+      memo: "Original opening: a rising pickup introduces the refrain.",
+    },
+    {
+      id: "piece-next-head",
+      orderKey: "b",
+      timeSignature: "3/4",
+      tempoChanges: [{ beatOffset: "1/1", bpm: 114 }],
+      notes: [{ beatOffset: "1/1", duration: "1/2", kind: "singleNote", notation: "G4" }],
+      memo: "Existing new-head memo: the held note begins the response.",
+    },
+    {
+      id: "piece-last",
+      orderKey: "c",
+      timeSignature: "3/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "A4" }],
+      memo: "The melody returns.",
+    },
+    {
+      id: "neighboring-piece",
+      orderKey: "d",
+      timeSignature: "4/4",
+      notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "C4" }],
+      memo: "Unrelated piece.",
+    },
+  ];
+  const local = await createLocalComposerMcp({ initialMeasures: startingMeasures });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const oldHeadMemo = startingMeasures[0].memo;
+    const newHeadMemo = startingMeasures[1].memo;
+    const newHead = startingMeasures[1];
+    const mergedMemo = [
+      "## Existing new-head memo",
+      newHeadMemo,
+      "## Inherited memo from deleted head",
+      oldHeadMemo,
+      "## Revision",
+      "Removed the original opening and retained its creative context.",
+    ].join("\n\n");
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo: mergedMemo,
+      operations: [
+        {
+          op: "replaceMeasureRange",
+          firstMeasureId: "piece-next-head",
+          measureCount: 1,
+          replacementMeasures: [
+            {
+              timeSignature: newHead.timeSignature,
+              tempoChanges: newHead.tempoChanges,
+              notes: newHead.notes,
+            },
+          ],
+        },
+        {
+          op: "deleteMeasureRange",
+          firstMeasureId: "piece-head",
+          measureCount: 1,
+        },
+      ],
+    };
+
+    const validated = await callJson(local.client, "validateScoreBatch", candidate);
+    assert.deepEqual(validated.value, { valid: true, revision: before.value.revision });
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    assert.deepEqual(applied.value.deletedMeasureIds, ["piece-head"]);
+
+    const after = await callJson(local.client, "listMeasures", { limit: 1000 });
+    assert.equal(after.value.measures.length, 3);
+    assert.equal(after.value.measures[0].id, "piece-next-head");
+    assert.equal(after.value.measures[0].memo, mergedMemo);
+    assert.deepEqual(after.value.measures[0].notes, newHead.notes);
+    assert.deepEqual(after.value.measures[0].tempoChanges, newHead.tempoChanges);
+    assert.equal(after.value.measures[1].id, "piece-last");
+    assert.equal(after.value.measures[2].id, "neighboring-piece");
+    assert.equal(after.value.measures[2].memo, startingMeasures[3].memo);
+    assert.equal(local.commands.filter(({ type }) => type === "applyScoreBatch").length, 1);
   } finally {
     await local.close();
   }
