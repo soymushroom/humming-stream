@@ -403,10 +403,13 @@ int main(int argc, char** argv)
     if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;
 
     {
-        ScoreStream tempoStream(":memory:", documentedHummingbirdCapabilities());
+        NotationCapabilities tempoCapabilities;
+        tempoCapabilities.singleNotes.insert("C4");
+        tempoCapabilities.singleNoteArticulations.insert("normal");
+        ScoreStream tempoStream(":memory:", tempoCapabilities);
         FakePlayback stopped;
         stopped.state = "Stopped";
-        ScoreCommands api(tempoStream, documentedHummingbirdCapabilities(), stopped, nullptr, true);
+        ScoreCommands api(tempoStream, tempoCapabilities, stopped, nullptr, true);
         api.setCandidateValidator([](double, const CandidateNext&) {});
 
         const auto added = api.executeJson(
@@ -444,18 +447,25 @@ int main(int argc, char** argv)
             R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
             measureId +
             R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"1/1","bpm":100}]}]}]})");
+        const auto replacedMeasure = api.executeJson(
+            R"({"type":"getMeasure","measureId":")" + measureId + R"("})")["measure"];
         require(replaceTempo["error"].isVoid() &&
-                api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
-                    R"("})")["measure"]["tempoChanges"].getArray()->size() == 1,
+                replacedMeasure["tempoChanges"].getArray()->size() == 1 &&
+                replacedMeasure["tempoChanges"][0]["beatOffset"] == "1/1" &&
+                static_cast<double>(replacedMeasure["tempoChanges"][0]["bpm"]) == 100.0,
                 "specified tempo changes replace the measure's complete event list");
         const auto keepTempo = api.executeJson(
             R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
             measureId +
-            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[] }]}]})");
-        require(keepTempo["error"].isVoid() &&
-                static_cast<double>(api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
-                    R"("})")["measure"]["tempoChanges"][0]["bpm"]) == 100.0,
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
+        require(keepTempo["error"].isVoid(),
+                "note replacement with omitted tempo changes succeeds");
+        const auto keptMeasure = api.executeJson(
+            R"({"type":"getMeasure","measureId":")" + measureId + R"("})")["measure"];
+        require(static_cast<double>(keptMeasure["tempoChanges"][0]["bpm"]) == 100.0,
                 "omitted tempo changes preserve existing events during measure replacement");
+        require(keptMeasure["notes"][0]["notation"] == "C4",
+                "measure replacement also updates notes while retaining omitted tempo changes");
         const auto clearTempo = api.executeJson(
             R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
             measureId +
@@ -482,6 +492,98 @@ int main(int argc, char** argv)
         require(batchTool != toolList->end() &&
                 (*batchTool)["inputSchema"]["$defs"]["measure"]["properties"]["tempoChanges"].isObject(),
                 "stdio MCP schema documents measure-local tempo changes");
+    }
+    {
+        ScoreStream stream(":memory:", documentedHummingbirdCapabilities());
+        FakePlayback playback;
+        playback.state = "Stopped";
+        ScoreCommands api(stream, documentedHummingbirdCapabilities(), playback, nullptr, true);
+        api.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto added = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"3/1","bpm":104}]}]}]})");
+        const auto id = added["inserted"][0]["id"].toString().toStdString();
+
+        const auto repaired = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[]}]},{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":120}]}]}]})");
+        require(repaired["error"].isVoid() && static_cast<int>(repaired["revision"]) == 2,
+                "score batch accepts tempo positions invalid only in an intermediate replacement");
+        const auto finalMeasure = api.executeJson(
+            R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"];
+        require(finalMeasure["timeSignature"] == "4/4" &&
+                finalMeasure["tempoChanges"].getArray()->size() == 1 &&
+                finalMeasure["tempoChanges"][0]["beatOffset"] == "0/1" &&
+                static_cast<double>(finalMeasure["tempoChanges"][0]["bpm"]) == 120.0,
+                "score batch commits only the final measure tempo state");
+
+        const auto rejected = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":2,"memo":"must roll back","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}],"tempoChanges":[{"beatOffset":"3/1","bpm":88}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
+        const auto afterReject = api.executeJson(
+            R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"];
+        require(rejected["error"]["code"] == "InvalidPosition" && stream.revision() == 2 &&
+                afterReject["timeSignature"] == "4/4" &&
+                afterReject["tempoChanges"].getArray()->size() == 1 &&
+                afterReject["tempoChanges"][0]["beatOffset"] == "0/1" &&
+                afterReject["notes"].getArray()->isEmpty() &&
+                afterReject["updatedAt"] == finalMeasure["updatedAt"] &&
+                !afterReject.getDynamicObject()->hasProperty("memo"),
+                "invalid final tempo state rolls back measure data, memo, and revision");
+
+        const auto validated = api.executeJson(
+            R"({"type":"validateScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"3/1","bpm":88}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[]}]},{"op":"replaceMeasureRange","firstMeasureId":")" +
+            id +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
+        require(static_cast<bool>(validated["valid"]) &&
+                static_cast<int>(validated["revision"]) == 3 && stream.revision() == 2 &&
+                api.executeJson(R"({"type":"getMeasure","measureId":")" + id +
+                    R"("})")["measure"]["tempoChanges"][0]["beatOffset"] == "0/1",
+                "validateScoreBatch validates final tempo state without persisting it");
+    }
+    {
+        ScoreStream stream(":memory:", documentedHummingbirdCapabilities());
+        FakePlayback playback;
+        playback.state = "Stopped";
+        ScoreCommands api(stream, documentedHummingbirdCapabilities(), playback, nullptr, true);
+        api.setCandidateValidator([](double, const CandidateNext&) {});
+        const auto added = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":96}]},{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":104}]}]}]})");
+        const auto firstId = added["inserted"][0]["id"].toString().toStdString();
+        const auto secondId = added["inserted"][1]["id"].toString().toStdString();
+        const auto inserted = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+            secondId +
+            R"(","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":112}]},{"timeSignature":"4/4","notes":[]}]}]})");
+        const auto eventMeasureId = inserted["inserted"][0]["id"].toString().toStdString();
+        const auto emptyMeasureId = inserted["inserted"][1]["id"].toString().toStdString();
+        require(inserted["inserted"][1]["tempoChanges"].getArray()->isEmpty() &&
+                static_cast<double>(api.executeJson(
+                    R"({"type":"getMeasure","measureId":")" + secondId +
+                    R"("})")["measure"]["tempoChanges"][0]["bpm"]) == 104.0,
+                "insertion omission stays empty and existing events remain with their measure IDs");
+
+        const auto deleted = api.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
+            eventMeasureId + R"(","measureCount":1}]})");
+        const auto page = api.executeJson(R"({"type":"listMeasures","limit":10})");
+        require(deleted["error"].isVoid() && page["measures"].getArray()->size() == 3 &&
+                page["measures"][0]["id"] == firstId &&
+                page["measures"][1]["id"] == emptyMeasureId &&
+                page["measures"][2]["id"] == secondId &&
+                page["measures"][1]["tempoChanges"].getArray()->isEmpty() &&
+                static_cast<double>(page["measures"][0]["tempoChanges"][0]["bpm"]) == 96.0 &&
+                static_cast<double>(page["measures"][2]["tempoChanges"][0]["bpm"]) == 104.0,
+                "deleting an event measure removes only its events without transferring ownership");
     }
 
     const NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
