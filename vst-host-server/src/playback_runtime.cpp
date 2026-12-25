@@ -316,7 +316,8 @@ void PlaybackRuntime::captureVoiceDurations()
         captured.push_back({voices[i].channel, voices[i].note,
                             durationForScoreSamples(stream_, *snapshot, options_.maxMeasures,
                                                     position, remaining, options_.sampleRate,
-                                                    voiceEndPhase(active_.get(), voices[i], rendered), phase)});
+                                                    voiceEndPhase(active_.get(), voices[i], rendered), phase,
+                                                    boundary_.control_.currentTempo())});
     }
     std::optional<CapturedVoice> capturedPending;
     VoiceRetime pending{};
@@ -326,7 +327,8 @@ void PlaybackRuntime::captureVoiceDurations()
             ? pending.remainingSamples - preparationLeft : 0;
         capturedPending = CapturedVoice{pending.channel, pending.note,
             durationForScoreSamples(stream_, *snapshot, options_.maxMeasures, position, remaining,
-                                    options_.sampleRate, voiceEndPhase(active_.get(), pending, rendered), phase),
+                                    options_.sampleRate, voiceEndPhase(active_.get(), pending, rendered), phase,
+                                    boundary_.control_.currentTempo()),
             voiceSource(active_.get(), pending, rendered)};
     }
     if (stream_.revision() != revision)
@@ -1235,7 +1237,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 if (beats != "0/1")
                 {
                     const auto end = samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures,
-                        firstPosition, firstPosition, beats, options_.sampleRate, waitingSamplePhase_);
+                        firstPosition, firstPosition, beats, options_.sampleRate, waitingSamplePhase_,
+                        nullptr, nextBpm);
                     voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
                     voice.remainingSamples = withPreparation(voice.remainingSamples,
                                                              static_cast<std::uint64_t>(preRoll));
@@ -1249,7 +1252,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                 if (beats == "0/1")
                     throw ScoreError("PlaybackLimitReached", "pending note is shorter than one sample");
                 const auto end = samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures,
-                    firstPosition, firstPosition, beats, options_.sampleRate, waitingSamplePhase_);
+                    firstPosition, firstPosition, beats, options_.sampleRate, waitingSamplePhase_,
+                    nullptr, nextBpm);
                 pending.remainingSamples = withPreparation(static_cast<std::uint64_t>(end.samples),
                                                            static_cast<std::uint64_t>(preRoll));
                 auto combined = renderer_.prependPending(*plan->plan, pending);
@@ -1421,7 +1425,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                     {
                         const auto end = captured->beats == "0/1" ? ScoreSampleEnd{0, "0/1"} :
                             samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures, position,
-                                                 position, captured->beats, options_.sampleRate, phase);
+                                                 position, captured->beats, options_.sampleRate, phase,
+                                                 nullptr, currentBpm);
                         voice.remainingSamples = static_cast<std::uint64_t>(end.samples);
                         voice.remainingSamples = withPreparation(voice.remainingSamples,
                                                                  static_cast<std::uint64_t>(preRoll));
@@ -1437,7 +1442,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                         capturedPending_->beats == "0/1")
                         throw ScoreError("PlaybackUnavailable", "pending voice changed during the edit");
                     const auto end = samplesToScoreNoteEnd(stream_, *snapshot, options_.maxMeasures,
-                        position, position, capturedPending_->beats, options_.sampleRate, phase);
+                        position, position, capturedPending_->beats, options_.sampleRate, phase,
+                        nullptr, currentBpm);
                     pending.remainingSamples = withPreparation(static_cast<std::uint64_t>(end.samples),
                                                                static_cast<std::uint64_t>(preRoll));
                     auto combined = renderer_.prependPending(*plan->plan, pending);

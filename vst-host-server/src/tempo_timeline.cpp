@@ -275,18 +275,20 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& from, const std::string& duration,
                                    std::int64_t sampleRate, const std::string& samplePhase,
-                                   ScoreReadBudget* budget)
+                                   ScoreReadBudget* budget, std::optional<double> initialBpm)
 {
     if (!maxMeasures) throw ScoreError("InvalidArgument", "read-ahead limit must be positive");
     auto remaining = BeatFraction::parse(duration);
     if (remaining <= zero()) throw ScoreError("InvalidArgument", "duration must be positive");
-    TempoTimeline initial(first, sampleRate, samplePhase);
-    auto total = initial.impl_->samplePhase +
-        initial.impl_->samplesExact(initial.impl_->absolute(origin), initial.impl_->absolute(from));
+    std::unique_ptr<TempoTimeline> initial;
+    if (initialBpm) initial = std::make_unique<TempoTimeline>(first, sampleRate, origin, *initialBpm, samplePhase);
+    else initial = std::make_unique<TempoTimeline>(first, sampleRate, samplePhase);
+    auto total = initial->impl_->samplePhase +
+        initial->impl_->samplesExact(initial->impl_->absolute(origin), initial->impl_->absolute(from));
     const auto finish = [&](const BeatFraction& value) {
         if (stream.revision() != first.revision)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");
-        return ScoreSampleEnd{roundedSamples(value) - roundedSamples(initial.impl_->samplePhase),
+        return ScoreSampleEnd{roundedSamples(value) - roundedSamples(initial->impl_->samplePhase),
                               BeatFraction(value.n % value.d, value.d).text()};
     };
     const ReadAhead* window = &first;
@@ -294,18 +296,21 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
     auto position = from;
     for (;;)
     {
-        TempoTimeline timeline(*window, sampleRate);
-        const auto start = timeline.impl_->absolute(position);
-        const auto available = timeline.impl_->end - start;
+        std::unique_ptr<TempoTimeline> timeline;
+        if (initialBpm) timeline = std::make_unique<TempoTimeline>(*window, sampleRate, position, *initialBpm);
+        else timeline = std::make_unique<TempoTimeline>(*window, sampleRate);
+        const auto start = timeline->impl_->absolute(position);
+        const auto available = timeline->impl_->end - start;
         if (remaining <= available)
-            return finish(total + timeline.impl_->samplesExact(start, start + remaining));
+            return finish(total + timeline->impl_->samplesExact(start, start + remaining));
+        if (initialBpm) initialBpm = timeline->bpmAtWindowEnd();
         const auto next = budget ? stream.nextMeasure(window->measures.back().id)
                                  : stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
         if (next.revision != first.revision || !next.position)
             throw ScoreError("RevisionConflict", "score changed while resolving note duration");
         if (next.position->measureId == window->measures.back().id)
-            return finish(total + timeline.impl_->samplesExact(start, start + remaining));
-        total = total + timeline.impl_->samplesExact(start, timeline.impl_->end);
+            return finish(total + timeline->impl_->samplesExact(start, start + remaining));
+        total = total + timeline->impl_->samplesExact(start, timeline->impl_->end);
         remaining = remaining - available;
         position = *next.position;
         if (budget) budget->beginWindow();
@@ -320,7 +325,8 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate,
-                                    const std::string& endSamplePhase, const std::string& originSamplePhase)
+                                    const std::string& endSamplePhase, const std::string& originSamplePhase,
+                                    std::optional<double> initialBpm)
 {
     if (!maxMeasures || samples > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         throw ScoreError("PlaybackLimitReached", "invalid sample duration or read-ahead limit");
@@ -338,20 +344,24 @@ std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
     const ReadAhead* window = &first;
     std::shared_ptr<const ReadAhead> owned;
     auto position = from;
+    auto bpm = initialBpm;
     for (;;)
     {
-        TempoTimeline timeline(*window, sampleRate);
-        const auto start = timeline.impl_->absolute(position);
-        const auto interval = timeline.impl_->samplesExact(start, timeline.impl_->end);
+        std::unique_ptr<TempoTimeline> timeline;
+        if (bpm) timeline = std::make_unique<TempoTimeline>(*window, sampleRate, position, *bpm);
+        else timeline = std::make_unique<TempoTimeline>(*window, sampleRate);
+        const auto start = timeline->impl_->absolute(position);
+        const auto interval = timeline->impl_->samplesExact(start, timeline->impl_->end);
         if (remaining <= interval)
-            return finish(beats + timeline.impl_->beatAtSamples(start, remaining) - start);
+            return finish(beats + timeline->impl_->beatAtSamples(start, remaining) - start);
+        if (bpm) bpm = timeline->bpmAtWindowEnd();
         const auto next = stream.skipPosition({window->measures.back().id, "0/1"}, SkipDirection::next, 1);
         if (next.revision != first.revision || !next.position)
             throw ScoreError("RevisionConflict", "score changed while resolving voice duration");
         if (next.position->measureId == window->measures.back().id)
-            return finish(beats + timeline.impl_->beatAtSamples(start, remaining) - start);
+            return finish(beats + timeline->impl_->beatAtSamples(start, remaining) - start);
         remaining = remaining - interval;
-        beats = beats + (timeline.impl_->end - start);
+        beats = beats + (timeline->impl_->end - start);
         position = *next.position;
         owned = stream.readAhead(position.measureId, maxMeasures);
         if (owned->revision != first.revision)

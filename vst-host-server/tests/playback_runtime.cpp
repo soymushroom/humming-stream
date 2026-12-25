@@ -2772,15 +2772,19 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                 {
                     if (output[i].message == MidiMessage::noteOn)
                     {
-                        require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
+                        const auto expected = repeatDuringPreparation ? 2272 : 2400;
+                        require(rendered + output[i].sampleOffset == expected,
                                 "next trigger keeps the full 50 ms selection lead");
                         ++noteOns;
                     }
                     if (output[i].message == MidiMessage::noteOff)
                     {
                         if (!noteOffs)
-                            require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 1952 : 2080),
+                        {
+                            const auto expected = repeatDuringPreparation ? 2272 : 2400;
+                            require(rendered + output[i].sampleOffset == expected,
                                     "held note gains only the missing 640 preparation samples");
+                        }
                         ++noteOffs;
                     }
                 }
