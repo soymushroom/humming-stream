@@ -161,7 +161,26 @@ V errorJson(const ScoreError& e)
         if (d.requiredIntervalSamples) put(item, "requiredIntervalSamples", integer(*d.requiredIntervalSamples));
         if (d.actualIntervalSamples) put(item, "actualIntervalSamples", integer(*d.actualIntervalSamples));
         if (d.sampleRate) put(item, "sampleRate", integer(*d.sampleRate));
-        put(item, "reason", text(d.reason)); details.add(item);
+        put(item, "reason", text(d.reason));
+        put(item, "suggestion", text(d.suggestion.empty() ? validationSuggestion(d) : d.suggestion));
+        if (d.conflictingWith)
+        {
+            auto conflict = object();
+            if (!d.conflictingWith->measureId.empty())
+                put(conflict, "measureId", text(d.conflictingWith->measureId));
+            if (d.conflictingWith->noteIndex)
+                put(conflict, "noteIndex", integer(static_cast<std::int64_t>(*d.conflictingWith->noteIndex)));
+            if (d.conflictingWith->beatOffset)
+                put(conflict, "beatOffset", text(*d.conflictingWith->beatOffset));
+            if (d.conflictingWith->operationIndex)
+                put(conflict, "operationIndex",
+                    integer(static_cast<std::int64_t>(*d.conflictingWith->operationIndex)));
+            if (d.conflictingWith->measureIndex)
+                put(conflict, "measureIndex",
+                    integer(static_cast<std::int64_t>(*d.conflictingWith->measureIndex)));
+            put(item, "conflictingWith", V(conflict));
+        }
+        details.add(item);
     }
     put(error, "details", V(details)); put(o, "error", error); return o;
 }
