@@ -155,6 +155,131 @@ int main(int argc, char** argv)
         }) != tools->end(), "MCP tool list advertises validateScoreBatch");
     }
     {
+        const HummingbirdMidi converter(loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH));
+        const auto capabilities = converter.capabilities();
+        ScoreStream stream(":memory:", capabilities);
+        FakePlayback playback;
+        playback.state = "Stopped";
+        ScoreCommands api(stream, capabilities, playback, nullptr, true);
+        api.setCandidateValidator([&](double bpm, const CandidateNext& next) {
+            validateScoreSchedule(bpm, next, converter, capabilities, 48000);
+        });
+        const std::string command =
+            R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[)"
+            R"({"beatOffset":"0/1","duration":"1/16","kind":"chord","notation":"C","articulation":"strumDown"},)"
+            R"({"beatOffset":"0/1","duration":"1/16","kind":"singleNote","notation":"C4","articulation":"normal"},)"
+            R"({"beatOffset":"1/64","duration":"1/16","kind":"chord","notation":"C","articulation":"strumDown"},)"
+            R"({"beatOffset":"1/32","duration":"1/16","kind":"singleNote","notation":"E4","articulation":"legatoSlide"})"
+            R"(]}]}]})";
+        const auto validate = api.executeJson(R"({"type":"validateScoreBatch",)" + command.substr(1));
+        const auto details = validate["error"]["details"].getArray();
+        require(validate["error"]["code"] == "PlaybackScheduleConflict" && details && details->size() >= 5,
+                "validation returns every scheduling and connection violation in the candidate");
+        bool simultaneousNotes = false;
+        bool connectionError = false;
+        bool denseSelectionError = false;
+        for (const auto& detail : *details)
+        {
+            require(!detail["suggestion"].toString().isEmpty(),
+                    "each playability diagnostic includes an actionable suggestion");
+            require(static_cast<int>(detail["operationIndex"]) == 0 &&
+                    static_cast<int>(detail["measureIndex"]) == 0,
+                    "unsaved diagnostics identify their operation and measure");
+            const auto reason = detail["reason"].toString();
+            if (reason == "overlapping MIDI selection sequences" &&
+                detail["beatOffset"] == "0/1" &&
+                !detail["conflictingWith"]["noteIndex"].isVoid())
+                simultaneousNotes = true;
+            if (reason == "connection requires an adjacent overlapping single note")
+                connectionError = static_cast<int>(detail["conflictingWith"]["noteIndex"]) == 2;
+            if (reason == "overlapping MIDI selection sequences" &&
+                detail["beatOffset"] == "1/64")
+                denseSelectionError = true;
+        }
+        require(simultaneousNotes && connectionError && denseSelectionError,
+                "diagnostics cover simultaneous chord and note, invalid connection, and dense selection");
+
+        const auto saved = api.executeJson(R"({"type":"applyScoreBatch",)" + command.substr(1));
+        require(saved["error"]["details"].getArray() &&
+                saved["error"]["details"].getArray()->size() == details->size() &&
+                stream.revision() == 0 &&
+                api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                "applyScoreBatch returns the same full diagnostics without persisting the invalid batch");
+
+        require(ix::initNetSystem(), "network initialization");
+        const auto port = ix::getFreePort();
+        LocalApi server(api, port);
+        require(port > 0 && server.start(), "bind diagnostics websocket");
+        ix::WebSocket client;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool opened = false, received = false;
+        std::string reply;
+        client.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        client.setExtraHeaders({{"Origin", "http://localhost:5173"}});
+        client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& message) {
+            std::lock_guard lock(mutex);
+            if (message->type == ix::WebSocketMessageType::Open) opened = true;
+            if (message->type == ix::WebSocketMessageType::Message) { reply = message->str; received = true; }
+            cv.notify_all();
+        });
+        client.start();
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return opened; }),
+                    "diagnostics websocket connection");
+        }
+        client.sendText(R"({"type":"validateScoreBatch",)" + command.substr(1));
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }),
+                    "diagnostics websocket response");
+        }
+        const auto websocketResult = juce::JSON::parse(reply);
+        require(websocketResult["error"]["details"].getArray()->size() == details->size() &&
+                !websocketResult["error"]["details"][0]["suggestion"].toString().isEmpty(),
+                "WebSocket forwards all playability diagnostics and suggestions");
+        {
+            std::lock_guard lock(mutex);
+            received = false;
+        }
+        client.sendText(R"({"type":"applyScoreBatch",)" + command.substr(1));
+        {
+            std::unique_lock lock(mutex);
+            require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }),
+                    "diagnostics websocket save response");
+        }
+        const auto websocketSave = juce::JSON::parse(reply);
+        require(websocketSave["error"]["details"].getArray()->size() == details->size() &&
+                !websocketSave["error"]["details"][0]["suggestion"].toString().isEmpty() &&
+                stream.revision() == 0,
+                "WebSocket applyScoreBatch returns all diagnostics without writing");
+        client.stop();
+
+        McpAdapter mcp(api);
+        const auto mcpReply = mcp.handleLine(
+            R"({"jsonrpc":"2.0","id":155,"method":"tools/call","params":{"name":"validateScoreBatch","arguments":)" +
+            command + "}}");
+        const auto mcpResult = juce::JSON::parse(*mcpReply);
+        const auto mcpPayload = juce::JSON::parse(
+            mcpResult["result"]["content"][0]["text"].toString());
+        require(static_cast<bool>(mcpResult["result"]["isError"]) &&
+                mcpPayload["error"]["details"].getArray()->size() == details->size() &&
+                !mcpPayload["error"]["details"][0]["suggestion"].toString().isEmpty(),
+                "stdio MCP forwards every validation diagnostic and suggestion");
+        const auto mcpSaveReply = mcp.handleLine(
+            R"({"jsonrpc":"2.0","id":156,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":)" +
+            command + "}}");
+        const auto mcpSaveResult = juce::JSON::parse(*mcpSaveReply);
+        const auto mcpSavePayload = juce::JSON::parse(
+            mcpSaveResult["result"]["content"][0]["text"].toString());
+        require(static_cast<bool>(mcpSaveResult["result"]["isError"]) &&
+                mcpSavePayload["error"]["details"].getArray()->size() == details->size() &&
+                !mcpSavePayload["error"]["details"][0]["suggestion"].toString().isEmpty() &&
+                stream.revision() == 0,
+                "stdio MCP forwards all save diagnostics without writing");
+    }
+    {
         NotationCapabilities fxCapabilities;
         fxCapabilities.fx["harmonicsFx"].insert("35");
         ScoreStream fxStream(":memory:", fxCapabilities);
@@ -1289,7 +1414,6 @@ articulations:
     require(memoResult["error"]["code"] == "InvalidArgument" && memoStream.revision() == 4,
             "memo must be a string and invalid input does not write");
 
-    require(ix::initNetSystem(), "network initialization");
     {
         ScoreStream wsStream(":memory:", capabilities);
         FakePlayback wsPlayback;
