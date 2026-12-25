@@ -9,6 +9,7 @@
     "sync:agent-skills": "node scripts/sync-agent-skills.mjs",
     "serve": "node scripts/serve.mjs",
     "test:serve": "node --test scripts/serve.test.mjs",
+    "test:composer-save": "node --test scripts/composer-save.test.mjs",
     "test:http-mcp": "node --test scripts/http-mcp.test.mjs",
     "test:composer-lessons": "node --test scripts/composer-lessons.test.mjs",
     "test:toolchain": "node --test scripts/toolchain.test.mjs",
