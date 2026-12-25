@@ -57,6 +57,59 @@ public:
 int main(int argc, char** argv)
 {
     {
+        NotationCapabilities filterCapabilities;
+        filterCapabilities.chords["C"].insert("strumDown");
+        filterCapabilities.chords["C"].insert("strumUp");
+        filterCapabilities.chords["Gm"].insert("arpeggioString5");
+        filterCapabilities.singleNotes.insert("C4");
+        filterCapabilities.singleNoteArticulations.insert("normal");
+        filterCapabilities.chordShapes.insert("shape1");
+        filterCapabilities.chordShapes.insert("shape2");
+        filterCapabilities.playKeys.insert("mutedBrush");
+        filterCapabilities.fx["harmonicsFx"].insert("35");
+        filterCapabilities.chordAllowedShapes["C"] = {"shape1", "shape2"};
+        filterCapabilities.chordAllowedShapes["Gm"] = {"shape2"};
+        filterCapabilities.chordAllowedShapeArticulations["C"]["shape1"].insert("strumDown");
+        filterCapabilities.chordAllowedShapeArticulations["C"]["shape2"].insert("strumUp");
+        filterCapabilities.chordAllowedShapeArticulations["Gm"]["shape2"].insert("arpeggioString5");
+        filterCapabilities.chordDefaultShapes["C"] = "shape1";
+        filterCapabilities.chordDefaultShapes["Gm"] = "shape2";
+        ScoreStream filterStream(":memory:", filterCapabilities);
+        FakePlayback filterPlayback;
+        ScoreCommands filterApi(filterStream, filterCapabilities, filterPlayback, nullptr, true);
+
+        const auto filtered = filterApi.executeJson(
+            R"({"type":"getNotationCapabilities","chords":["C","Missing","C"]})");
+        require(filtered["chords"].getArray() && filtered["chords"].getArray()->size() == 1 &&
+                filtered["chords"][0] == "C",
+                "public capabilities filter known chord names");
+        require(filtered["unknownChords"].getArray() &&
+                filtered["unknownChords"].getArray()->size() == 1 &&
+                filtered["unknownChords"][0] == "Missing",
+                "public capabilities distinguish unknown chord names");
+        require(filtered["chordAllowedShapes"]["C"].getArray() &&
+                filtered["chordAllowedShapes"].getDynamicObject()->getProperties().size() == 1 &&
+                filtered["chordAllowedShapeArticulations"]["C"]["shape2"][0] == "strumUp",
+                "public capabilities filter shape and shape-specific articulation maps");
+        require(filtered["chordDefaultShapes"]["C"] == "shape1" &&
+                filtered["chordDefaultShapes"].getDynamicObject()->getProperties().size() == 1,
+                "public capabilities filter chord defaults");
+        require(filtered["singleNotes"][0] == "C4" &&
+                filtered["playKeys"][0] == "mutedBrush" &&
+                filtered["fx"]["harmonicsFx"][0] == "35",
+                "filtered capabilities preserve non-chord notation information");
+
+        McpAdapter filterMcp(filterApi);
+        const auto mcpReply = filterMcp.handleLine(
+            R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getNotationCapabilities","arguments":{"chords":["Gm","Missing"]}}})");
+        const auto mcpPayload = juce::JSON::parse(
+            juce::JSON::parse(*mcpReply)["result"]["content"][0]["text"].toString());
+        require(mcpPayload["chords"][0] == "Gm" &&
+                mcpPayload["unknownChords"][0] == "Missing" &&
+                mcpPayload["chordDefaultShapes"]["Gm"] == "shape2",
+                "MCP capabilities pass chord filters through the public command");
+    }
+    {
         NotationCapabilities capabilities{{{"C", {"strumDown"}}}, {"C4"}, {"normal"}};
         ScoreStream stream(":memory:", capabilities);
         FakePlayback playback;
@@ -304,6 +357,12 @@ int main(int argc, char** argv)
         const auto toolsJson = juce::JSON::parse(*toolsReply);
         const auto tools = toolsJson["result"]["tools"].getArray();
         require(tools != nullptr, "MCP returns its tool list");
+        const auto capabilitiesTool = std::find_if(tools->begin(), tools->end(), [](const auto& item) {
+            return item["name"] == "getNotationCapabilities";
+        });
+        require(capabilitiesTool != tools->end() &&
+                (*capabilitiesTool)["inputSchema"]["properties"]["chords"]["type"] == "array",
+                "MCP tool schema exposes the optional chords filter");
         for (const auto* toolName : {"applyScoreBatch", "applyScoreTempoBatch"})
         {
             const auto tool = std::find_if(tools->begin(), tools->end(), [toolName](const auto& item) {
