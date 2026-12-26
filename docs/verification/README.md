@@ -4,6 +4,8 @@
 
 現在の要件と公開条件は[要件](../requirements.md)、単音キーラベルの意味は[用語集](../../GLOSSARY.md)、現行の譜面/API契約は[Score Stream契約](../score-stream-contract.md)を参照してください。
 
+[#163の後続曲テンポ検証](issue-163-following-tempo.md)は、隔離された合成譜面のKontakt PCM測定と、合成VSTによる発音間隔の回帰試験を区別して記録しています。
+
 ## 以前のREADMEに掲載した検証のまとめ
 
 以下は過去の独立した試行の記録です。一連の初回セットアップを通した成功や、現在の環境での成功を示しません。
