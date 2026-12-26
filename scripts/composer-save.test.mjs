@@ -46,7 +46,12 @@ function effectiveTempoAt(measures, measureId, defaultBpm = 120) {
   throw new Error(`Measure not found: ${measureId}`);
 }
 
-async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasures } = {}) {
+async function createLocalComposerMcp({
+  loseApplyResponse = false,
+  initialMeasures,
+  initialPlaybackState = "Stopped",
+  failPlaybackStart = false,
+} = {}) {
   const state = {
     revision: 7,
     measures: initialMeasures?.map((measure) => structuredClone(measure)) ?? [
@@ -58,6 +63,14 @@ async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasur
         memo: "existing score",
       },
     ],
+    playback: {
+      state: initialPlaybackState,
+      position:
+        initialPlaybackState === "WaitingForData"
+          ? { measureId: "seed-1", beatOffset: "0/1" }
+          : null,
+      lastError: null,
+    },
   };
   const commands = [];
   let applyResponseLost = false;
@@ -78,6 +91,24 @@ async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasur
         };
       } else if (command.type === "getMeasure") {
         result = state.measures.find(({ id }) => id === command.measureId);
+      } else if (command.type === "getPlaybackStatus") {
+        result = structuredClone(state.playback);
+      } else if (command.type === "startPlayback") {
+        if (failPlaybackStart) {
+          result = { error: { code: "InternalError", message: "isolated playback start failure" } };
+        } else if (!state.measures.some(({ id }) => id === command.position.measureId)) {
+          result = { error: { code: "MeasureNotFound", message: "unknown measure" } };
+        } else {
+          state.playback = { ...state.playback, state: "Playing", position: command.position };
+          result = { state: "Playing", position: command.position };
+        }
+      } else if (command.type === "stopPlayback") {
+        state.playback.state = "Stopped";
+        result = structuredClone(state.playback);
+      } else if (command.type === "seekPlayback") {
+        state.playback.position = command.position;
+        if (state.playback.state === "WaitingForData") state.playback.state = "Playing";
+        result = structuredClone(state.playback);
       } else if (command.type === "getNotationCapabilities") {
         result = {
           chordAllowedShapeArticulations: {
@@ -151,6 +182,13 @@ async function createLocalComposerMcp({ loseApplyResponse = false, initialMeasur
               else memoTarget.memo = command.memo;
             }
           }
+          if (state.playback.state === "WaitingForData" && inserted.length > 0) {
+            state.playback = {
+              ...state.playback,
+              state: "Playing",
+              position: { measureId: inserted[0].id, beatOffset: "0/1" },
+            };
+          }
           state.revision += 1;
           result = { revision: state.revision, inserted, deletedMeasureIds };
           if (loseApplyResponse && !applyResponseLost) {
@@ -216,6 +254,215 @@ test("the Composer Skill distinguishes feedback from targeted edits and resolves
   assert.match(skill, /latest.*expectedRevision|expectedRevision.*latest/i);
   assert.match(skill, /tempoChanges.*preserv|preserv.*tempoChanges/i);
   assert.match(skill, /clarif|確認/i);
+});
+
+test("playback follows explicit intent and requires consent before disrupting active playback", async () => {
+  const skill = await readFile(skillPath, "utf8");
+  assert.match(skill, /explicit request.*startPlayback.*head/i);
+  assert.match(skill, /already `Playing` at that exact head/i);
+  assert.match(skill, /ask permission before interrupting it to play the requested piece/i);
+  assert.match(
+    skill,
+    /composition or edit request alone never authorizes starting, stopping.*seeking/i,
+  );
+  assert.match(skill, /`WaitingForData` automatically resumes/i);
+  assert.match(
+    skill,
+    /explicitly said .*do not play[\s\S]*ask whether to proceed[\s\S]*Do not save until the user agrees/i,
+  );
+  assert.match(skill, /ask permission to stop playback before any stop command or score write/i);
+  assert.match(
+    skill,
+    /If permission is declined[\s\S]*make no score change[\s\S]*do not stop, rewind, seek/i,
+  );
+  assert.match(
+    skill,
+    /If permission is granted[\s\S]*reread the latest playback status and score\/revision/i,
+  );
+  assert.match(
+    skill,
+    /playback and score outcomes separately[\s\S]*start fails[\s\S]*save failure/i,
+  );
+});
+
+test("an explicit playback request starts at the identified piece head in the isolated MCP", async () => {
+  const initialMeasures = [
+    {
+      id: "piece-head",
+      orderKey: "a",
+      timeSignature: "4/4",
+      notes: [],
+      memo: "piece head",
+    },
+    { id: "piece-tail", orderKey: "b", timeSignature: "4/4", notes: [] },
+  ];
+  const local = await createLocalComposerMcp({ initialMeasures });
+  try {
+    const before = await callJson(local.client, "getPlaybackStatus", {});
+    assert.equal(before.value.state, "Stopped");
+    const started = await callJson(local.client, "startPlayback", {
+      position: { measureId: "piece-head", beatOffset: "0/1" },
+    });
+    const after = await callJson(local.client, "getPlaybackStatus", {});
+    assert.equal(started.value.state, "Playing");
+    assert.deepEqual(after.value.position, { measureId: "piece-head", beatOffset: "0/1" });
+    assert.deepEqual(
+      local.commands.map(({ type }) => type),
+      ["getPlaybackStatus", "startPlayback", "getPlaybackStatus"],
+    );
+  } finally {
+    await local.close();
+  }
+});
+
+test("a do-not-play append waits for permission and lets WaitingForData resume naturally", async (t) => {
+  for (const permission of ["decline", "allow"]) {
+    await t.test(permission, async () => {
+      const local = await createLocalComposerMcp({ initialPlaybackState: "WaitingForData" });
+      try {
+        const before = await callJson(local.client, "getPlaybackStatus", {});
+        assert.equal(before.value.state, "WaitingForData");
+        const candidate = {
+          expectedRevision: local.state.revision,
+          memo,
+          operations: [{ op: "appendMeasures", measures }],
+        };
+
+        if (permission === "decline") {
+          assert.equal(local.state.measures.length, 1);
+          assert.equal(local.state.playback.state, "WaitingForData");
+          assert.deepEqual(
+            local.commands.map(({ type }) => type),
+            ["getPlaybackStatus"],
+          );
+        } else {
+          const validated = await callJson(local.client, "validateScoreBatch", candidate);
+          assert.equal(validated.value.valid, true);
+          const applied = await callJson(local.client, "applyScoreBatch", candidate);
+          assert.equal(applied.value.inserted.length, measures.length);
+          const after = await callJson(local.client, "getPlaybackStatus", {});
+          assert.equal(after.value.state, "Playing");
+          assert.deepEqual(after.value.position, {
+            measureId: applied.value.inserted[0].id,
+            beatOffset: "0/1",
+          });
+          assert.equal(local.state.measures.length, 1 + measures.length);
+          assert.equal(
+            local.commands.some(({ type }) =>
+              ["startPlayback", "stopPlayback", "seekPlayback"].includes(type),
+            ),
+            false,
+          );
+        }
+      } finally {
+        await local.close();
+      }
+    });
+  }
+});
+
+test("a failed requested playback leaves the verified save intact and is not retried", async () => {
+  const local = await createLocalComposerMcp({ failPlaybackStart: true });
+  try {
+    const before = await callJson(local.client, "listMeasures", { limit: 1000 });
+    const candidate = {
+      expectedRevision: before.value.revision,
+      memo,
+      operations: [{ op: "appendMeasures", measures }],
+    };
+    await callJson(local.client, "validateScoreBatch", candidate);
+    const applied = await callJson(local.client, "applyScoreBatch", candidate);
+    const start = await callJson(local.client, "startPlayback", {
+      position: { measureId: applied.value.inserted[0].id, beatOffset: "0/1" },
+    });
+
+    assert.equal(start.response.isError, true);
+    assert.equal(start.value.error.code, "InternalError");
+    assert.equal(local.state.measures.length, 1 + measures.length);
+    assert.equal(local.state.revision, before.value.revision + 1);
+    assert.equal(local.commands.filter(({ type }) => type === "applyScoreBatch").length, 1);
+  } finally {
+    await local.close();
+  }
+});
+
+test("active playback is left untouched on refusal and stopped only after consent in the isolated MCP", async (t) => {
+  for (const permission of ["decline", "allow"]) {
+    await t.test(permission, async () => {
+      const initialMeasures = [
+        {
+          id: "editable-head",
+          orderKey: "a",
+          timeSignature: "4/4",
+          notes: [{ beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "E4" }],
+        },
+      ];
+      const local = await createLocalComposerMcp({
+        initialMeasures,
+        initialPlaybackState: "Playing",
+      });
+      try {
+        const before = await callJson(local.client, "getPlaybackStatus", {});
+        assert.equal(before.value.state, "Playing");
+
+        if (permission === "decline") {
+          assert.deepEqual(
+            local.commands.map(({ type }) => type),
+            ["getPlaybackStatus"],
+          );
+          assert.equal(local.state.measures[0].notes[0].notation, "E4");
+          assert.equal(local.state.playback.state, "Playing");
+        } else {
+          assert.equal(
+            (await callJson(local.client, "getPlaybackStatus", {})).value.state,
+            "Playing",
+          );
+          await callJson(local.client, "stopPlayback", {});
+          assert.equal(
+            (await callJson(local.client, "getPlaybackStatus", {})).value.state,
+            "Stopped",
+          );
+          const current = await callJson(local.client, "listMeasures", { limit: 1000 });
+          const candidate = {
+            expectedRevision: current.value.revision,
+            memo: "Revision: raised the requested melody.",
+            operations: [
+              {
+                op: "replaceMeasureRange",
+                firstMeasureId: "editable-head",
+                measureCount: 1,
+                replacementMeasures: [
+                  {
+                    timeSignature: "4/4",
+                    notes: [
+                      { beatOffset: "0/1", duration: "1/1", kind: "singleNote", notation: "G4" },
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+          await callJson(local.client, "validateScoreBatch", candidate);
+          await callJson(local.client, "applyScoreBatch", candidate);
+          assert.equal(local.state.measures[0].notes[0].notation, "G4");
+          assert.deepEqual(
+            local.commands.map(({ type }) => type),
+            [
+              "getPlaybackStatus",
+              "getPlaybackStatus",
+              "stopPlayback",
+              "getPlaybackStatus",
+              "listMeasures",
+              "validateScoreBatch",
+              "applyScoreBatch",
+            ],
+          );
+        }
+      } finally {
+        await local.close();
+      }
+    });
+  }
 });
 
 test("the Composer Skill specifies continuation insertion, tempo compensation, and memo placement", async () => {
