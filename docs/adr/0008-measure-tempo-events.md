@@ -17,3 +17,5 @@ This refines [ADR 0002](0002-score-scheduling-validation.md): validate the inten
 ## Transition
 
 After a backup and explicit approval, discard the legacy tempo points and stored default tempo without converting them to events. Preserve measures, notes and generation memos. Existing scores may play at a different speed. This decision does not authorize a data change now.
+
+The guarded, manual procedure is documented in [the legacy tempo cutover guide](../score-tempo-cutover.md). Normal startup and reads do not perform this transition.
