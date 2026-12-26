@@ -120,8 +120,8 @@ int main(int argc, char** argv)
 
         const auto valid = api.executeJson(
             R"({"type":"validateScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
-        require(static_cast<bool>(valid["valid"]) && static_cast<std::int64_t>(valid["revision"]) == 1,
-                "validateScoreBatch reports a valid target revision without saving");
+        require(static_cast<bool>(valid["valid"]) && static_cast<std::int64_t>(valid["revision"]) == 0,
+                "validateScoreBatch reports the validated snapshot revision without saving");
         require(stream.revision() == 0,
                 "validateScoreBatch leaves the score revision unchanged");
         require(api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
@@ -144,7 +144,7 @@ int main(int argc, char** argv)
             R"({"jsonrpc":"2.0","id":149,"method":"tools/call","params":{"name":"validateScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]}}})");
         const auto mcpPayload = juce::JSON::parse(
             juce::JSON::parse(*mcpValid)["result"]["content"][0]["text"].toString());
-        require(static_cast<bool>(mcpPayload["valid"]) && static_cast<std::int64_t>(mcpPayload["revision"]) == 2 &&
+        require(static_cast<bool>(mcpPayload["valid"]) && static_cast<std::int64_t>(mcpPayload["revision"]) == 1 &&
                 stream.revision() == 1,
                 "MCP exposes validateScoreBatch through the shared public command");
 
@@ -566,7 +566,7 @@ int main(int argc, char** argv)
             id +
             R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[]}]}]})");
         require(static_cast<bool>(validated["valid"]) &&
-                static_cast<int>(validated["revision"]) == 3 && stream.revision() == 2 &&
+                static_cast<int>(validated["revision"]) == 2 && stream.revision() == 2 &&
                 api.executeJson(R"({"type":"getMeasure","measureId":")" + id +
                     R"("})")["measure"]["tempoChanges"][0]["beatOffset"] == "0/1",
                 "validateScoreBatch validates final tempo state without persisting it");

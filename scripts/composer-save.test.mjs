@@ -243,6 +243,9 @@ test("the Composer Skill authorizes ordinary composition and requires safe valid
   assert.match(skill, /unknown outcome|unknown response/i);
   assert.match(skill, /Session info[\s\S]*Model[\s\S]*Request[\s\S]*Thinking[\s\S]*Plan/);
   assert.match(skill, /saved score[\s\S]*memo[\s\S]*start measure/i);
+  assert.match(skill, /`measure` field of `getMeasure`/);
+  assert.match(skill, /omitted `tempoChanges` and an empty array both mean no tempo events/i);
+  assert.match(skill, /omitted single-note `articulation` and `"normal"` are equivalent/i);
   assert.match(skill, /proposal|preview/i);
 });
 
