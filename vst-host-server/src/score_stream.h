@@ -114,6 +114,16 @@ struct StorageMetrics
     std::uint64_t archiveDiskAvailable;
     std::uint64_t minFreeBytes;
 };
+struct LegacyTempoInfo
+{
+    double defaultBpm = 120.0;
+    std::uint64_t tempoPointCount = 0;
+    std::uint64_t measureCount = 0;
+    std::int64_t revision = 0;
+    bool migrationApplied = false;
+
+    bool requiresMigration() const { return tempoPointCount > 0 || defaultBpm != 120.0; }
+};
 struct ReadAhead
 {
     std::int64_t revision;
@@ -122,6 +132,11 @@ struct ReadAhead
     std::vector<TempoPoint> tempoPoints;
     std::uint64_t bytes;
 };
+
+LegacyTempoInfo inspectLegacyTempoDatabase(const std::string& databasePath);
+LegacyTempoInfo migrateLegacyTempoDatabase(const std::string& databasePath,
+                                           const std::string& backupPath,
+                                           bool explicitlyApproved);
 
 // The playback owner supplies a coherent guard while calling a write. Keys are
 // compared inside the same transaction, rather than treating IDs as ordering.
