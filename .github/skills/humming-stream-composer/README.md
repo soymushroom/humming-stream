@@ -18,4 +18,4 @@ Connect an MCP server that exposes the score, notation, validation, and playback
 
 ## Lessons and release status
 
-The bundled [lessons](examples/README.md) include scores and single-performance audio for [青信号の裏拍](examples/green-light/README.md) and [返事のない坂](examples/unanswered-hill/README.md). Human listening confirmation of both recordings remains required before release; a successful save or recording does not substitute for it.
+The bundled [lessons](examples/README.md) include scores and single-performance audio for [青信号の裏拍](examples/green-light/README.md) and [返事のない坂](examples/unanswered-hill/README.md). The user listened to and approved both recordings on 2026-12-26. A successful save or recording alone does not substitute for human listening confirmation.
