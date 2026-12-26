@@ -1346,7 +1346,7 @@ articulations:
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
             playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
             "MCP and JSON share skip behavior");
-    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":3,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]}}})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":2,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
     require(!static_cast<bool>(rpc["result"]["isError"]) &&
             static_cast<int>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
@@ -1494,7 +1494,7 @@ articulations:
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }), "websocket response");
         }
-        require(static_cast<int>(juce::JSON::parse(reply)["revision"]) == 4, "MCP and websocket share stream");
+        require(static_cast<int>(juce::JSON::parse(reply)["revision"]) == 3, "MCP and websocket share stream");
         client.stop();
 
         ix::WebSocket untrusted;
@@ -1517,13 +1517,13 @@ articulations:
         }
         if (badOpened)
         {
-            untrusted.sendText(R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            untrusted.sendText(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return badFinished; }), "untrusted command result");
         }
         untrusted.stop();
-        if (stream.revision() != 4) std::cerr << "untrusted write response: " << badReply << '\n';
-        require(stream.revision() == 4 && !badOpened, "untrusted origin must not connect or write");
+        if (stream.revision() != 3) std::cerr << "untrusted write response: " << badReply << '\n';
+        require(stream.revision() == 3 && !badOpened, "untrusted origin must not connect or write");
 
         const auto checkOrigin = [&](const std::string& origin, bool allowed) {
             ix::WebSocket probe;
@@ -1563,10 +1563,10 @@ articulations:
                 probe.sendText(R"({"type":"getPlaybackStatus"})");
                 std::unique_lock lock(mutex);
                 require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return probeReceived; }), "trusted origin response");
-                require(static_cast<int>(juce::JSON::parse(response)["revision"]) == 4, "trusted origin command");
+                require(static_cast<int>(juce::JSON::parse(response)["revision"]) == 3, "trusted origin command");
             }
             probe.stop();
-            require(stream.revision() == 4, "origin probes leave revision unchanged");
+            require(stream.revision() == 3, "origin probes leave revision unchanged");
         };
         for (const auto& origin : {"http://localhost", "https://localhost:5173",
                                    "http://127.0.0.1:5173", "https://127.0.0.1",
@@ -1601,7 +1601,7 @@ articulations:
                     require(header.first, "raw websocket response headers");
                     if (header.second == "\r\n") break;
                 }
-                const std::string command = R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})";
+                const std::string command = R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})";
                 require(command.size() >= 126 && command.size() < 65536, "raw command frame length");
                 std::string frame{static_cast<char>(0x81), static_cast<char>(0xfe),
                                   static_cast<char>(command.size() >> 8), static_cast<char>(command.size()),
@@ -1621,14 +1621,14 @@ articulations:
                     size = high * 256u + low;
                 }
                 auto body = socket->readBytes(size, nullptr, nullptr, cancel);
-                require(body.first && static_cast<int>(juce::JSON::parse(body.second)["revision"]) == 5, "no-origin websocket write");
+                require(body.first && static_cast<int>(juce::JSON::parse(body.second)["revision"]) == 4, "no-origin websocket write");
             }
             socket->close();
         };
         rawHandshake("", true);
         rawHandshake("Origin: https://untrusted.invalid\r\nOrigin: http://localhost\r\n", false);
         rawHandshake("Origin: http://localhost\r\norigin: https://untrusted.invalid\r\n", false);
-        require(stream.revision() == 5, "duplicate origins cannot change revision");
+        require(stream.revision() == 4, "duplicate origins cannot change revision");
         server.stop();
     }
     ix::uninitNetSystem();

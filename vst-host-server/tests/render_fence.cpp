@@ -86,7 +86,8 @@ void waitingTempoIntegration()
     require(candidate && candidate->position, "find appended measure");
     const auto first = *candidate->position;
     const auto staleSnapshot = stream.readAhead(first.measureId, 1);
-    auto stale = std::make_unique<PreparedScorePlan>(prepareScorePlan(stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation));
+    auto stale = std::make_unique<PreparedScorePlan>(prepareScorePlan(
+        stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation, "0/1", 60));
     ScorePlanHandoff handoff(16);
     require(handoff.publish(stale), "queue original lookahead");
     response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
@@ -107,8 +108,9 @@ void waitingTempoIntegration()
             !boundary.completeAppended(*staleSnapshot, first, 48000) && !fence.tryBeginBlock(1),
             "stale queued plan rejected without modifying voice or resuming");
     const auto freshSnapshot = stream.readAhead(first.measureId, 1);
-    TempoTimeline timeline(*freshSnapshot, 48000);
-    auto fresh = std::make_unique<PreparedScorePlan>(prepareScorePlan(stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation));
+    TempoTimeline timeline(*freshSnapshot, 48000, first, 60);
+    auto fresh = std::make_unique<PreparedScorePlan>(prepareScorePlan(
+        stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation, "0/1", 60));
     fresh->retimes = prepareWaitingContinuationRetimes(std::span(voices).first(count), 60, timeline, first, true);
     require(fresh->retimes[0].remainingSamples == 42000 && handoff.publish(fresh),
             "new lookahead retimes held voice through future tempo point");
@@ -116,7 +118,7 @@ void waitingTempoIntegration()
         ok = fence.tryBeginMaintenance();
         if (!ok) return;
         view = handoff.take();
-        ok = view.plan && installScorePlan(renderer, *view.plan, 4, output, written);
+        ok = view.plan && installScorePlan(renderer, *view.plan, 3, output, written);
         fence.finishMaintenance();
     });
     install.join();
@@ -322,15 +324,15 @@ int main()
         appendedPosition = *candidate->position;
         appendedSnapshot = stream.readAhead(appendedPosition.measureId, 1);
         auto prepared = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-            stream, converter, appendedPosition, 1, 48000, 0, 8, PlanMode::continuation));
+            stream, converter, appendedPosition, 1, 48000, 0, 8, PlanMode::continuation, "0/1", 90));
         if (!handoff.publish(prepared)) { stage.store(-1); return; }
         stage.store(1, std::memory_order_release);
         while (stage.load(std::memory_order_acquire) == 1) std::this_thread::yield();
         if (stage.load() != 2) return;
         workerOk = boundary.completeAppended(*appendedSnapshot, appendedPosition, 48000);
     });
-    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(result["revision"]) == 4, "append accepted");
+    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(result["revision"]) == 2, "append accepted");
     while (stage.load(std::memory_order_acquire) == 0) std::this_thread::yield();
     require(stage.load() == 1 && !fence.tryBeginBlock(512), "append worker suspends stale plan");
     ScorePlanHandoff::View view{};
@@ -338,7 +340,7 @@ int main()
         rendered = fence.tryBeginMaintenance();
         if (!rendered) return;
         view = handoff.take();
-        rendered = view.plan && installScorePlan(renderer, *view.plan, 4, output, written);
+        rendered = view.plan && installScorePlan(renderer, *view.plan, 2, output, written);
         fence.finishMaintenance();
     });
     maintenance.join();

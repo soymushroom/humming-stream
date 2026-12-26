@@ -301,7 +301,7 @@ int main() try
     require(boundary.detectAppended() && boundary.takeNotice(notice) &&
             notice.state == PlaybackState::Playing, "worker resumes appended measure");
     plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-        stream, converter, {newId, "0/1"}, 2, 48000, 0, 8, PlanMode::continuation));
+        stream, converter, {newId, "0/1"}, 2, 48000, 0, 8, PlanMode::continuation, "0/1", 60));
     require(handoff.publish(plan), "worker publishes continuation");
     std::int64_t nextOn = -1, nextOff = -1;
     elapsed = 0;
@@ -310,7 +310,7 @@ int main() try
         const auto next = handoff.take();
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
-        ok = next.plan && installScorePlan(renderer, *next.plan, 3, output, written);
+        ok = next.plan && installScorePlan(renderer, *next.plan, 2, output, written);
         if (!ok) return;
         handoff.release(active);
         active = next;

@@ -123,8 +123,25 @@ PlaybackRuntime::PlaybackRuntime(ScoreStream& stream, PlaybackRuntimeOptions opt
     });
     boundary_.beforeChange_ = [this] { captureVoiceDurations(); };
     boundary_.validateTempo_ = [this](double bpm, std::int64_t revision) {
-        const auto position = boundary_.nextUnrenderedPosition();
         const bool waiting = boundary_.waitingTail_ || boundary_.detachedWaiting_;
+        ScorePosition position;
+        if (waiting)
+        {
+            if (!boundary_.waitingTail_)
+            {
+                if (stream_.revision() != revision)
+                    throw ScoreError("RevisionConflict", "score changed while validating playback tempo");
+                return;
+            }
+            const auto next = stream_.skipPosition({*boundary_.waitingTail_, "0/1"},
+                                                   SkipDirection::next, 1);
+            if (next.revision != revision)
+                throw ScoreError("RevisionConflict", "score changed while validating playback tempo");
+            if (!next.position || next.position->measureId == *boundary_.waitingTail_)
+                return;
+            position = *next.position;
+        }
+        else position = boundary_.nextUnrenderedPosition();
         const auto phase = waiting ? waitingSamplePhase_ : capturedSamplePhase_;
         std::vector<SoundingValidationVoice> sounding;
         if (waiting)
@@ -295,7 +312,7 @@ void PlaybackRuntime::captureVoiceDurations()
     }
     if (!boundary_.clock_ || boundary_.waitingTail_) return;
     const auto revision = stream_.revision();
-    if (captured_ && fence_.suspended() && revision != capturedRevision_) return;
+    if (captured_ && fence_.suspended()) return;
     const auto position = boundary_.nextUnrenderedPosition();
     const auto snapshot = stream_.readAhead(position.measureId, options_.maxMeasures);
     if (snapshot->revision != revision)
@@ -336,7 +353,6 @@ void PlaybackRuntime::captureVoiceDurations()
     capturedVoices_ = std::move(captured);
     capturedPending_ = std::move(capturedPending);
     capturedSamplePhase_ = phase;
-    capturedRevision_ = revision;
     captured_ = true;
 }
 
@@ -1052,7 +1068,8 @@ bool PlaybackRuntime::service(std::uint64_t& attempted)
                     options_.maxEvents, PlanMode::continuation, samplePhase, endBpm));
                 if (plan->revision != snapshot->revision || plan->revision != revision)
                     throw ScoreError("RevisionConflict", "continuation changed while preparing");
-                nextClock = std::make_unique<TempoTimeline>(*snapshot, options_.sampleRate, samplePhase);
+                nextClock = std::make_unique<TempoTimeline>(
+                    *snapshot, options_.sampleRate, *next.position, endBpm, samplePhase);
                 const auto length = nextClock->samplesToWindowEnd(*next.position);
                 if (length <= 0) throw ScoreError("PlaybackLimitReached", "playback window is shorter than one sample");
                 nextLength = static_cast<std::uint64_t>(length);

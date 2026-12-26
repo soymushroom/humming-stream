@@ -51,7 +51,7 @@ int main()
     result = call(R"({"type":"setPlaybackTempo","bpm":80,"expectedRevision":0})");
     require(result["error"]["code"] == "RevisionConflict" && !boundary.takeScoreChange(), "stale tempo rejected");
 
-    TempoTimeline timeline(*stream.readAhead(id, 1), 48000);
+    TempoTimeline timeline(*stream.readAhead(id, 1), 48000, {id, "1/750"}, 60);
     const auto remaining = timeline.samplesForDuration({id, "1/750"}, "1499/750");
     require(remaining == 95936, "new tempo recomputes remaining samples");
     const std::array changes{VoiceRetime{5, 40, static_cast<std::uint64_t>(remaining)}};
@@ -93,7 +93,7 @@ int main()
             "stop delivered");
     require(render.render(notice.state, 512, output, written), "mock stop block");
     result = call(R"({"type":"getPlaybackStatus"})");
-    require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 2, "status visible");
+    require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 1, "status visible");
     result = call(R"({"type":"seekPlayback","position":{"measureId":")" + id +
                   R"(","beatOffset":"1/2"}})");
     require(result["error"].isVoid() && boundary.takeNotice(notice) &&

@@ -179,11 +179,11 @@ int main()
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]), "MCP skip");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["state"] == "Stopped" && status["position"]["measureId"].toString().toStdString() == id1, "MCP shares state");
-    const auto deleted = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id1 + R"(","measureCount":1}]})");
-    require(static_cast<int>(deleted["revision"]) == 3, "stopped deletion succeeds");
+    const auto deleted = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id1 + R"(","measureCount":1}]})");
+    require(static_cast<int>(deleted["revision"]) == 2, "stopped deletion succeeds");
     status = call(R"({"type":"getPlaybackStatus"})");
     require(status["position"]["measureId"].toString().toStdString() == id0, "deleted stopped position resets to first survivor");
-    const auto emptied = call(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id0 + R"(","measureCount":2}]})");
-    require(static_cast<int>(emptied["revision"]) == 4 && call(R"({"type":"getPlaybackStatus"})")["position"].isVoid(),
+    const auto emptied = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + id0 + R"(","measureCount":2}]})");
+    require(static_cast<int>(emptied["revision"]) == 3 && call(R"({"type":"getPlaybackStatus"})")["position"].isVoid(),
             "deleting all measures clears stopped position");
 }

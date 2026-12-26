@@ -241,16 +241,19 @@ void playedDeletionRetimesHeldVoice(HummingbirdProfile profile, bool paused)
         require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume held deletion");
     events.clear();
     elapsed = 0;
-    renderTo(runtime, 48000, elapsed, events);
+    renderTo(runtime, 100000, elapsed, events);
     bool ended = false;
     for (const auto& [sample, event] : events)
     {
         require(!(event.number == 29 && event.message == MidiMessage::noteOn),
                 "deleted sounding note is not retriggered");
         if (event.number == 29 && event.message == MidiMessage::noteOff)
-            ended = sample == 47936;
+        {
+            ended = sample == 95872;
+        }
     }
-    require(ended && runtime.lastError().empty(), "held voice uses inherited tempo for remaining duration");
+    require(ended && runtime.lastError().empty(),
+            "deleting a passed tempo event preserves the actual current tempo for a held voice");
 }
 
 void playedDeletionRejectsHeldConflict(HummingbirdProfile profile, int kind)
@@ -438,19 +441,23 @@ void deleteWaitingAndAppendHeld(HummingbirdProfile profile, bool separate)
                                                 std::string(append) + "]}");
         require(static_cast<int>(added["revision"]) == 4, "append after deleting all");
     }
-    renderTo(runtime, 48049, elapsed, events);
+    renderTo(runtime, 100000, elapsed, events);
     bool nextStarted = false, heldEnded = false;
     for (const auto& [sample, event] : events)
     {
         require(!(event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn),
                 "held note is not retriggered after deletion");
         if (event.number == 41 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+        {
             nextStarted = sample == (separate ? 12048 : 48);
+        }
         if (event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOff)
-            heldEnded = sample == 48048;
+        {
+            heldEnded = sample == 96048;
+        }
     }
     require(nextStarted && heldEnded && runtime.lastError().empty(),
-            "same-batch append preserves held voice and applies deleted tempo from the boundary");
+            "same-batch append preserves the held voice at its actual current tempo");
 }
 
 void protectCurrentBoundary(HummingbirdProfile profile)
@@ -921,12 +928,12 @@ void waitingDeletionRejectsHeldPreparationConflict(HummingbirdProfile profile, b
             static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == (separate ? 2 : 1) &&
             (!shape || static_cast<double>(commands.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 120),
             "held trigger rejects overlapping selection or shape before its end");
-    const auto valid = attempt(shape ? "2001/1000" : "1001/500");
+    const auto valid = attempt(shape ? "2002/1000" : "1001/500");
     require(static_cast<int>(valid["revision"]) == (separate ? 3 : 2),
             "selection or shape at the held end is accepted");
     std::uint64_t elapsed = 0;
     std::vector<TimedMidi> events;
-    const std::uint64_t heldEnd = shape ? 96000 : 48000;
+    const std::uint64_t heldEnd = 48000;
     renderTo(runtime, heldEnd + 49, elapsed, events);
     bool ended = false, prepared = false;
     for (const auto& [sample, event] : events)
@@ -2670,7 +2677,7 @@ void stoppedTempoPlayback()
         {"4/4", {}},
         {"4/4", {{"2/1", "2/1", "singleNote", "A3", "normal"}}},
         {"4/4", {{"0/1", "1/1", "singleNote", "A3", "normal"}}}}}}, 0);
-    stream.updateTempoMap(140, {}, {}, 1);
+    stream.updateTempoMap(120, {{{batch.inserted[0].id, "0/1"}, 140}}, {}, 1);
     const auto plan = prepareScorePlan(stream, converter, {batch.inserted[0].id, "0/1"},
                                        3, 48000, 4800, 64, PlanMode::startOrSeek);
     RealtimeMidi renderer;
@@ -2806,7 +2813,7 @@ void fractionalTempoWindows(int tempoChanges = 0)
         {"1/4", {{"0/1", "5/2", "singleNote", "A3", "normal"}}},
         {"1/4", {}},
         {"1/4", {{"1/2", "1/2", "singleNote", "A3", "normal"}}}}}}, 0);
-    stream.updateTempoMap(140, {}, {}, 1);
+    stream.updateTempoMap(120, {{{batch.inserted[0].id, "0/1"}, 140}}, {}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
         batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional windows");
@@ -2857,7 +2864,7 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
     ScoreStream stream(":memory:", converter.capabilities());
     const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
         {"0/1", "5/2", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
-    stream.updateTempoMap(140, {}, {}, 1);
+    stream.updateTempoMap(120, {{{first, "0/1"}, 140}}, {}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
         first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional waiting note");
@@ -3011,7 +3018,8 @@ void fractionalContinuousTiming()
     const auto first = added["inserted"][0]["id"].toString().toStdString();
     const auto third = added["inserted"][2]["id"].toString().toStdString();
     const auto tempo = score.executeJson(
-        R"({"type":"updateTempoMap","defaultBpm":140,"upsertPoints":[{"position":{"measureId":")" +
+        R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
+        first + R"(","beatOffset":"0/1"},"bpm":140},{"position":{"measureId":")" +
         third + R"(","beatOffset":"1/2"},"bpm":105}],"deletePoints":[],"expectedRevision":1})");
     require(static_cast<int>(tempo["revision"]) == 2, "set fractional continuous tempo map");
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 64});
@@ -3237,8 +3245,9 @@ void preciseTempoPlayback(const HummingbirdProfile& profile, bool maximumPrecisi
     require(static_cast<int>(added["revision"]) == 1, "append precise-tempo score");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
     const auto tempo = commands.executeJson(
-        R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":137,"upsertPoints":[{"position":{"measureId":")" +
-        first + R"(","beatOffset":"1/)" + (maximumPrecision ? "1" + std::string(127, '0') :
+        R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
+        first + R"(","beatOffset":"0/1"},"bpm":137},{"position":{"measureId":")" + first +
+        R"(","beatOffset":"1/)" + (maximumPrecision ? "1" + std::string(127, '0') :
                                             "100000000000000000000") +
         R"("},"bpm":113}],"deletePoints":[]})");
     require(static_cast<int>(tempo["revision"]) == 2, "accept precise tempo point");
@@ -3310,9 +3319,9 @@ void roundedTailSameKey(const HummingbirdProfile& profile)
     eventually([&] {
         return runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData";
     }, "reach same-key tail");
-    require(static_cast<int>(runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
-        "retime same-key pending note");
+    const auto tempo = runtime.commands().executeJson(
+        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})");
+    require(static_cast<int>(tempo["revision"]) == 1, "retime same-key pending note");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                "release and start same key at tail");
     require(written == 3 && output[0].role == MidiRole::trigger &&
@@ -3543,7 +3552,7 @@ void tailReceiptPauseTempo(const HummingbirdProfile& profile, bool fractional = 
     ScoreStream stream(":memory:", converter.capabilities());
     const auto first = stream.applyScoreBatch({AppendMeasures{{
         {"1/4", {{"0/1", fractional ? "2/1" : "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
-    if (fractional) stream.updateTempoMap(140, {}, {}, 1);
+    if (fractional) stream.updateTempoMap(120, {{{first, "0/1"}, 140}}, {}, 1);
     std::mutex mutex;
     std::condition_variable cv;
     bool entered = false, release = false;
