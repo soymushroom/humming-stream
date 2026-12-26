@@ -23,7 +23,7 @@ MCPは標準入出力の改行区切りJSON-RPC 2.0で、`initialize` のprotoco
 - 同一譜面のノートは、MIDI選択シーケンスや同一キーが競合しない場合に限り重ねられます。Kontakt上で音響的に同時発音する保証ではありません。
 - `BeatOffset` / `BeatDuration` は四分音符単位の有理数で、JSONでは `"1/2"` のような文字列にします。拍子も `"4/4"` のような文字列です。拍子の分子・分母は正の整数、小節長は四分音符単位で `L = n × 4 ÷ d`。ノート開始は `0 <= beatOffset < L`、長さは正です。終端は小節線を越えてよく、小節線でノートを分割・再発音しません。
 - `tempoChanges` は `{ beatOffset, bpm }` の配列です。`beatOffset` は小節頭からの四分音符基準の分数文字列、`bpm` は四分音符基準の有限な正値です。イベントは小節内の位置順に適用され、`0 <= beatOffset < L` を満たす必要があります。同じ拍位置を異なる分数表記で重複指定することも拒否します。音符のない小節にも指定でき、配列が省略された小節には暗黙の120 BPMイベントを保存しません。
-- `ScorePosition { measureId, beatOffset }` はテンポ点と再生位置に使います。TempoMapは `defaultBpm` とScorePositionに結び付く点からなり、BPMは四分音符基準の正値です。
+- `ScorePosition { measureId, beatOffset }` は再生位置に使います。BPMは四分音符基準の正値です。
 - ノートの開始位置・長さと拍子の分数は各成分128桁まで、ScorePositionの分数は各成分1234桁までです。再生時計の算出位置もScorePositionに使えるようにします。演算の中間値には別途4096ビットの上限があります。
 - `MIDI`入力値、キースイッチ、CCは楽譜ではなく楽器プロファイルに置きます。FXの `notation` だけは対応表を参照する数値文字列の入力キーラベルで、スコアにMIDI値を直接保存する一般則の例外です。未対応の記譜・奏法・アクションは推測せず拒否します。
 
@@ -37,12 +37,9 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 
 ## 書込みと検証
 
-譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` または `applyScoreTempoBatch(operations, tempo, expectedRevision, memo?)` を使います。小節、イベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。問題があれば小節ID、ノート配列の0始まり位置、理由と修正案を返します。保存拒否と事前検証はいずれも、判定できる演奏上の違反を一件で打ち切らず `details` にまとめます。版競合、プロファイル不在、読取り失敗など検証自体を完了できない場合は、違反結果ではなく実行エラーを返します。
-譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` または `applyScoreTempoBatch(operations, tempo, expectedRevision, memo?)` を使います。小節、イベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。最終状態が不正なら小節、イベント、メモ、revisionを部分更新しません。問題があれば小節ID、ノート配列の0始まり位置、理由と修正案を返します。保存拒否と事前検証はいずれも、判定できる演奏上の違反を一件で打ち切らず `details` にまとめます。版競合、プロファイル不在、読取り失敗など検証自体を完了できない場合は、違反結果ではなく実行エラーを返します。
+譜面変更には `applyScoreBatch(operations, expectedRevision, memo?)` を使います。小節、各小節のテンポイベント、生成メモは同じ候補・トランザクションで検証・確定し、revisionを一度だけ更新します。古いrevisionは拒否し、複数操作は候補状態へ記載順に適用した後、全体を一つのトランザクションで確定するか全体を拒否します。最終状態で、ノート開始位置、正の長さ、記譜・奏法の対応、およびテンポイベントの位置・BPM・重複を検証します。中間状態だけが不正で最終状態が妥当なバッチは受理できます。最終状態が不正なら小節、イベント、メモ、revisionを部分更新しません。問題があれば小節ID、ノート配列の0始まり位置、理由と修正案を返します。保存拒否と事前検証はいずれも、判定できる演奏上の違反を一件で打ち切らず `details` にまとめます。版競合、プロファイル不在、読取り失敗など検証自体を完了できない場合は、違反結果ではなく実行エラーを返します。
 
 保存前には `validateScoreBatch(operations, expectedRevision, memo?)` を使えます。これは `applyScoreBatch` と同じ候補構築・プロファイル・演奏スケジュール判定を使いますが、成功時は小節、メモ、revision、再生位置、待機状態を変えず `{"valid":true,"revision":<target revision>}` を返します。失敗時は保存時と同じ検証エラーを返し、古いrevisionやプロファイル不在も検証成功として扱いません。検証結果は予約ではなく、保存時に同じ候補と現在のrevisionで再検証します。
-
-`applyScoreTempoBatch` の `tempo` は `{ defaultBpm, upsertPoints, deletePoints }` です。既存の `updateTempoMap` と同じ形式で、譜面操作とテンポ変更を同一revisionで確定します。削除、追加後のテンポ点を新しい拍子に対して検証するので、拍子変更と旧テンポ点の削除を同時に行えます。テンポ点は変更後に存在する小節IDを指定し、同じ要求で新規生成されるIDや削除済みIDは指定できません。両バッチの応答は `revision`、`inserted`、削除順の `deletedMeasureIds` です。再生中のテンポ変更には `updateTempoMap` と同じ制約が適用されます。譜面・テンポ・メモのいずれかが拒否されると全変更が取り消されます。
 
 追加・挿入・置換、テンポ変更、両者の同時編集は、現在のプロファイルを使い、同一トランザクション内で候補の譜面全体を検証します。小節と先読み窓をまたぐ選択シーケンスと同一MIDIキーの競合を拒否し、ノートや選択時間を自動変更しません。既存譜面は読取り可能なまま保持し、現在のプロファイルで競合がなくなる修復だけを確定します。読取りは一小節ずつ有界に行い、読取り失敗や容量超過も書込み全体を拒否します。プロファイルがないscore-onlyサーバーは書込みを `PlaybackUnavailable` で拒否します。
 
@@ -51,9 +48,9 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 - `appendMeasures([{ timeSignature, notes }, ...])` は末尾に追加し、ScoreStreamがIDとorderKeyを割り当てます。
 - `insertMeasuresBefore(beforeMeasureId, measures)` は既存小節前へ空でない小節列を挿入します。存在しないID、再生位置より前の挿入、再生開始済み小節の変更は拒否します。新しいorderKeyは隣接キー間に割り当て、間隔が足りない範囲だけを同じトランザクション内で再配置します。既存MeasureIdと相対順序は変えず、各挿入小節の `tempoChanges` はその小節だけに属します。
 - `replaceMeasureRange(firstMeasureId, measureCount, replacementMeasures)` は連続範囲の小節全体を置換します。件数は一致し、IDと相対順序は維持します。単一小節の編集は `measureCount: 1` を使います。ノート単位の編集や拍子だけの編集コマンドは設けません。
-- `deleteMeasureRange(firstMeasureId, measureCount)` は先頭IDから正の件数（最大10000）の連続小節を削除します。Stoppedではアーカイブ済み小節や全小節も対象にでき、停止位置が削除されたら残る先頭小節に移り、空なら位置は `null` です。Playing・Pausedでは現在小節より前の再生済み小節、または開始前の小節を削除でき、現在小節や巻き戻し後の開始済み小節を含む範囲は拒否します。処理確認待ちの現在小節も保護します。現在の小節IDと拍位置は維持され、表示上の小節順は前に詰まります。アーカイブ済み小節も同じ条件です。WaitingForDataでは全小節を削除しても待機を続け、後の追記または同じバッチの追記から自動再開します。残る小節のID、相対順序、`tempoChanges` の所属は維持し、削除小節のイベントはその小節とともに削除します。削除小節に始まる未レンダーのノートとその小節のテンポ点も消え、すでに鳴っているノートの長さと残るテンポ点の小節への結び付きは変わりません。テンポ変更は次の未レンダー位置から適用され、レンダー済みの音声は一時的に残ることがあります。削除後の候補または実際の保持音と候補の間に演奏競合があれば全体を拒否します。削除済みIDは取得できず再利用されません。削除履歴や即時の物理的完全消去は保証しません。人への削除確認はクライアント側の責任です。
+- `deleteMeasureRange(firstMeasureId, measureCount)` は先頭IDから正の件数（最大10000）の連続小節を削除します。Stoppedではアーカイブ済み小節や全小節も対象にでき、停止位置が削除されたら残る先頭小節に移り、空なら位置は `null` です。Playing・Pausedでは現在小節より前の再生済み小節、または開始前の小節を削除でき、現在小節や巻き戻し後の開始済み小節を含む範囲は拒否します。処理確認待ちの現在小節も保護します。現在の小節IDと拍位置は維持され、表示上の小節順は前に詰まります。アーカイブ済み小節も同じ条件です。WaitingForDataでは全小節を削除しても待機を続け、後の追記または同じバッチの追記から自動再開します。残る小節のID、相対順序、`tempoChanges` の所属は維持し、削除小節のイベントはその小節とともに削除します。削除小節に始まる未レンダーのノートとその小節のテンポイベントも消え、すでに鳴っているノートの長さと残るテンポイベントの小節への結び付きは変わりません。テンポ変更は次の未レンダー位置から適用され、レンダー済みの音声は一時的に残ることがあります。削除後の候補または実際の保持音と候補の間に演奏競合があれば全体を拒否します。削除済みIDは取得できず再利用されません。削除履歴や即時の物理的完全消去は保証しません。人への削除確認はクライアント側の責任です。
 - 削除以外の再生中の編集は未再生小節に限り、開始済み小節を含む要求は全体拒否します。拍子変更では新しい小節長に対してノート開始位置を再検証し、自動短縮・移動はしません。
-- `expectedRevision` はすべての譜面/テンポ書込みで必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
+- `expectedRevision` はすべての譜面書込みと手動再生テンポ設定で必須です。応答が不明な場合、クライアントは状態を再取得してから新revisionの要求を作ります。要求追跡IDは任意のトランスポートメタデータに限り、冪等性や重複抑止には使いません。
 - 両バッチコマンドの任意のcommand-level `memo` はMarkdown文字列です。追加・挿入・置換で影響を受ける小節のうち、再生順で最初の小節だけに保存します。非空文字列は現在のメモを置き換え、省略は保持、空文字列は消去します。メモの追加・変更・消去は対象小節の `updatedAt` と同じトランザクション/revisionで確定し、過去メモの履歴は作りません。保存対象の小節がない要求は `MemoTargetUnavailable` で拒否します。生成メモには元プロンプトと簡潔な結果・判断理由を含められますが、逐語的な内部思考過程は保存しません。
 - ディスク容量上限に達した場合は `StorageLimitReached` を返して追記を停止します。古い譜面を黙って削除して容量を空けません。
 
@@ -63,9 +60,9 @@ Natural Harmonicsは単音奏法としてプロファイルの選択キー37と�
 - `listMeasures(afterOrderKey?, beforeOrderKey?, fromOrdinal?, summaryOnly?, limit)` は `orderKey` の排他的カーソルの後または前を取得します。`fromOrdinal` は全譜面の1始まりの番号から含めて取得し、遠く離れた位置への移動に使えます。3種類の開始位置の同時指定は拒否し、省略時は先頭から取得します。`limit` は1〜1000です。前方向も後方向も結果は楽譜順（昇順）で、`nextCursor` は同じ方向に続きを取得するためのキー、続きがなければ `null` です。各小節の `ordinal` は全譜面の1始まりの番号です。挿入・削除によって変わります。応答の `revision` と `totalCount` はそのページと同じ読取りスナップショットを表します。複数ページの結合時はrevisionを照合し、異なれば最初から読取り直してください。`summaryOnly: true` はID、順序キー、番号、日時と任意のメモだけを返し、拍子・ノートを読み込まず省略します。`getMeasure(measureId)` は小節を取得します。
 - `listMemoWindow(fromIndex?, aroundMeasureId?, dayStart?, dayEnd?, limit)` は非空メモの概要を `updatedAt` 昇順、同時刻なら楽譜順で返します。`fromIndex` はメモ順の1始まり位置で、前後どちらへの移動にも使えます。`aroundMeasureId` はそのメモを含む窓を返し、メモのないIDでは `anchorIndex` が `null` です。`dayStart` と `dayEnd` はローカル日付の始まりと翌日始まりをUTCのISO日時に変換した範囲（始まりを含み終わりを含まない）で、当日の先頭、なければ直近の過去、さらに過去もなければ最初の未来を基準にします。開始指定は排他的で、いずれも省略時は先頭からです。`limit` は1〜1000、応答は `measures`、メモ順の `startIndex` と `anchorIndex`（基準なしは `null`）、メモの `totalCount`、スナップショットの `revision` を含みます。各概要の `ordinal` はメモ順ではなく全譜面での小節番号です。複数の窓を扱うときはrevisionを照合してください。
 - `getScoreContinuations(measureId)` は指定小節の先頭へ以前の小節から継続するノートとrevisionを返します。各ノートの `beatOffset` は `0/1`、`duration` はその境界からの残り拍数です。指定小節より前の譜面を一小節ずつ走査し、同時継続音が10000を超える場合は `PlaybackLimitReached` を返します。ウィンドウ描画時はrangeのrevisionと照合してください。
-- `getTempoMap()` はテンポ情報、`getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法、profile内のFX記譜対応を返します。`chords` を省略すると従来どおり全候補を返します。配列を指定すると既知のコードだけを `chords`、`chordAllowedShapes`、`chordAllowedArticulations`、`chordAllowedShapeArticulations`、`chordDefaultShapes` に残し、未知名を重複を除いて `unknownChords` に返します。絞り込みでも `singleNotes`、`singleNoteRange`、`singleNoteArticulationRanges`、`playKeys`、`fx`、通常の `articulations` と `chordShapes` のうち該当コードに関係する情報は欠落させません。FXの数値文字列は入力キーラベルであり、未登録キーを追加で指定できません。
+- `getNotationCapabilities()` は対応するコード記号、単音キーラベル範囲、奏法、profile内のFX記譜対応を返します。`chords` を省略すると従来どおり全候補を返します。配列を指定すると既知のコードだけを `chords`、`chordAllowedShapes`、`chordAllowedArticulations`、`chordAllowedShapeArticulations`、`chordDefaultShapes` に残し、未知名を重複を除いて `unknownChords` に返します。絞り込みでも `singleNotes`、`singleNoteRange`、`singleNoteArticulationRanges`、`playKeys`、`fx`、通常の `articulations` と `chordShapes` のうち該当コードに関係する情報は欠落させません。FXの数値文字列は入力キーラベルであり、未登録キーを追加で指定できません。
 - `getStorageMetrics()` はホット譜面・アーカイブの使用量と上限、先読み上限、DB/アーカイブ領域の空き容量と必要な最低空き容量を返します。
-- `updateTempoMap(defaultBpm, upsertPoints, deletePoints, expectedRevision)` はテンポマップを更新します。再生中は次の未レンダー位置から反映します。
+- `setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から現在テンポに設定します。これは一時的な再生操作であり、楽譜、テンポイベント、revisionは変更しません。停止・再開・シーク・スキップで値を再構成せず、イベントの通過でのみ現在テンポが変わります。
 - ホスト起動時の現在テンポは120 BPMです。`setPlaybackTempo(bpm, expectedRevision)` は正のBPMを次の未レンダー位置から現在テンポだけに適用します。`expectedRevision` は譜面revisionとの一致を確認しますが、この操作は保存済み譜面・テンポイベント・revisionを変更しません。結果の `revision` は変更前と同じ値です。
 - テンポイベントは再生位置が実際に通過したときだけ現在テンポを更新します。停止・再開・シーク・スキップは現在テンポを維持し、飛ばしたイベントや移動先より前のイベントを適用しません。移動先ちょうどのイベントは適用します。ホスト再起動後は120 BPMから始めます。
 - 譜面の保存時は記録イベントを含む意図した通し再生を検証します。手動テンポ変更は変更後のBPM、再生開始・シーク・スキップは実際の現在テンポと移動先以降のイベントで検証し、競合すればその操作だけを拒否します。既存譜面を変更・無効化したり、自動で減速・音符移動したりしません。
@@ -119,10 +116,10 @@ MCPではWebSocketの `type` を除いた同じ引数を使います。
 {"type":"applyScoreBatch","expectedRevision":42,"operations":[{"op":"deleteMeasureRange","firstMeasureId":"<measureId>","measureCount":2}]}
 ```
 
-拍子と、その小節のテンポ点を同時に変更する例です。
+拍子と、その小節のテンポイベントを同時に変更する例です。
 
 ```json
-{"type":"applyScoreTempoBatch","expectedRevision":42,"operations":[{"op":"replaceMeasureRange","firstMeasureId":"<measureId>","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[]}]}],"tempo":{"defaultBpm":120,"upsertPoints":[{"position":{"measureId":"<measureId>","beatOffset":"1/1"},"bpm":100}],"deletePoints":[{"measureId":"<measureId>","beatOffset":"3/1"}]}}
+{"type":"applyScoreBatch","expectedRevision":42,"operations":[{"op":"replaceMeasureRange","firstMeasureId":"<measureId>","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":112},{"beatOffset":"1/1","bpm":100}]}]}]}
 ```
 
 次は新規DBに空小節を追加する例です。`expectedRevision: 0` は未編集DB用です。実際には直前に取得したrevisionを使ってください。待機中の追記は自動再開の対象です。
@@ -145,7 +142,7 @@ MCPではWebSocketの `type` を除いた同じ引数を使います。
 
 ## 非同期再生エラー
 
-要求の成功応答は同期検証と受理のみを意味し、計画反映や発音成功を保証しません。この非同期処理契約は初回開始だけでなく、resume、skip、再生中の譜面/テンポ変更、先読み継続、WaitingForDataからの追記後の自動再開にも適用します。`getPlaybackStatus` は副作用なく状態、致命的なエラー、回復可能な警告履歴の整合したsnapshotを返し、常に `lastError` と `warnings` を含みます。未解除エラーがない場合だけ `lastError` は `null` です。古いサーバー等でフィールドが欠ける場合は契約未対応として扱い、補完しません。同期的な要求拒否はその要求の通常エラーとして返し、既存の `lastError` を消したり置き換えたりしません。
+要求の成功応答は同期検証と受理のみを意味し、計画反映や発音成功を保証しません。この非同期処理契約は初回開始だけでなく、resume、skip、再生中の譜面/テンポイベント変更、先読み継続、WaitingForDataからの追記後の自動再開にも適用します。`getPlaybackStatus` は副作用なく状態、致命的なエラー、回復可能な警告履歴の整合したsnapshotを返し、常に `lastError` と `warnings` を含みます。未解除エラーがない場合だけ `lastError` は `null` です。古いサーバー等でフィールドが欠ける場合は契約未対応として扱い、補完しません。同期的な要求拒否はその要求の通常エラーとして返し、既存の `lastError` を消したり置き換えたりしません。
 
 `PlaybackErrorView` は `code`、人向け `message`、対象snapshotの `revision`、判明している `position`、詳細 `details` を持ちます。これはstatus最上位の現在revisionとは別です。特定できない値は `null`、詳細がない場合は空配列です。ノート固有の検証失敗では元の小節IDとnoteIndexを返し、失敗箇所を現在位置や要求開始位置で偽って埋めません。代表的な分類は `UnsupportedNotation`、`InvalidScore`、`InvalidPosition`、`MeasureNotFound`、`RevisionConflict`、`ReadAheadLimitReached`、`PlaybackLimitReached`、`PlaybackScheduleConflict`、`StorageError`、`InternalError` です。分類はエラーメッセージ文字列から推測しません。
 

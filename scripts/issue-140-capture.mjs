@@ -121,10 +121,9 @@ try {
   await request({ type: "stopPlayback" });
   const capabilities = await request({ type: "getNotationCapabilities" });
   const applied = await request({
-    type: "applyScoreTempoBatch",
+    type: "applyScoreBatch",
     expectedRevision: 0,
     operations: [{ op: "appendMeasures", measures }],
-    tempo: { defaultBpm: 120, upsertPoints: [], deletePoints: [] },
   });
   if (!applied.inserted) throw Error("score rejected: " + JSON.stringify(applied));
   await request({ type: "subscribePcm" });

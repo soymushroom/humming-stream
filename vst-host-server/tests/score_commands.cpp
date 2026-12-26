@@ -365,12 +365,12 @@ int main(int argc, char** argv)
         require(capabilitiesTool != tools->end() &&
                 (*capabilitiesTool)["inputSchema"]["properties"]["chords"]["type"] == "array",
                 "MCP tool schema exposes the optional chords filter");
-        for (const auto* toolName : {"applyScoreBatch", "applyScoreTempoBatch"})
+        for (const auto* toolName : {"applyScoreBatch"})
         {
             const auto tool = std::find_if(tools->begin(), tools->end(), [toolName](const auto& item) {
                 return item["name"] == toolName;
             });
-            require(tool != tools->end(), "MCP lists both score mutation tools");
+            require(tool != tools->end(), "MCP lists score mutation and validation tools");
             const auto noteSchema = (*tool)["inputSchema"]["$defs"]["measure"]["properties"]
                 ["notes"]["items"];
             const auto variants = noteSchema["oneOf"].getArray();
@@ -400,6 +400,10 @@ int main(int argc, char** argv)
                         (*singleNoteVariant)["properties"]["articulation"]["enum"].getArray()->end(),
                     "MCP exposes Natural Harmonics as a single-note articulation");
         }
+        require(std::find_if(tools->begin(), tools->end(), [](const auto& item) {
+                    return item["name"] == "validateScoreBatch";
+                }) != tools->end(),
+                "MCP lists score validation");
     }
     if (argc > 1 && std::string(argv[1]) == "--fx-only") return 0;
 
@@ -427,10 +431,14 @@ int main(int argc, char** argv)
                 changes[1]["beatOffset"] == "2/1" &&
                 static_cast<double>(changes[1]["bpm"]) == 104.0,
                 "new measure tempo changes round-trip in beat order");
-        const auto legacyTempo = api.executeJson(R"({"type":"getTempoMap"})");
-        require(static_cast<double>(legacyTempo["defaultBpm"]) == 120.0 &&
-                legacyTempo["points"].getArray()->size() == 0,
-                "measure-local changes are not duplicated into the legacy tempo map");
+        for (const auto* retired : {
+                 R"({"type":"getTempoMap"})",
+                 R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})",
+                 R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})"})
+        {
+            require(api.executeJson(retired)["error"]["code"] == "InvalidArgument",
+                    "retired tempo-map commands are unavailable on the host API");
+        }
 
         const auto invalid = api.executeJson(
             R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":100},{"beatOffset":"0/2","bpm":90}]}]}]})");
@@ -475,6 +483,12 @@ int main(int argc, char** argv)
                 api.executeJson(R"({"type":"getMeasure","measureId":")" + measureId +
                     R"("})")["measure"]["tempoChanges"].getArray()->size() == 0,
                 "empty tempo changes clear all events without adding an implicit default tempo");
+        const auto manualTempo = api.executeJson(
+            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":4})");
+        require(manualTempo["error"].isVoid() &&
+                static_cast<int>(manualTempo["revision"]) == 4 &&
+                tempoStream.revision() == 4,
+                "manual playback tempo remains transient and does not revise the score");
 
         McpAdapter mcp(api);
         const auto mcpReply = mcp.handleLine(
@@ -493,6 +507,12 @@ int main(int argc, char** argv)
         require(batchTool != toolList->end() &&
                 (*batchTool)["inputSchema"]["$defs"]["measure"]["properties"]["tempoChanges"].isObject(),
                 "stdio MCP schema documents measure-local tempo changes");
+        require(std::none_of(toolList->begin(), toolList->end(), [](const auto& tool) {
+                    const auto name = tool["name"].toString();
+                    return name == "getTempoMap" || name == "updateTempoMap" ||
+                           name == "applyScoreTempoBatch";
+                }),
+                "stdio MCP omits retired tempo-map commands");
     }
     {
         ScoreStream stream(":memory:", documentedHummingbirdCapabilities());
@@ -824,55 +844,50 @@ int main(int argc, char** argv)
                 validateScoreSchedule(bpm, next, converter, caps, 48000);
             });
             auto call = [&](const std::string& command) { return api.executeJson(command); };
-            const auto added = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"C4"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"C4"}]}]}]})");
+            const auto added = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/2","kind":"singleNote","notation":"C4"}]},{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":100}]},{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"C4"}],"tempoChanges":[{"beatOffset":"0/1","bpm":110}]}]}]})");
             require(static_cast<int>(added["revision"]) == 1, "create non-conflicting sustained score");
             first = added["inserted"][0]["id"].toString().toStdString();
             middle = added["inserted"][1]["id"].toString().toStdString();
             last = added["inserted"][2]["id"].toString().toStdString();
-            const auto tempo = call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" + middle + R"(","beatOffset":"0/1"},"bpm":100},{"position":{"measureId":")" + last + R"(","beatOffset":"0/1"},"bpm":110}],"deletePoints":[]})");
-            require(static_cast<int>(tempo["revision"]) == 2, "set tempo points before deletion");
             stream.archiveBefore(last);
-            const auto deletion = R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})";
+            const auto deletion = R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})";
             require(call(deletion)["error"]["code"] == "PlaybackScheduleConflict", "deletion rejects new cross-boundary conflict");
-            require(static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 2 &&
+            require(static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                     call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
-                    "conflicting deletion rolls back archive and tempo");
-            const auto badTempo = call(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}],"tempo":{"defaultBpm":99,"upsertPoints":[{"position":{"measureId":")" + middle + R"(","beatOffset":"0/1"},"bpm":90}],"deletePoints":[]}})");
-            require(!badTempo["error"].isVoid(), "cannot reference deleted measure in new tempo point");
+                    "conflicting deletion rolls back archived score and revision");
             for (const auto& state : {"Playing", "Paused", "WaitingForData"})
             {
                 playback.state = state;
                 require(call(deletion)["error"]["code"] == "PlaybackConflict", "non-stopped deletion is rejected");
             }
             playback.state = "Stopped";
-            require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "RevisionConflict",
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "RevisionConflict",
                     "stale delete rejected");
-            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + last + R"(","measureCount":2}]})")["error"]["code"] == "InvalidArgument",
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + last + R"(","measureCount":2}]})")["error"]["code"] == "InvalidArgument",
                     "out-of-range delete rejected");
-            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":0}]})")["error"]["code"] == "InvalidArgument",
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":0}]})")["error"]["code"] == "InvalidArgument",
                     "zero count rejected");
-            require(call(R"({"type":"applyScoreBatch","expectedRevision":2,"memo":"no target","operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "MemoTargetUnavailable",
+            require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"memo":"no target","operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1}]})")["error"]["code"] == "MemoTargetUnavailable",
                     "deletion alone cannot receive a generation memo");
-            const auto invalidCandidate = call(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4"}]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})");
+            const auto invalidCandidate = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4"}]}]}]})");
             require(!invalidCandidate["error"].isVoid() &&
-                    static_cast<int>(call(R"({"type":"getTempoMap"})")["defaultBpm"]) == 120 &&
+                    static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                     call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
-                    "invalid final score rolls back deleted archive and tempo update");
-            const auto invalidOrder = call(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}]})");
+                    "invalid final score rolls back deleted archive and revision");
+            const auto invalidOrder = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}]})");
             require(invalidOrder["error"]["code"] == "MeasureNotFound" &&
                     call(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["measure"]["id"] == juce::String(middle),
                     "operations resolve against preceding deletions and roll back on failure");
             McpAdapter mcp(api);
-            const auto rpc = mcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}],"tempo":{"defaultBpm":99,"upsertPoints":[],"deletePoints":[]}}}})");
+            const auto rpc = mcp.handleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + middle + R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + last + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[]}]}]}}})");
             const auto rpcResult = juce::JSON::parse(*rpc)["result"];
             const auto result = juce::JSON::parse(rpcResult["content"][0]["text"].toString());
-            require(!static_cast<bool>(rpcResult["isError"]) && static_cast<int>(result["revision"]) == 3 &&
+            require(!static_cast<bool>(rpcResult["isError"]) && static_cast<int>(result["revision"]) == 2 &&
                     result["deletedMeasureIds"][0] == juce::String(middle), "MCP atomically deletes archived measure and repairs conflict");
-            const auto remainingTempo = call(R"({"type":"getTempoMap"})");
-            require(static_cast<int>(remainingTempo["defaultBpm"]) == 99 &&
-                    remainingTempo["points"].getArray()->size() == 1 &&
-                    remainingTempo["points"][0]["position"]["measureId"] == juce::String(last),
-                    "tempo points follow surviving measures");
+            const auto remainingEvents = call(R"({"type":"getMeasure","measureId":")" + last + R"("})");
+            require(remainingEvents["measure"]["tempoChanges"].getArray()->size() == 1 &&
+                    static_cast<double>(remainingEvents["measure"]["tempoChanges"][0]["bpm"]) == 110,
+                    "tempo events remain attached to surviving measures");
             require(call(R"({"type":"getMeasure","measureId":")" + first + R"("})")["measure"]["notes"][0]["duration"] == "3/2",
                     "note crossing deleted measures keeps its duration");
         }
@@ -890,15 +905,14 @@ int main(int argc, char** argv)
                     list["measures"][1]["id"] == juce::String(last) &&
                     api.executeJson(R"({"type":"getMeasure","measureId":")" + middle + R"("})")["error"]["code"] == "MeasureNotFound",
                     "deleted archived measure stays deleted after reload");
-            const auto added = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
-            require(static_cast<int>(added["revision"]) == 4 &&
+            const auto added = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+            require(static_cast<int>(added["revision"]) == 3 &&
                     added["inserted"][0]["id"] != juce::String(middle),
                     "new measures do not reuse a deleted ID after reload");
-            const auto empty = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":4,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":3}]})");
-            require(static_cast<int>(empty["revision"]) == 5 && empty["deletedMeasureIds"].getArray()->size() == 3 &&
-                    api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
-                    api.executeJson(R"({"type":"getTempoMap"})")["points"].getArray()->isEmpty(),
-                    "all remaining archived and hot measures and tempo points can be deleted");
+            const auto empty = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":3}]})");
+            require(static_cast<int>(empty["revision"]) == 4 && empty["deletedMeasureIds"].getArray()->size() == 3 &&
+                    api.executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
+                    "all remaining archived and hot measures can be deleted");
         }
         std::filesystem::remove_all(directory);
     }
@@ -1039,77 +1053,16 @@ articulations:
                 "Play Key rejects unrelated articulation");
     }
     {
-        ScoreStream repairStream(":memory:", capabilities);
-        FakePlayback repairPlayback;
-        ScoreCommands repairApi(repairStream, capabilities, repairPlayback, nullptr, true);
-        auto callRepair = [&](const std::string& command) { return repairApi.executeJson(command); };
-        auto initial = callRepair(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"old","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
-        const auto repairId = initial["inserted"][0]["id"].toString().toStdString();
-        callRepair(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"3/1"},"bpm":100}],"deletePoints":[]})");
-        auto repaired = callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":2,"memo":"repair","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"1/1"},"bpm":110}],"deletePoints":[{"measureId":")" + repairId + R"(","beatOffset":"3/1"}]}})");
-        require(static_cast<int>(repaired["revision"]) == 3, "combined edit repairs score and tempo in one revision");
-        const auto measure = callRepair(R"({"type":"getMeasure","measureId":")" + repairId + R"("})");
-        const auto tempo = callRepair(R"({"type":"getTempoMap"})");
-        require(measure["measure"]["timeSignature"] == "2/4" && measure["measure"]["memo"] == "repair" &&
-                static_cast<int>(tempo["revision"]) == 3 && static_cast<int>(tempo["defaultBpm"]) == 90 &&
-                tempo["points"].getArray()->size() == 1 && tempo["points"][0]["position"]["beatOffset"] == "1/1",
-                "combined repair exposes final score, memo and tempo");
-        const auto command = [&](const char* revision, const char* signature, const char* bpm, const char* offset) {
-            return std::string(R"({"type":"applyScoreTempoBatch","expectedRevision":)") + revision +
-                R"(,"memo":"must rollback","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
-                repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":")" + signature +
-                R"(","notes":[]}]}],"tempo":{"defaultBpm":)" + bpm +
-                R"(,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":")" +
-                offset + R"("},"bpm":100}],"deletePoints":[]}})";
-        };
-        require(callRepair(command("2", "3/4", "80", "1/1"))["error"]["code"] == "RevisionConflict",
-                "combined edit rejects stale revision");
-        require(callRepair(command("3", "3/4", "0", "1/1"))["error"]["code"] == "InvalidTempo",
-                "combined edit rejects invalid tempo");
-        require(callRepair(command("3", "3/4", "80", "4/1"))["error"]["code"] == "InvalidPosition",
-                "combined edit rejects invalid tempo position");
-        require(callRepair(command("3", "0/4", "80", "1/1"))["error"].getDynamicObject() != nullptr,
-                "combined edit rejects invalid score");
-        const auto invalidNote = callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":3,"memo":"invalid","operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + repairId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"2/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}],"tempo":{"defaultBpm":80,"upsertPoints":[],"deletePoints":[]}})");
-        require(invalidNote["error"]["code"] == "InvalidScore", "combined edit rejects invalid notes");
-        require(callRepair(R"({"type":"applyScoreTempoBatch","requestId":"x","expectedRevision":3,"operations":[],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})")["error"]["code"] == "InvalidArgument",
-                "combined payload rejects requestId");
-        repairPlayback.guard = {repairId, true};
-        repairPlayback.next = {repairId, "1/1"};
-        require(callRepair(command("3", "3/4", "90", "1/1"))["error"]["code"] == "PlaybackConflict",
-                "combined edit rejects started measures");
-        require(callRepair(R"({"type":"applyScoreTempoBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[{"position":{"measureId":")" + repairId + R"(","beatOffset":"0/1"},"bpm":100}],"deletePoints":[]}})")["error"]["code"] == "PlaybackConflict",
-                "combined edit rejects rendered tempo positions");
-        repairPlayback.guard = {};
-        const auto unchanged = callRepair(R"({"type":"getMeasure","measureId":")" + repairId + R"("})");
-        const auto unchangedTempo = callRepair(R"({"type":"getTempoMap"})");
-        require(unchanged["measure"]["timeSignature"] == "2/4" && unchanged["measure"]["memo"] == "repair" &&
-                static_cast<int>(unchangedTempo["revision"]) == 3 &&
-                static_cast<int>(unchangedTempo["defaultBpm"]) == 90 &&
-                unchangedTempo["points"].getArray()->size() == 1,
-                "rejected combined edits roll back score, tempo, memo and revision");
-        McpAdapter repairMcp(repairApi);
-        auto rpcAnswer = repairMcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":95,"upsertPoints":[],"deletePoints":[]}}}})");
-        const auto rpcResult = juce::JSON::parse(*rpcAnswer);
-        const auto rpcPayload = juce::JSON::parse(rpcResult["result"]["content"][0]["text"].toString());
-        require(!static_cast<bool>(rpcResult["result"]["isError"]) &&
-                static_cast<int>(rpcPayload["revision"]) == 4 && rpcPayload["inserted"].getArray()->size() == 1 &&
-                static_cast<int>(callRepair(R"({"type":"getTempoMap"})")["defaultBpm"]) == 95,
-                "MCP applies both components and returns one revision");
-    }
-    {
         StorageOptions options;
         options.maxHotBytes = 1;
         ScoreStream limited(":memory:", capabilities, options);
         FakePlayback limitedPlayback;
         ScoreCommands limitedApi(limited, capabilities, limitedPlayback, nullptr, true);
-        const auto failure = limitedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":0,"memo":"not saved","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}],"tempo":{"defaultBpm":95,"upsertPoints":[],"deletePoints":[]}})");
+        const auto failure = limitedApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"not saved","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
         const auto score = limitedApi.executeJson(R"({"type":"listMeasures","limit":10})");
-        const auto tempo = limitedApi.executeJson(R"({"type":"getTempoMap"})");
         require(failure["error"]["code"] == "StorageLimitReached" &&
-                score["measures"].getArray()->isEmpty() && static_cast<int>(tempo["revision"]) == 0 &&
-                static_cast<int>(tempo["defaultBpm"]) != 95,
-                "storage failure rolls back both components and memo");
+                score["measures"].getArray()->isEmpty() && limited.revision() == 0,
+                "storage failure rolls back score and memo");
     }
     {
         ScoreStream staged(":memory:", capabilities);
@@ -1117,7 +1070,7 @@ articulations:
         ScoreCommands stagedApi(staged, capabilities, stagedPlayback, nullptr, true);
         const auto initial = stagedApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
         const auto id = initial["inserted"][0]["id"].toString().toStdString();
-        const auto result = stagedApi.executeJson(R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}],"tempo":{"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}})");
+        const auto result = stagedApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]},{"op":"replaceMeasureRange","firstMeasureId":")" + id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"3/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal"}]}]}]})");
         require(static_cast<int>(result["revision"]) == 2 &&
                 stagedApi.executeJson(R"({"type":"getMeasure","measureId":")" + id + R"("})")["measure"]["notes"][0]["duration"] == "1/1",
                 "combined edit validates final notes instead of intermediate replacements");
@@ -1240,29 +1193,27 @@ articulations:
         require(invalid["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
                 "event velocity outside integer range is rejected without writing");
     }
-    result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[{"position":{"measureId":")" + id + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2, "tempo update JSON");
-    result = call(R"({"type":"updateTempoMap","defaultBpm":96,"upsertPoints":[],"deletePoints":[],"expectedRevision":2,"requestId":"x"})");
-    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 2,
-            "tempo-map payload rejects requestId");
+    result = call(R"({"type":"getTempoMap"})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 1,
+            "legacy tempo-map read command is unavailable");
     playback.next = {id, "1/1"};
-    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2})");
-    require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/1", "tempo uses next unrendered position without changing score revision");
-    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":2,"requestId":"x"})");
-    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 2, "tempo payload rejects requestId");
+    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/1", "manual tempo uses next unrendered position without changing score revision");
+    result = call(R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":1,"requestId":"x"})");
+    require(result["error"]["code"] == "InvalidArgument" && stream.revision() == 1, "tempo payload rejects requestId");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"4/1"}})");
     require(result["error"]["code"] == "InvalidPosition", "invalid playback start rejected");
     result = call(R"({"type":"startPlayback","position":{"measureId":")" + id + R"(","beatOffset":"1/1"}})");
     require(playback.started.measureId == id, "playback boundary receives valid position");
     result = call(R"({"type":"getPlaybackStatus"})");
-    require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 2, "playback status revision");
+    require(result["state"] == "WaitingForData" && static_cast<int>(result["revision"]) == 1, "playback status revision");
     call(R"({"type":"pausePlayback"})");
     call(R"({"type":"resumePlayback"})");
     call(R"({"type":"stopPlayback"})");
     call(R"({"type":"skipPlayback","direction":"next","measureCount":4})");
     require(playback.pauses == 1 && playback.resumes == 1 && playback.stops == 1 &&
             playback.skipDirection == SkipDirection::next && playback.skipCount == 4 &&
-            stream.revision() == 2, "playback commands preserve score revision");
+            stream.revision() == 1, "playback commands preserve score revision");
     result = call(R"({"type":"skipPlayback","direction":"next","measureCount":2})");
     require(result["error"]["code"] == "InvalidArgument" && playback.skipCount == 4, "invalid skip rejected");
     result = call(R"({"type":"pausePlayback","requestId":"x"})");
@@ -1286,13 +1237,12 @@ articulations:
     require(answer && juce::JSON::parse(*answer)["result"]["tools"].isArray(), "MCP tools list");
     const auto toolsResponse = juce::JSON::parse(*answer);
     const auto listedTools = toolsResponse["result"]["tools"].getArray();
-    const auto combinedTool = std::find_if(listedTools->begin(), listedTools->end(), [](const auto& tool) {
-        return tool["name"] == "applyScoreTempoBatch";
-    });
-    require(combinedTool != listedTools->end() &&
-            !static_cast<bool>((*combinedTool)["inputSchema"]["additionalProperties"]) &&
-            (*combinedTool)["inputSchema"]["properties"]["tempo"]["type"] == "object",
-            "MCP lists strict combined edit schema");
+    require(std::none_of(listedTools->begin(), listedTools->end(), [](const auto& tool) {
+                const auto name = tool["name"].toString();
+                return name == "getTempoMap" || name == "updateTempoMap" ||
+                       name == "applyScoreTempoBatch";
+            }),
+            "MCP omits retired tempo-map tools");
     const auto applyTool = std::find_if(listedTools->begin(), listedTools->end(), [](const auto& tool) {
         return tool["name"] == "applyScoreBatch";
     });
@@ -1312,7 +1262,7 @@ articulations:
     require(std::none_of(requiredFields->begin(), requiredFields->end(), [](const auto& field) {
         return field == "velocity";
     }), "MCP event velocity remains optional");
-    for (const auto* tool : {&*applyTool, &*combinedTool})
+    for (const auto* tool : {&*applyTool})
     {
         const auto schema = (*tool)["inputSchema"]["$defs"]["measure"]["properties"]["notes"]["items"];
         const auto kinds = schema["properties"]["kind"]["enum"].getArray();
@@ -1346,7 +1296,7 @@ articulations:
     require(answer && !static_cast<bool>(juce::JSON::parse(*answer)["result"]["isError"]) &&
             playback.skipDirection == SkipDirection::previous && playback.skipCount == 8,
             "MCP and JSON share skip behavior");
-    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":2,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}]}]}]}}})");
+    answer = mcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"memo":"MCP prompt and concise outcome","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"C4","articulation":"normal","velocity":83},{"beatOffset":"1/1","duration":"1/2","kind":"chord","notation":"C","articulation":"strumDown"}],"tempoChanges":[{"beatOffset":"2/1","bpm":88}]}]}]}}})");
     auto rpc = juce::JSON::parse(*answer);
     require(!static_cast<bool>(rpc["result"]["isError"]) &&
             static_cast<int>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
@@ -1354,8 +1304,10 @@ articulations:
             juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
                 ["inserted"][0]["memo"] == "MCP prompt and concise outcome" &&
             juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
-                ["inserted"][0]["notes"][1]["notation"] == "C",
-            "MCP writes and returns chord notation, velocity, and generation memo");
+                ["inserted"][0]["notes"][1]["notation"] == "C" &&
+            static_cast<double>(juce::JSON::parse(rpc["result"]["content"][0]["text"].toString())
+                ["inserted"][0]["tempoChanges"][0]["bpm"]) == 88.0,
+            "MCP writes and returns chord notation, velocity, memo, and measure tempo events");
 
     ScoreStream memoStream(":memory:", capabilities);
     FakePlayback memoPlayback;
@@ -1441,15 +1393,15 @@ articulations:
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return opened; }), "combined websocket connection");
         }
-        client.sendText(R"({"type":"applyScoreTempoBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"3/4","notes":[]}]}],"tempo":{"defaultBpm":88,"upsertPoints":[],"deletePoints":[]}})");
+        client.sendText(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":88}]},{"timeSignature":"3/4","notes":[]}]}]})");
         {
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }), "combined websocket response");
         }
         const auto response = juce::JSON::parse(reply);
         require(static_cast<int>(response["revision"]) == 1 && response["inserted"].getArray()->size() == 2 &&
-                static_cast<int>(wsApi.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 88,
-                "websocket commits multiple measures and tempo atomically");
+                static_cast<double>(response["inserted"][0]["tempoChanges"][0]["bpm"]) == 88,
+                "websocket commits multiple measures and their tempo events atomically");
         const auto firstId = response["inserted"][0]["id"].toString().toStdString();
         {
             std::lock_guard lock(mutex);
@@ -1494,7 +1446,7 @@ articulations:
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return received; }), "websocket response");
         }
-        require(static_cast<int>(juce::JSON::parse(reply)["revision"]) == 3, "MCP and websocket share stream");
+        require(static_cast<int>(juce::JSON::parse(reply)["revision"]) == 2, "MCP and websocket share stream");
         client.stop();
 
         ix::WebSocket untrusted;
@@ -1517,13 +1469,13 @@ articulations:
         }
         if (badOpened)
         {
-            untrusted.sendText(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+            untrusted.sendText(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
             std::unique_lock lock(mutex);
             require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return badFinished; }), "untrusted command result");
         }
         untrusted.stop();
-        if (stream.revision() != 3) std::cerr << "untrusted write response: " << badReply << '\n';
-        require(stream.revision() == 3 && !badOpened, "untrusted origin must not connect or write");
+        if (stream.revision() != 2) std::cerr << "untrusted write response: " << badReply << '\n';
+        require(stream.revision() == 2 && !badOpened, "untrusted origin must not connect or write");
 
         const auto checkOrigin = [&](const std::string& origin, bool allowed) {
             ix::WebSocket probe;
@@ -1563,10 +1515,10 @@ articulations:
                 probe.sendText(R"({"type":"getPlaybackStatus"})");
                 std::unique_lock lock(mutex);
                 require(cv.wait_for(lock, std::chrono::seconds(15), [&] { return probeReceived; }), "trusted origin response");
-                require(static_cast<int>(juce::JSON::parse(response)["revision"]) == 3, "trusted origin command");
+                require(static_cast<int>(juce::JSON::parse(response)["revision"]) == 2, "trusted origin command");
             }
             probe.stop();
-            require(stream.revision() == 3, "origin probes leave revision unchanged");
+            require(stream.revision() == 2, "origin probes leave revision unchanged");
         };
         for (const auto& origin : {"http://localhost", "https://localhost:5173",
                                    "http://127.0.0.1:5173", "https://127.0.0.1",
@@ -1601,7 +1553,7 @@ articulations:
                     require(header.first, "raw websocket response headers");
                     if (header.second == "\r\n") break;
                 }
-                const std::string command = R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})";
+                const std::string command = R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})";
                 require(command.size() >= 126 && command.size() < 65536, "raw command frame length");
                 std::string frame{static_cast<char>(0x81), static_cast<char>(0xfe),
                                   static_cast<char>(command.size() >> 8), static_cast<char>(command.size()),
@@ -1621,14 +1573,14 @@ articulations:
                     size = high * 256u + low;
                 }
                 auto body = socket->readBytes(size, nullptr, nullptr, cancel);
-                require(body.first && static_cast<int>(juce::JSON::parse(body.second)["revision"]) == 4, "no-origin websocket write");
+                require(body.first && static_cast<int>(juce::JSON::parse(body.second)["revision"]) == 3, "no-origin websocket write");
             }
             socket->close();
         };
         rawHandshake("", true);
         rawHandshake("Origin: https://untrusted.invalid\r\nOrigin: http://localhost\r\n", false);
         rawHandshake("Origin: http://localhost\r\norigin: https://untrusted.invalid\r\n", false);
-        require(stream.revision() == 4, "duplicate origins cannot change revision");
+        require(stream.revision() == 3, "duplicate origins cannot change revision");
         server.stop();
     }
     ix::uninitNetSystem();

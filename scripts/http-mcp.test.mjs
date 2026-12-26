@@ -19,13 +19,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedTools = [
   "applyScoreBatch",
   "validateScoreBatch",
-  "applyScoreTempoBatch",
-  "updateTempoMap",
   "listMeasures",
   "listMemoWindow",
   "getMeasure",
   "getScoreContinuations",
-  "getTempoMap",
   "getNotationCapabilities",
   "getStorageMetrics",
   "getPlaybackStatus",
@@ -147,6 +144,13 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
   try {
     const listed = await client.client.listTools();
     assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [...expectedTools].sort());
+    assert.equal(
+      listed.tools.some(({ name }) =>
+        ["getTempoMap", "updateTempoMap", "applyScoreTempoBatch"].includes(name),
+      ),
+      false,
+      "MCP does not publish the retired tempo-map commands",
+    );
     const sourceSchema = JSON.parse(
       await readFile(path.join(root, "vst-host-server", "schemas", "mcp-tools.json"), "utf8"),
     );
@@ -157,22 +161,10 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
         expectedRevision: 0,
         operations: [{ op: "appendMeasures", measures: [{ timeSignature: "4/4", notes: [] }] }],
       },
-      applyScoreTempoBatch: {
-        expectedRevision: 0,
-        operations: [{ op: "appendMeasures", measures: [{ timeSignature: "4/4", notes: [] }] }],
-        tempo: { defaultBpm: 120, upsertPoints: [], deletePoints: [] },
-      },
-      updateTempoMap: {
-        defaultBpm: 120,
-        expectedRevision: 0,
-        upsertPoints: [],
-        deletePoints: [],
-      },
       listMeasures: { limit: 1 },
       listMemoWindow: { limit: 1 },
       getMeasure: { measureId: "measure-1" },
       getScoreContinuations: { measureId: "measure-1" },
-      getTempoMap: {},
       getNotationCapabilities: { chords: ["C", "Missing"] },
       getStorageMetrics: {},
       getPlaybackStatus: {},
@@ -214,8 +206,6 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
       [
         "applyScoreBatch",
         "validateScoreBatch",
-        "applyScoreTempoBatch",
-        "updateTempoMap",
         "setPlaybackTempo",
       ].includes(type),
     )) {
@@ -233,7 +223,7 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
 
 test("independent MCP clients share the host without mixing concurrent results", async () => {
   const host = await syntheticHost(async (command) => {
-    await new Promise((resolve) => setTimeout(resolve, command.type === "getTempoMap" ? 20 : 2));
+    await new Promise((resolve) => setTimeout(resolve, command.type === "getPlaybackStatus" ? 20 : 2));
     return { result: command.type };
   });
   const service = await startHttpMcpServer({
@@ -245,16 +235,16 @@ test("independent MCP clients share the host without mixing concurrent results",
   const second = await connectMcp(service.url);
   try {
     const results = await Promise.all([
-      first.client.callTool({ name: "getTempoMap", arguments: {} }),
+      first.client.callTool({ name: "getNotationCapabilities", arguments: {} }),
       second.client.callTool({ name: "getPlaybackStatus", arguments: {} }),
     ]);
     assert.deepEqual(
       results.map((result) => JSON.parse(result.content[0].text)),
-      [{ result: "getTempoMap" }, { result: "getPlaybackStatus" }],
+      [{ result: "getNotationCapabilities" }, { result: "getPlaybackStatus" }],
     );
     assert.deepEqual(host.commands.map((command) => command.type).sort(), [
+      "getNotationCapabilities",
       "getPlaybackStatus",
-      "getTempoMap",
     ]);
   } finally {
     await Promise.all([first.close(), second.close()]);

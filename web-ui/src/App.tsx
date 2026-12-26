@@ -228,7 +228,24 @@ function App() {
     void (async () => {
       // Score reads are not atomic; do not enable controls on a mixed revision.
       for (let attempt = 0; attempt < 3; attempt++) {
-        const before = await api.send("getTempoMap");
+        const readPlayback = async (): Promise<PlaybackStatus | null> => {
+          try {
+            const response = await api.send("getPlaybackStatus");
+            if (!isPlaybackStatus(response))
+              throw new ScoreApiError("Invalid getPlaybackStatus response");
+            playbackUnavailableRef.current = false;
+            return response;
+          } catch (cause) {
+            if (!(cause instanceof ScoreApiError) || cause.code !== "PlaybackUnavailable")
+              throw cause;
+            if (active && !playbackUnavailableRef.current) {
+              playbackUnavailableRef.current = true;
+              setError(cause.message);
+            }
+            return null;
+          }
+        };
+        const before = await readPlayback();
         let score;
         try {
           const width = canvasRef.current?.clientWidth ?? 360;
@@ -240,39 +257,17 @@ function App() {
           if (cause instanceof ScoreApiError && cause.code === "RevisionConflict") continue;
           throw cause;
         }
-        const tempo = await api.send("getTempoMap");
-        let playback: PlaybackStatus | null = null;
-        try {
-          const response = await api.send("getPlaybackStatus");
-          if (!isPlaybackStatus(response))
-            throw new ScoreApiError("Invalid getPlaybackStatus response");
-          playback = response;
-        } catch (cause) {
-          if (!(cause instanceof ScoreApiError) || cause.code !== "PlaybackUnavailable")
-            throw cause;
-          if (active && !playbackUnavailableRef.current) {
-            playbackUnavailableRef.current = true;
-            setError(cause.message);
-          }
-        }
+        const playback = await readPlayback();
         if (
-          !Number.isInteger(before.revision) ||
-          !Number.isInteger(tempo.revision) ||
-          typeof tempo.defaultBpm !== "number" ||
-          !Array.isArray(tempo.points)
-        )
-          throw new ScoreApiError("Invalid getTempoMap response");
-        if (
-          before.revision !== tempo.revision ||
-          score.revision !== tempo.revision ||
-          (playback && playback.revision !== tempo.revision)
+          (before && before.revision !== score.revision) ||
+          (playback && playback.revision !== score.revision)
         ) {
           continue;
         }
         if (!active) return;
         setMeasures(score.measures);
         setTotalCount(score.totalCount);
-        setScoreRevision(tempo.revision as number);
+        setScoreRevision(score.revision);
         setStatus(playback);
         setReady(true);
         return;
