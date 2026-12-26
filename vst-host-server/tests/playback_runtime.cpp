@@ -1856,6 +1856,39 @@ void racesAndShutdown(const HummingbirdProfile& profile)
     }
 }
 
+void multiMeasureRepairIsAtomic(const HummingbirdProfile& profile)
+{
+    ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+    McpAdapter mcp(candidate.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const auto initial = call("applyScoreBatch", R"({"expectedRevision":0,"memo":"original","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(initial["revision"]) == 1, "MCP accepts separated boundary notes");
+    require(call("stopPlayback", "{}")["error"].isVoid(), "stop initial append before editing the score");
+    const auto first = initial["inserted"][0]["id"].toString().toStdString();
+    const auto second = initial["inserted"][1]["id"].toString().toStdString();
+    const auto rejected = call("applyScoreBatch",
+        R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    const auto serialized = juce::JSON::toString(rejected);
+    const auto current = call("getPlaybackStatus", "{}");
+    const auto saved = call("getMeasure", R"({"measureId":")" + first + R"("})");
+    const bool rejectionIsAtomic = rejected["error"]["code"] == "PlaybackScheduleConflict" &&
+        juce::String(serialized).contains(first) && juce::String(serialized).contains(second) &&
+        static_cast<int>(current["revision"]) == 1 && saved["measure"]["memo"] == "original";
+    require(rejectionIsAtomic,
+            "score conflict across read-ahead boundary rolls back and identifies saved measures");
+    const auto repair = call("applyScoreBatch",
+        R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":2,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    const bool repairSucceeded = static_cast<int>(repair["revision"]) == 2 &&
+        static_cast<int>(call("getPlaybackStatus", "{}")["revision"]) == 2;
+    require(repairSucceeded, "multi-measure repair validates the final candidate atomically");
+}
+
 void serverInjection(const HummingbirdProfile& profile)
 {
     {
@@ -1960,36 +1993,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 payload["error"]["details"][0]["measureId"].isVoid(),
                 "unsupported unsaved notation is classified without exposing a provisional ID");
     }
-    {
-        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
-        McpAdapter mcp(candidate.commands());
-        const auto call = [&](const std::string& name, const std::string& args) {
-            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":")" +
-                                                 name + R"(","arguments":)" + args + "}}");
-            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
-        };
-        const auto initial = call("applyScoreBatch", R"({"expectedRevision":0,"memo":"original","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-        require(static_cast<int>(initial["revision"]) == 1, "MCP accepts separated boundary notes");
-        const auto first = initial["inserted"][0]["id"].toString().toStdString();
-        const auto second = initial["inserted"][1]["id"].toString().toStdString();
-        const auto rejected = call("applyScoreBatch",
-            R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
-            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
-        const auto serialized = juce::JSON::toString(rejected);
-        const auto current = call("getPlaybackStatus", "{}");
-        const auto saved = call("getMeasure", R"({"measureId":")" + first + R"("})");
-        require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
-                juce::String(serialized).contains(first) && juce::String(serialized).contains(second) &&
-                static_cast<int>(current["revision"]) == 1 &&
-                saved["measure"]["memo"] == "original",
-                "score conflict across read-ahead boundary rolls back and identifies saved measures");
-        const auto repair = call("applyScoreBatch",
-            R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
-            R"(","measureCount":2,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-        require(static_cast<int>(repair["revision"]) == 2 &&
-                static_cast<int>(call("getPlaybackStatus", "{}")["revision"]) == 2,
-                "multi-measure repair validates the final candidate atomically");
-    }
+    multiMeasureRepairIsAtomic(profile);
     {
         ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
         McpAdapter mcp(candidate.commands());
@@ -3049,7 +3053,7 @@ void fractionalContinuousTiming()
     const std::vector<std::tuple<std::uint64_t, MidiMessage, int>> expected{
         {96, MidiMessage::noteOn, 40}, {51525, MidiMessage::noteOn, 41},
         {65239, MidiMessage::noteOff, 41}, {106382, MidiMessage::noteOn, 43},
-        {118382, MidiMessage::noteOff, 40}, {120096, MidiMessage::noteOff, 43}};
+        {120096, MidiMessage::noteOff, 40}, {120096, MidiMessage::noteOff, 43}};
     require(runtime.lastError().empty() && triggers == expected,
             "fractional handoffs and tempo changes preserve exact trigger times and held duration");
     const std::vector<std::pair<std::uint64_t, MidiMessage>> expectedSelections{
@@ -5786,6 +5790,11 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--multi-measure-repair")
+    {
+        multiMeasureRepairIsAtomic(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--cross-measure-connections")
     {
         crossMeasureConnections();

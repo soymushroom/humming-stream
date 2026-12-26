@@ -240,7 +240,7 @@ ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const Continuous
             const auto onset = add(preRollSamples, timeline.samplesBetween(origin, start));
             const auto end = samplesToScoreNoteEnd(stream, *read.snapshot, read.measuresPerWindow,
                                                    origin, start, note.duration, sampleRate,
-                                                   samplePhase, &budget);
+                                                   samplePhase, &budget, read.snapshot->initialBpm);
             const auto endSample = add(preRollSamples, end.samples);
             if (endSample <= onset) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
             const auto actions = converter.convert(note);

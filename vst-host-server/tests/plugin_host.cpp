@@ -397,7 +397,7 @@ bool testFractionalContinuousPluginTiming()
     auto& commands = runtime.commands();
     const auto stopped = commands.executeJson(R"({"type":"stopPlayback"})");
     const auto added = commands.executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"19/4","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":105}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"19/4","kind":"singleNote","notation":"E1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"0/1","bpm":140}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":105}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
     if (!stopped["error"].isVoid() || static_cast<int>(added["revision"]) != 1)
     {

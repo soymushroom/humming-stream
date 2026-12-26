@@ -322,6 +322,7 @@ if(BUILD_TESTING)
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_multi_measure_repair COMMAND humming_playback_runtime_test --multi-measure-repair)
   add_test(NAME humming_playback_current_tempo COMMAND humming_playback_runtime_test --current-tempo)
   add_test(NAME humming_playback_waiting_append_tempo_event COMMAND humming_playback_runtime_test --waiting-append-tempo-event)
   add_test(NAME humming_playback_dense_tempo COMMAND humming_playback_runtime_test --dense-tempo)
