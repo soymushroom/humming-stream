@@ -1,4 +1,5 @@
 #include "plugin_render.h"
+#include "render_pacer.h"
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
@@ -88,7 +89,10 @@ void PluginRender::runImpl()
     using clock = std::chrono::steady_clock;
     const auto period = std::chrono::duration_cast<clock::duration>(
         std::chrono::duration<double>(blockSize / sampleRate));
-    auto next = clock::now();
+    // The receiver consumes PCM on a fixed clock, so scheduler wake-up delays must not
+    // become permanent lag. The thread is idle most of each period, so the boost is cheap.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    RenderPacer pacer(period, clock::now());
     while (!stopping_)
     {
         int requested = 1;
@@ -154,9 +158,8 @@ void PluginRender::runImpl()
             audio.clear();
             if (observer_) observer_->rendered(audio);
         }
-        next += period;
         const auto now = clock::now();
-        if (next < now) next = now + period;
+        const auto next = pacer.advance(now);
         auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(next - now).count() / 100;
         LARGE_INTEGER due;
         due.QuadPart = -std::max<std::int64_t>(1, ticks);

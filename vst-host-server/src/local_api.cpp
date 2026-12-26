@@ -280,12 +280,15 @@ void LocalApi::watchPcm()
 }
 void LocalApi::sendPcm()
 {
+    // A poll sleep or a normal-priority wake-up under CPU load delayed blocks by up to ~45 ms.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     PcmQueue::Block block;
     while (!stopping_)
     {
+        const auto seen = pcm_->sequence();
         if (!pcm_->pop(block))
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            pcm_->waitForBlock(seen, 5);
             continue;
         }
         std::shared_ptr<ix::WebSocket> client;

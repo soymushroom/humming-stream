@@ -65,8 +65,8 @@ be in transit to it. Overload disconnects rather than growing these queues or
 silently shifting audio. WebSocket/browser-internal buffering is not controlled
 by this bound. Sparse future positions occupy only their actual samples, not the
 gap. Before the first block there is no position baseline.
-At each connection, `PcmClient` first buffers 2048 frames of timeline coverage
-(normally four blocks, about 42.7 ms at 48 kHz), capped by the configured ring
+At each connection, `PcmClient` first buffers 4096 frames of timeline coverage
+(normally eight blocks, about 85.3 ms at 48 kHz), capped by the configured ring
 capacity. Known gaps count as timed silence, not missing data. During this
 initial buffering the worklet outputs silence without consuming source positions.
 This bounded lead absorbs normal delivery jitter instead of immediately making

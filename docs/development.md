@@ -119,6 +119,16 @@ Set-Location -LiteralPath $project
 
 起動時に未解決のプラグイン状態回復記録がある場合は、保存状態の通常復元より先に確認し、初回起動扱いで上書きせず停止します。回復記録がなく状態ファイルがあればプラグイン状態を復元します。保存状態がない初回起動ではGUIを使ってNKIを手動で読み込んでください。
 
+## PCM underrunの計測
+
+`scripts/pcm-underrun-probe.mjs` は、projectのコピーを実Kontaktホストで起動し、再生中のPCMブロック到着をブラウザー受信側(4096フレームのprebuffer後に実時間で再生)と同じ基準で判定します。元のprojectは変更しません。`pnpm install` 済みのリポジトリルートで実行します。
+
+```powershell
+node scripts\pcm-underrun-probe.mjs build-vp\Release\humming_vst_host.exe projects\default build\probe\run1 25
+```
+
+再生期限に遅れたブロックまたは欠落があると終了コード1です。`summary.json` に生産レート、到着間隔、最大遅れ、`pcmStats` を、`arrivals.csv` にブロックごとの遅れを記録します。`PROBE_NO_PLAY=1` で再生なしの対照を、`PROBE_LAST_MEASURES=N` で末尾N小節からの再生を取れます。実機の負荷やスケジューラに依存するため、1回の結果で判断せず複数回実行してください。
+
 ## 手動検証と履歴
 
 APIのMCP/WebSocket引数と例は[Score Stream契約](score-stream-contract.md)を参照してください。PCMクライアントの手動確認にはAudioWorklet対応ブラウザーが必要です。48 kHz以外のAudioContextは対象外です。PCM切断はホスト再生を停止しません。

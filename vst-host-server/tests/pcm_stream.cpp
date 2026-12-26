@@ -1,4 +1,5 @@
 #include "pcm_stream.h"
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -53,6 +54,19 @@ int main()
     require(queue.pop(block) && block.generation == 2 && block.position == 1003 * 512,
             "reconnection rewound sample position");
 
+    const auto waitSeen = queue.sequence();
+    std::atomic<long long> wokeAfterMs{-1};
+    const auto published = std::chrono::steady_clock::now();
+    std::thread waiter([&] {
+        queue.waitForBlock(waitSeen, 5000);
+        wokeAfterMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - published).count();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    queue.rendered(audio);
+    waiter.join();
+    require(wokeAfterMs >= 0 && wokeAfterMs < 2000, "publishing a block did not wake the sender");
+    queue.waitForBlock(waitSeen, 5000);
     PcmQueue concurrent;
     concurrent.subscribe(3);
     std::atomic<bool> done{false};

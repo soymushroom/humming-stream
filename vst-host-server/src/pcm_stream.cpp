@@ -1,7 +1,11 @@
 #include "pcm_stream.h"
 #include <bit>
 #include <limits>
-
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#pragma comment(lib, "Synchronization.lib")
 namespace humming
 {
 void PcmQueue::rendered(const juce::AudioBuffer<float>& audio) noexcept
@@ -44,6 +48,13 @@ void PcmQueue::rendered(const juce::AudioBuffer<float>& audio) noexcept
     }
     selected->position.store(position);
     selected->state.store(ready);
+    sequence_.fetch_add(1);
+    WakeByAddressSingle(&sequence_);
+}
+
+void PcmQueue::waitForBlock(std::uint32_t seen, unsigned timeoutMs) noexcept
+{
+    WaitOnAddress(&sequence_, &seen, sizeof(seen), timeoutMs);
 }
 
 bool PcmQueue::pop(Block& block) noexcept
