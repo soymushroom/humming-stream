@@ -505,11 +505,14 @@ For example:
 ```
 
 In MCP, call `applyScoreBatch` with the same arguments, omitting `type`.
-`listMeasures`, `getMeasure`, `getTempoMap`, `updateTempoMap`,
-`getNotationCapabilities`, `getPlaybackStatus`, `startPlayback`, and
-`setPlaybackTempo` share the same argument names. `getStorageMetrics` exposes
-storage usage, limits, and available disk space. Archival and snapshot
-replenishment are internal integration boundaries, not remote commands.
+Score tempo events are read with each measure and edited through
+`applyScoreBatch`'s `tempoChanges` field. `getTempoMap`, `updateTempoMap`, and
+`applyScoreTempoBatch` are not public commands. `setPlaybackTempo` remains a
+transient playback-only control. `listMeasures`, `getMeasure`,
+`getNotationCapabilities`, `getPlaybackStatus`, and `startPlayback` share the
+same argument names. `getStorageMetrics` exposes storage usage, limits, and
+available disk space. Archival and snapshot replenishment are internal
+integration boundaries, not remote commands.
 # PCM streaming
 
 The implemented #9/#10 wire format, subscription, and backpressure contract is

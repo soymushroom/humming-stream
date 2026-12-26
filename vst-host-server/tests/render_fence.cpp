@@ -49,8 +49,9 @@ void waitingTempoIntegration()
     });
     wait.join();
     require(ok && written == 0, "held note continues during waiting");
-    auto response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                                    tail + R"(","beatOffset":"3/1"},"bpm":90}],"deletePoints":[],"expectedRevision":1})");
+    auto response = api.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        tail + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"6/1","kind":"singleNote","notation":"E1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"3/1","bpm":90}]}]}]})");
     require(response["error"]["code"] == "PlaybackConflict" && stream.revision() == 1,
             "waiting tempo guard rejects already rendered positions");
     response = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":0})");
@@ -90,8 +91,9 @@ void waitingTempoIntegration()
         stream, converter, first, 1, 48000, 0, 8, PlanMode::continuation, "0/1", 60));
     ScorePlanHandoff handoff(16);
     require(handoff.publish(stale), "queue original lookahead");
-    response = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                               first.measureId + R"(","beatOffset":"1/2"},"bpm":120}],"deletePoints":[],"expectedRevision":2})");
+    response = api.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        first.measureId + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":120}]}]}]})");
     require(static_cast<int>(response["revision"]) == 3 && boundary.takeScoreChange() &&
             !boundary.completeWaitingTempo(3), "new successor prevents waiting refresh from resuming");
     ScorePlanHandoff::View view{};
@@ -242,12 +244,15 @@ int main()
     audio.join();
     command.join();
     require(rendered && edit["error"]["code"] == "PlaybackConflict", "guard includes rendered measure");
-    result = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                             first + R"(","beatOffset":"0/1"},"bpm":90}],"deletePoints":[],"expectedRevision":1})");
+    result = api.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":90}]}]}]})");
     require(result["error"]["code"] == "PlaybackConflict" && stream.revision() == 1,
-            "tempo map cannot rewrite rendered score");
-    result = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":90,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
-    require(result["error"]["code"] == "PlaybackConflict", "default tempo cannot rewrite rendered score");
+            "tempo event cannot rewrite rendered score");
+    result = api.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":120}]}]}]})");
+    require(result["error"]["code"] == "PlaybackConflict", "another tempo event cannot rewrite rendered score");
 
     inBlock = false; release = false; entered = false; done = false;
     std::thread nextAudio([&] {
@@ -405,8 +410,9 @@ int main()
                 status.position->beatOffset == "0/1",
                 "first unrendered measure remains editable at boundary");
     }
-    result = edgeApi.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                                 edgeNext + R"(","beatOffset":"1/1"},"bpm":90}],"deletePoints":[],"expectedRevision":1})");
+    result = edgeApi.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        edgeNext + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"1/1","bpm":90}]}]}]})");
     require(static_cast<int>(result["revision"]) == 2 && !edgeFence.tryBeginBlock(1),
             "future tempo edit succeeds and suspends the stale plan");
 }

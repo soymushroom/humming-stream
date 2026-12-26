@@ -393,21 +393,15 @@ bool testFractionalContinuousPluginTiming()
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, std::chrono::microseconds(1000), {}, {}, {}};
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 64});
+    PlaybackRuntime runtime(stream, {profile, 48000, 140, 1, 64});
     auto& commands = runtime.commands();
     const auto stopped = commands.executeJson(R"({"type":"stopPlayback"})");
     const auto added = commands.executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"19/4","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"19/4","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":105}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
-    const auto third = added["inserted"][2]["id"].toString().toStdString();
-    const auto tempo = commands.executeJson(
-        R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":140,"upsertPoints":[{"position":{"measureId":")" +
-        third + R"(","beatOffset":"1/2"},"bpm":105}],"deletePoints":[]})");
-    if (!stopped["error"].isVoid() || static_cast<int>(added["revision"]) != 1 ||
-        static_cast<int>(tempo["revision"]) != 2)
+    if (!stopped["error"].isVoid() || static_cast<int>(added["revision"]) != 1)
     {
-        std::cerr << "fractional plugin fixture: " << juce::JSON::toString(added)
-                  << ' ' << juce::JSON::toString(tempo) << '\n';
+        std::cerr << "fractional plugin fixture: " << juce::JSON::toString(added) << '\n';
         return false;
     }
     FixedBlockObserver observer(plugin);

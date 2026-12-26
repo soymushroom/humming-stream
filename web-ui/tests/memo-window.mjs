@@ -59,8 +59,6 @@ server.on("connection", (socket) =>
       };
     } else if (command.type === "getMeasure") {
       response = { measure: measures.find((measure) => measure.id === command.measureId) };
-    } else if (command.type === "getTempoMap") {
-      response = { defaultBpm: 120, points: [], revision: state.revision };
     } else if (command.type === "getScoreContinuations") {
       response = { notes: [], revision: state.revision };
     } else if (command.type === "getPlaybackStatus") {

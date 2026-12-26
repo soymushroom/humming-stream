@@ -14,6 +14,14 @@ const measures = Array.from({ length: 100 }, (_, index) => ({
   updatedAt: "2026-01-01T00:00:00.000Z",
   ...(index === 79 ? { memo: "Far memo" } : {}),
   timeSignature: "4/4",
+  ...(index === 0
+    ? {
+        tempoChanges: [
+          { beatOffset: "0/1", bpm: 96 },
+          { beatOffset: "2/1", bpm: 108 },
+        ],
+      }
+    : {}),
   notes:
     index === 0
       ? [{ beatOffset: "0/1", duration: "2400/1", kind: "singleNote", notation: "C4" }]
@@ -76,8 +84,6 @@ server.on("connection", (socket) =>
       };
     } else if (command.type === "getMeasure") {
       response = { measure: measures.find((measure) => measure.id === command.measureId) };
-    } else if (command.type === "getTempoMap") {
-      response = { revision: state.revision, defaultBpm: 120, points: [] };
     } else if (command.type === "getScoreContinuations") {
       const target = measures.find((measure) => measure.id === command.measureId);
       response = {
@@ -155,6 +161,11 @@ try {
   }, `ws://127.0.0.1:${server.address().port}`);
   await page.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
   await page.locator(".measure").first().waitFor();
+  assert.equal(
+    state.commands.some((command) => command.type === "getTempoMap"),
+    false,
+    "score window startup reads measure-scoped tempo without the tempo map command",
+  );
   await page.getByRole("button", { name: "再生", exact: true }).waitFor({ state: "visible" });
   assert.ok((await page.locator(".measure").count()) < 20, "initial score details are bounded");
   assert.ok(
