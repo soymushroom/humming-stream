@@ -3254,6 +3254,8 @@ void preciseTempoPlayback(const HummingbirdProfile& profile, bool maximumPrecisi
     const auto added = commands.executeJson(
         R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":137}]}]}]})");
     require(static_cast<int>(added["revision"]) == 1, "append precise-tempo score");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop initial append before editing the tempo point");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
     const auto tempoRequest =
         R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +

@@ -10,6 +10,7 @@ const profile = path.join(root, `.browser-test-${randomUUID()}`);
 const chrome = process.env.CHROME_PATH || "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 let finish;
 const result = new Promise((resolve) => { finish = resolve; });
+const upgradedSockets = new Set();
 function frame(opcode, payload) {
   const body = Buffer.from(payload);
   const header = body.length < 126 ? Buffer.from([0x80 | opcode, body.length])
@@ -44,6 +45,8 @@ const server = createServer(async (req, res) => {
   res.writeHead(200, { "Content-Type": entry[1] }).end(await readFile(path.join(root, entry[0])));
 });
 server.on("upgrade", (req, socket) => {
+  upgradedSockets.add(socket);
+  socket.once("close", () => upgradedSockets.delete(socket));
   const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   socket.once("data", (data) => {
@@ -78,6 +81,7 @@ try {
     browser.kill();
     await new Promise((resolve) => browser.once("exit", resolve));
   }
+  for (const socket of upgradedSockets) socket.destroy();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
   await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
