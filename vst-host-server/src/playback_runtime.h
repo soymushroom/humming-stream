@@ -83,7 +83,7 @@ private:
     };
     std::unique_ptr<ContinuousSlot> buildContinuousSlot(const ScorePosition&, const std::string&,
                                                          PlanMode, std::int64_t, std::uint64_t,
-                                                         const std::optional<std::string>&);
+                                                         const std::optional<std::string>&, double);
     void run() noexcept;
     bool service(std::uint64_t& attempted);
     void servicePendingStop();
@@ -140,7 +140,7 @@ private:
     std::optional<std::string> waitingPendingSource_;
     bool cancelWaitingPending_ = false;
     bool captured_ = false;
-    std::int64_t capturedRevision_ = 0;
+
     std::string capturedSamplePhase_ = "0/1";
     std::vector<CapturedVoice> capturedVoices_;
     std::vector<CapturedVoice> capturedWaitingVoices_;

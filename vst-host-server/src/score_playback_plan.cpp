@@ -76,7 +76,8 @@ bool skippedEvent(const std::set<std::pair<std::string, std::size_t>>& skipped,
 ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMidi& converter,
                                         const ScorePosition& origin, std::size_t measuresPerWindow,
                                         std::int64_t sampleRate, const std::string& samplePhase,
-                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget)
+                                        std::int64_t minimumSafeSamples, ScoreReadBudget budget,
+                                        std::optional<double> initialBpm)
 {
     if (!measuresPerWindow || sampleRate <= 0 || minimumSafeSamples < 0)
         throw ScoreError("InvalidArgument", "invalid continuous read limits");
@@ -159,6 +160,17 @@ ContinuousScoreRead readContinuousScore(ScoreStream& stream, const HummingbirdMi
             merged->tempoPoints.insert(merged->tempoPoints.end(), snapshot->tempoPoints.begin(),
                                        snapshot->tempoPoints.end());
         }
+        if (initialBpm)
+        {
+            merged->initialBpm = *initialBpm;
+            const auto originMeasure = stream.getMeasure(origin.measureId);
+            std::erase_if(merged->tempoPoints, [&](const TempoPoint& point) {
+                const auto pointMeasure = stream.getMeasure(point.position.measureId);
+                if (pointMeasure.orderKey != originMeasure.orderKey)
+                    return pointMeasure.orderKey < originMeasure.orderKey;
+                return compareOffsets(point.position.beatOffset, origin.beatOffset) < 0;
+            });
+        }
         const auto& last = snapshot->measures.back().id;
         const auto next = stream.nextMeasure(last);
         if (next.revision != merged->revision || !next.position)
@@ -228,7 +240,7 @@ ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const Continuous
             const auto onset = add(preRollSamples, timeline.samplesBetween(origin, start));
             const auto end = samplesToScoreNoteEnd(stream, *read.snapshot, read.measuresPerWindow,
                                                    origin, start, note.duration, sampleRate,
-                                                   samplePhase, &budget);
+                                                   samplePhase, &budget, read.snapshot->initialBpm);
             const auto endSample = add(preRollSamples, end.samples);
             if (endSample <= onset) throw ScoreError("PlaybackLimitReached", "note is shorter than one sample");
             const auto actions = converter.convert(note);
@@ -279,7 +291,8 @@ ContinuousScorePlan prepareContinuousScore(ScoreStream& stream, const Continuous
 PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& converter,
                                    const ScorePosition& position, std::size_t maxMeasures,
                                    std::int64_t sampleRate, std::int64_t preRollSamples,
-                                   std::size_t maxEvents, PlanMode mode, const std::string& samplePhase)
+                                   std::size_t maxEvents, PlanMode mode, const std::string& samplePhase,
+                                   std::optional<double> initialBpm)
 {
     const bool starting = mode == PlanMode::startOrSeek || mode == PlanMode::initialAppend;
     const bool waitingContinuation = mode == PlanMode::waitingContinuation;
@@ -289,7 +302,20 @@ PreparedScorePlan prepareScorePlan(ScoreStream& stream, const HummingbirdMidi& c
         mode != PlanMode::continuation && !waitingContinuation && mode != PlanMode::tempoChange &&
         mode != PlanMode::tempoChangeFromLedger))
         throw ScoreError("InvalidArgument", "invalid playback plan options");
-    const auto snapshot = stream.readAhead(position.measureId, maxMeasures);
+    auto snapshot = stream.readAhead(position.measureId, maxMeasures);
+    if (initialBpm)
+    {
+        auto anchored = std::make_shared<ReadAhead>(*snapshot);
+        anchored->initialBpm = *initialBpm;
+        const auto originMeasure = stream.getMeasure(position.measureId);
+        std::erase_if(anchored->tempoPoints, [&](const TempoPoint& point) {
+            const auto pointMeasure = stream.getMeasure(point.position.measureId);
+            if (pointMeasure.orderKey != originMeasure.orderKey)
+                return pointMeasure.orderKey < originMeasure.orderKey;
+            return compareOffsets(point.position.beatOffset, position.beatOffset) < 0;
+        });
+        snapshot = std::move(anchored);
+    }
     const auto capabilities = stream.compatibleCapabilities(converter.capabilities());
     try
     {

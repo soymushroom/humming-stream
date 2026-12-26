@@ -82,6 +82,87 @@ struct ContinuousObserver final : RenderObserver
     }
 };
 
+struct TempoObserver final : RenderObserver
+{
+    PluginRender* render = nullptr;
+    std::atomic<bool> complete{false};
+    std::uint64_t samples = 0, first = 0, second = 0;
+    std::uint64_t refusedAtFirst = 0, refusedAtSecond = 0;
+    int onsets = 0;
+    bool sounding = false;
+    void rendered(const juce::AudioBuffer<float>& audio) noexcept override
+    {
+        if (complete.load(std::memory_order_relaxed) || audio.getNumChannels() == 0) return;
+        for (int i = 0; i < audio.getNumSamples(); ++i, ++samples)
+        {
+            const bool now = audio.getSample(0, i) > 0.2f;
+            if (now && !sounding)
+            {
+                if (++onsets == 1) { first = samples; refusedAtFirst = render->refusedBlocks(); }
+                else if (onsets == 2) { second = samples; refusedAtSecond = render->refusedBlocks(); }
+            }
+            if (!now && sounding && onsets == 2)
+            {
+                complete.store(true, std::memory_order_release);
+                return;
+            }
+            sounding = now;
+        }
+    }
+};
+
+std::uint64_t followingPieceTempo(juce::AudioPluginInstance& plugin, bool insert, bool compensate)
+{
+    HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1ms, {}, {}, {}};
+    ServerComposition server(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 8, 64});
+    auto& commands = server.commands();
+    const std::string following =
+        R"({"timeSignature":"2/4","notes":[{"beatOffset":"0/1","duration":"1/4","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/4","kind":"singleNote","notation":"E1","articulation":"normal"}]})";
+    const auto added = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":120}]},)" +
+        following + "]}]}");
+    require(added["error"].isVoid(), "create synthetic two-piece score");
+    const auto first = added["inserted"][0]["id"].toString().toStdString();
+    const auto next = added["inserted"][1]["id"].toString().toStdString();
+    if (insert)
+    {
+        std::string operations =
+            R"({"op":"insertMeasuresBefore","beforeMeasureId":")" + next +
+            R"(","measures":[{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":60}]}]})";
+        if (compensate)
+        {
+            auto replacement = following;
+            replacement.pop_back();
+            replacement += R"(,"tempoChanges":[{"beatOffset":"0/1","bpm":120}]})";
+            operations += R"(,{"op":"replaceMeasureRange","firstMeasureId":")" + next +
+                          R"(","measureCount":1,"replacementMeasures":[)" + replacement + "]}";
+        }
+        const auto edited = commands.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[)" + operations + "]}");
+        require(edited["error"].isVoid() && static_cast<int>(edited["revision"]) == 2,
+                "insert continuation and optional compensation atomically");
+        const auto saved = commands.executeJson(R"({"type":"getMeasure","measureId":")" + next + R"("})");
+        require(saved["measure"]["notes"].getArray()->size() == 2,
+                "following piece retains its notes and measure ID");
+    }
+
+    TempoObserver observer;
+    PluginRender render(plugin, server.playback(), &observer);
+    observer.render = &render;
+    render.start();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start synthetic continuous playback");
+    eventually([&] { return observer.complete.load(std::memory_order_acquire) || render.failed(); },
+               "capture both following-piece notes");
+    require(!render.failed() && server.playback()->lastError().empty() &&
+            observer.refusedAtFirst == observer.refusedAtSecond,
+            "capture completed without playback errors or refused blocks between notes");
+    const auto interval = observer.second - observer.first;
+    render.stop();
+    return interval;
+}
+
 void continuousPluginPlayback(juce::AudioPluginInstance& plugin)
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1ms, {}, {}, {}};
@@ -108,7 +189,7 @@ void continuousPluginPlayback(juce::AudioPluginInstance& plugin)
 
 int main(int argc, char** argv)
 {
-    require(argc == 2, "expected synthetic VST3 path");
+    require(argc == 2 || argc == 3, "expected synthetic VST3 path and optional test selector");
     juce::ScopedJuceInitialiser_GUI juce;
     juce::AudioPluginFormatManager formats;
     formats.addFormat(new juce::VST3PluginFormat());
@@ -126,6 +207,18 @@ int main(int argc, char** argv)
     require(plugin != nullptr, "synthetic VST3 loaded");
     plugin->setRateAndBufferSizeDetails(48000, 512);
     plugin->prepareToPlay(48000, 512);
+
+    if (argc == 3 && std::string(argv[2]) == "--following-piece-tempo")
+    {
+        const auto before = followingPieceTempo(*plugin, false, false);
+        const auto after = followingPieceTempo(*plugin, true, true);
+        const auto uncompensated = followingPieceTempo(*plugin, true, false);
+        std::cout << "following-piece onset intervals at 48000 Hz: before=" << before
+                  << ", compensated=" << after << ", uncompensated=" << uncompensated << '\n';
+        require(before == 24000 && after == before && uncompensated == 48000,
+                "compensation preserves following-piece playback tempo");
+        return 0;
+    }
 
     continuousPluginPlayback(*plugin);
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 100ms, {}, {}, {}};

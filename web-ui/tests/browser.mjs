@@ -12,6 +12,14 @@ const measures = Array.from({ length: 12 }, (_, index) => ({
   ordinal: index + 1,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T12:00:00.000Z`,
+  ...(index === 0
+    ? {
+        tempoChanges: [
+          { beatOffset: "0/1", bpm: 96 },
+          { beatOffset: "2/1", bpm: 108 },
+        ],
+      }
+    : {}),
   ...(index === 1
     ? {
         memo: "# Memo heading\n\nFirst line\ncontinued line\n\nSecond paragraph.\n\n- item\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>window.memoAttack = 1</script>\n\n[bad](javascript:alert(1))",
@@ -121,9 +129,6 @@ server.on("connection", (socket) => {
         } else {
           reply({ measure: measures.find((measure) => measure.id === command.measureId) });
         }
-        break;
-      case "getTempoMap":
-        reply({ defaultBpm: 96, points: [], revision: state.playback.revision });
         break;
       case "getScoreContinuations": {
         const index = measures.findIndex((measure) => measure.id === command.measureId);
@@ -260,6 +265,11 @@ try {
   }, `ws://127.0.0.1:${server.address().port}`);
   await page.goto(`http://127.0.0.1:${vite.httpServer.address().port}`);
   await page.locator(".measure").first().waitFor();
+  assert.equal(
+    state.commands.some((command) => command.type === "getTempoMap"),
+    false,
+    "initial score loading does not depend on the retired tempo map command",
+  );
 
   assert.equal(await page.getByText("HUMMING STREAM").count(), 0);
   assert.equal(await page.getByText(/BPM|API 接続|再生状態:/).count(), 0);
@@ -816,9 +826,7 @@ try {
   state.playback = { ...state.playback, lastError: null };
   await page.waitForFunction(() => !document.querySelector('[aria-label="再生"]').disabled);
   assert.equal(
-    state.commands.filter((command) =>
-      ["setPlaybackTempo", "updateTempoMap"].includes(command.type),
-    ).length,
+    state.commands.filter((command) => ["setPlaybackTempo"].includes(command.type)).length,
     0,
   );
   const audioPage = await browser.newPage();

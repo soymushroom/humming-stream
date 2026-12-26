@@ -1,6 +1,7 @@
 #include "score_playback_control.h"
 
 #include <algorithm>
+#include <cmath>
 #include <type_traits>
 #include <utility>
 
@@ -144,9 +145,12 @@ BatchResult ScorePlaybackControl::applyScoreBatch(const std::vector<ScoreOperati
 
 std::int64_t ScorePlaybackControl::setPlaybackTempo(double bpm, std::int64_t expectedRevision)
 {
-    if (!state_.position()) throw ScoreError("InvalidPosition", "no next-unrendered position");
-    const auto map = stream_.getTempoMap();
-    return stream_.updateTempoMap(map.defaultBpm, {{*state_.position(), bpm}}, {}, expectedRevision);
+    if (!std::isfinite(bpm) || bpm <= 0)
+        throw ScoreError("InvalidTempo", "BPM must be positive and finite");
+    if (stream_.revision() != expectedRevision)
+        throw ScoreError("RevisionConflict", "stale revision");
+    currentTempo_ = bpm;
+    return stream_.revision();
 }
 
 std::shared_ptr<const ReadAhead> ScorePlaybackControl::readAhead(std::size_t count)

@@ -1,0 +1,2288 @@
+[
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "11/48",
+        "velocity": 87,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "6/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      }
+    ],
+    "tempoChanges": [{ "beatOffset": "0/1", "bpm": 132 }]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "F#7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "F#7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Bm7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "Bm7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "E9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "E9",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "24/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Em7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "11/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "22/48",
+        "velocity": 87,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "11/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "lowerStringsDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "13/48",
+        "duration": "6/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "11/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "6/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Am7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "D7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "D7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "24/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "35/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Gmaj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "37/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "8/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "Gmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "Gm6",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "9/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "24/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "F3",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "36/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "60/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "34/48",
+        "velocity": 87,
+        "kind": "chord",
+        "notation": "Fmaj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "132/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "180/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "F3",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "12/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "A3",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "C4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "36/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "F4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "60/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "D#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 87,
+        "kind": "chord",
+        "notation": "F7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "7/48",
+        "velocity": 40,
+        "kind": "chord",
+        "notation": "F7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "132/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "156/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "180/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "F4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "24/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "A#3",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "F4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "36/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "12/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "84/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "34/48",
+        "velocity": 87,
+        "kind": "chord",
+        "notation": "A#maj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "132/48",
+        "duration": "24/48",
+        "velocity": 100,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "156/48",
+        "duration": "12/48",
+        "velocity": 70,
+        "kind": "singleNote",
+        "notation": "F5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "24/48",
+        "velocity": 80,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "10/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "7/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "36/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "60/48",
+        "duration": "12/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "12/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "D#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "84/48",
+        "duration": "12/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "10/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "lowerStringsDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "10/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 77,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 56,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "11/48",
+        "velocity": 92,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "8/48",
+        "velocity": 77,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "6/48",
+        "velocity": 56,
+        "kind": "chord",
+        "notation": "Dmaj7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "F#7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 56,
+        "kind": "chord",
+        "notation": "F#7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "9/48",
+        "velocity": 92,
+        "kind": "chord",
+        "notation": "F#7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "48/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "A#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "37/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "E9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 77,
+        "kind": "chord",
+        "notation": "E9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "22/48",
+        "velocity": 116,
+        "kind": "chord",
+        "notation": "E9",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "G#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "Em7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "8/48",
+        "velocity": 56,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "9/48",
+        "velocity": 116,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "6/48",
+        "velocity": 77,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "8/48",
+        "velocity": 56,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "13/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "37/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "D6",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "C#6",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "D7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "C6",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "Gmaj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "85/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "Gm6",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "F#m7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "B7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "D#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "24/48",
+        "velocity": 116,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "Em7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "B4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "11/48",
+        "velocity": 103,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "11/48",
+        "velocity": 116,
+        "kind": "chord",
+        "notation": "A9",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 96,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 86,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "35/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "A#maj7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "A#maj7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "F4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "A4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "22/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "C9",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "157/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "181/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "C4",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "11/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "24/48",
+        "duration": "11/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "upperStringsUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "48/48",
+        "duration": "8/48",
+        "velocity": 72,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "mutedStrumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "6/48",
+        "velocity": 51,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "mutedStrumUp",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "11/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "D#7",
+        "articulation": "lowerStringsDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "G4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "109/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "A#4",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "120/48",
+        "duration": "13/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "D#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "144/48",
+        "duration": "13/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "G5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "168/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "C#5",
+        "articulation": "normal"
+      }
+    ]
+  },
+  {
+    "timeSignature": "1/1",
+    "notes": [
+      {
+        "beatOffset": "0/48",
+        "duration": "35/48",
+        "velocity": 98,
+        "kind": "chord",
+        "notation": "D6",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      },
+      {
+        "beatOffset": "37/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "A5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "61/48",
+        "duration": "11/48",
+        "velocity": 81,
+        "kind": "singleNote",
+        "notation": "F#5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "72/48",
+        "duration": "24/48",
+        "velocity": 91,
+        "kind": "singleNote",
+        "notation": "E5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "96/48",
+        "duration": "24/48",
+        "velocity": 111,
+        "kind": "singleNote",
+        "notation": "D5",
+        "articulation": "normal"
+      },
+      {
+        "beatOffset": "133/48",
+        "duration": "57/48",
+        "velocity": 111,
+        "kind": "chord",
+        "notation": "D6",
+        "articulation": "strumDown",
+        "shape": "shape1"
+      }
+    ]
+  }
+]

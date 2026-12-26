@@ -18,13 +18,11 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedTools = [
   "applyScoreBatch",
-  "applyScoreTempoBatch",
-  "updateTempoMap",
+  "validateScoreBatch",
   "listMeasures",
   "listMemoWindow",
   "getMeasure",
   "getScoreContinuations",
-  "getTempoMap",
   "getNotationCapabilities",
   "getStorageMetrics",
   "getPlaybackStatus",
@@ -126,40 +124,48 @@ test("negotiates the 2025-06-18 protocol version over Streamable HTTP", async ()
 });
 
 test("the official Streamable HTTP client initializes, lists the shared schemas and calls tools", async () => {
-  const host = await syntheticHost((command) =>
-    command.expectedRevision === 9
-      ? { error: { code: "RevisionConflict", message: "stale revision" } }
-      : { accepted: command.type, expectedRevision: command.expectedRevision ?? null },
-  );
+  const continuationNotes = [
+    {
+      beatOffset: "0/1",
+      duration: "2/1",
+      kind: "singleNote",
+      notation: "E4",
+    },
+  ];
+  const host = await syntheticHost((command) => {
+    if (command.type === "getScoreContinuations") return { revision: 12, notes: continuationNotes };
+    if (command.expectedRevision === 9)
+      return { error: { code: "RevisionConflict", message: "stale revision" } };
+    return { accepted: command.type, expectedRevision: command.expectedRevision ?? null };
+  });
   const bridge = new HostCommandClient({ port: host.port });
   const service = await startHttpMcpServer({ port: 0, hostPort: host.port, hostClient: bridge });
   const client = await connectMcp(service.url);
   try {
     const listed = await client.client.listTools();
     assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [...expectedTools].sort());
+    assert.equal(
+      listed.tools.some(({ name }) =>
+        ["getTempoMap", "updateTempoMap", "applyScoreTempoBatch"].includes(name),
+      ),
+      false,
+      "MCP does not publish the retired tempo-map commands",
+    );
     const sourceSchema = JSON.parse(
       await readFile(path.join(root, "vst-host-server", "schemas", "mcp-tools.json"), "utf8"),
     );
     assert.deepEqual(listed.tools, sourceSchema);
     const argumentsByTool = {
       applyScoreBatch: { expectedRevision: 0, operations: [] },
-      applyScoreTempoBatch: {
+      validateScoreBatch: {
         expectedRevision: 0,
         operations: [{ op: "appendMeasures", measures: [{ timeSignature: "4/4", notes: [] }] }],
-        tempo: { defaultBpm: 120, upsertPoints: [], deletePoints: [] },
-      },
-      updateTempoMap: {
-        defaultBpm: 120,
-        expectedRevision: 0,
-        upsertPoints: [],
-        deletePoints: [],
       },
       listMeasures: { limit: 1 },
       listMemoWindow: { limit: 1 },
       getMeasure: { measureId: "measure-1" },
       getScoreContinuations: { measureId: "measure-1" },
-      getTempoMap: {},
-      getNotationCapabilities: {},
+      getNotationCapabilities: { chords: ["C", "Missing"] },
       getStorageMetrics: {},
       getPlaybackStatus: {},
       startPlayback: { position: { measureId: "measure-1", beatOffset: "0/1" } },
@@ -173,10 +179,12 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
     };
     for (const name of expectedTools) {
       const result = await client.client.callTool({ name, arguments: argumentsByTool[name] });
-      assert.deepEqual(JSON.parse(result.content[0].text), {
-        accepted: name,
-        expectedRevision: argumentsByTool[name].expectedRevision ?? null,
-      });
+      assert.deepEqual(
+        JSON.parse(result.content[0].text),
+        name === "getScoreContinuations"
+          ? { revision: 12, notes: continuationNotes }
+          : { accepted: name, expectedRevision: argumentsByTool[name].expectedRevision ?? null },
+      );
     }
     const conflict = await client.client.callTool({
       name: "applyScoreBatch",
@@ -195,9 +203,7 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
       { type: "seekPlayback", position: { measureId: "measure-1", beatOffset: "0/1" } },
     );
     for (const command of host.commands.filter(({ type }) =>
-      ["applyScoreBatch", "applyScoreTempoBatch", "updateTempoMap", "setPlaybackTempo"].includes(
-        type,
-      ),
+      ["applyScoreBatch", "validateScoreBatch", "setPlaybackTempo"].includes(type),
     )) {
       assert.equal(Object.hasOwn(command, "requestId"), false);
     }
@@ -213,7 +219,9 @@ test("the official Streamable HTTP client initializes, lists the shared schemas 
 
 test("independent MCP clients share the host without mixing concurrent results", async () => {
   const host = await syntheticHost(async (command) => {
-    await new Promise((resolve) => setTimeout(resolve, command.type === "getTempoMap" ? 20 : 2));
+    await new Promise((resolve) =>
+      setTimeout(resolve, command.type === "getPlaybackStatus" ? 20 : 2),
+    );
     return { result: command.type };
   });
   const service = await startHttpMcpServer({
@@ -225,16 +233,16 @@ test("independent MCP clients share the host without mixing concurrent results",
   const second = await connectMcp(service.url);
   try {
     const results = await Promise.all([
-      first.client.callTool({ name: "getTempoMap", arguments: {} }),
+      first.client.callTool({ name: "getNotationCapabilities", arguments: {} }),
       second.client.callTool({ name: "getPlaybackStatus", arguments: {} }),
     ]);
     assert.deepEqual(
       results.map((result) => JSON.parse(result.content[0].text)),
-      [{ result: "getTempoMap" }, { result: "getPlaybackStatus" }],
+      [{ result: "getNotationCapabilities" }, { result: "getPlaybackStatus" }],
     );
     assert.deepEqual(host.commands.map((command) => command.type).sort(), [
+      "getNotationCapabilities",
       "getPlaybackStatus",
-      "getTempoMap",
     ]);
   } finally {
     await Promise.all([first.close(), second.close()]);

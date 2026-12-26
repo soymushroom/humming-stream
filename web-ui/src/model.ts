@@ -29,6 +29,11 @@ export type MeasureNote = {
   velocity?: number;
 };
 
+export type TempoChange = {
+  beatOffset: string;
+  bpm: number;
+};
+
 export type Measure = {
   id: string;
   orderKey: string;
@@ -38,6 +43,7 @@ export type Measure = {
   memo?: string;
   timeSignature: string;
   notes: MeasureNote[];
+  tempoChanges?: TempoChange[];
 };
 
 export type MeasureSummary = Pick<
@@ -193,6 +199,39 @@ export function normalizeMeasure(raw: unknown): Measure {
     throw new Error("Invalid measure memo");
   }
   const time = beatsPerMeasure(value.timeSignature);
+  const tempoChanges = value.tempoChanges;
+  if (tempoChanges !== undefined && !Array.isArray(tempoChanges)) {
+    throw new Error("Invalid measure tempo changes");
+  }
+  const normalizedTempoChanges = tempoChanges?.map((item): TempoChange => {
+    if (!item || typeof item !== "object") throw new Error("Invalid tempo change");
+    const change = item as Record<string, unknown>;
+    if (
+      typeof change.beatOffset !== "string" ||
+      typeof change.bpm !== "number" ||
+      !Number.isFinite(change.bpm) ||
+      change.bpm <= 0
+    ) {
+      throw new Error("Invalid tempo change fields");
+    }
+    const offset = fraction(change.beatOffset);
+    if (offset.numerator < 0n || compare(offset, time) >= 0) {
+      throw new Error("Tempo change position is outside the measure");
+    }
+    return { beatOffset: change.beatOffset, bpm: change.bpm };
+  });
+  if (
+    normalizedTempoChanges?.some(
+      (change, index) =>
+        index > 0 &&
+        compare(
+          fraction(normalizedTempoChanges[index - 1].beatOffset),
+          fraction(change.beatOffset),
+        ) >= 0,
+    )
+  ) {
+    throw new Error("Tempo changes must be in strictly increasing measure order");
+  }
   const notes = value.notes.map((item): MeasureNote => {
     if (!item || typeof item !== "object") throw new Error("Invalid note");
     const note = item as Record<string, unknown>;
@@ -245,6 +284,7 @@ export function normalizeMeasure(raw: unknown): Measure {
     ...(memo === undefined ? {} : { memo }),
     timeSignature: value.timeSignature,
     notes,
+    ...(normalizedTempoChanges === undefined ? {} : { tempoChanges: normalizedTempoChanges }),
   };
 }
 

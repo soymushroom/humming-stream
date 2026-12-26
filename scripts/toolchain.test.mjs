@@ -36,11 +36,20 @@ test("lint rejects errors in root and UI JavaScript without rewriting files", as
   }
 });
 
-test("format check rejects unformatted root and UI configuration without rewriting files", async () => {
+test("format check rejects unformatted configuration and lesson scores without rewriting files", async () => {
   const files = [
     path.join(root, `root-format-probe-${process.pid}.json`),
     path.join(root, "web-ui", `ui-format-probe-${process.pid}.json`),
     path.join(root, "vst-host-server", "schemas", `schema-format-probe-${process.pid}.json`),
+    path.join(
+      root,
+      ".github",
+      "skills",
+      "humming-stream-composer",
+      "examples",
+      "green-light",
+      `score-format-probe-${process.pid}.json`,
+    ),
   ];
   const created = [];
   const source = '{"value":1}';
@@ -125,6 +134,7 @@ test("CI runs for workspace and toolchain changes but not documentation alone", 
     "scripts/http-mcp.mjs",
     "scripts/http-mcp.test.mjs",
     "vst-host-server/schemas/mcp-tools.json",
+    ".github/skills/humming-stream-composer/examples/green-light/score.json",
   ]) {
     assert.match(file, filter);
   }
@@ -140,6 +150,17 @@ test("shared JSON schemas are checked out with LF line endings", () => {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /vst-host-server\/schemas\/mcp-tools\.json: eol: lf/);
+});
+
+test("composer lesson scores are checked out with LF line endings", () => {
+  const file = ".github/skills/humming-stream-composer/examples/green-light/score.json";
+  const result = spawnSync("git", ["check-attr", "eol", "--", file], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /score\.json: eol: lf/);
 });
 
 test("CI runs non-mutating lint and format checks", async () => {

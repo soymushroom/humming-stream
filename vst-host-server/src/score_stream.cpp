@@ -34,6 +34,7 @@ using Key = std::int64_t;
 constexpr Key maxKey = std::numeric_limits<Key>::max();
 constexpr std::string_view velocityFormatMarker = "HSM2";
 constexpr std::string_view shapeFormatMarker = "HSM3";
+constexpr std::string_view measureFormatMarker = "HSM4";
 
 void check(int result, sqlite3* db)
 {
@@ -246,47 +247,48 @@ std::string getString(const std::string& data, std::size_t& offset)
     return result;
 }
 
-std::string encodeNotes(const std::vector<ScoreNote>& notes)
+void putInteger(std::string& out, std::uint64_t value)
 {
-    std::string data;
-    const bool hasShape = std::any_of(notes.begin(), notes.end(),
-        [](const ScoreNote& note) { return note.shape.has_value(); });
-    const bool hasVelocity = hasShape || std::any_of(notes.begin(), notes.end(),
-        [](const ScoreNote& note) { return note.velocity.has_value(); });
-    if (hasShape) data += shapeFormatMarker;
-    else if (hasVelocity) data += velocityFormatMarker;
-    for (const auto& note : notes)
-    {
-        putString(data, note.beatOffset);
-        putString(data, note.duration);
-        putString(data, note.kind);
-        putString(data, note.notation);
-        putString(data, note.articulation);
-        if (hasVelocity)
-        {
-            data.push_back(note.velocity ? 1 : 0);
-            if (note.velocity)
-            {
-                const auto bits = std::bit_cast<std::uint32_t>(
-                    static_cast<std::int32_t>(*note.velocity));
-                for (int i = 0; i < 4; ++i)
-                    data.push_back(static_cast<char>(bits >> (i * 8)));
-            }
-            if (hasShape)
-            {
-                data.push_back(note.shape ? 1 : 0);
-                if (note.shape) putString(data, *note.shape);
-            }
-        }
-    }
-    return data;
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>(value >> (i * 8)));
+}
+
+std::uint64_t getInteger(const std::string& data, std::size_t& offset)
+{
+    if (offset > data.size() || data.size() - offset < 8)
+        throw ScoreError("StorageError", "corrupt measure");
+    std::uint64_t result = 0;
+    for (int i = 0; i < 8; ++i)
+        result |= std::uint64_t(static_cast<unsigned char>(data[offset++])) << (i * 8);
+    return result;
 }
 
 std::string encode(const MeasureData& measure)
 {
     std::string data;
     putString(data, measure.timeSignature);
-    data += encodeNotes(measure.notes);
+    data += measureFormatMarker;
+    putInteger(data, measure.notes.size());
+    for (const auto& note : measure.notes)
+    {
+        putString(data, note.beatOffset);
+        putString(data, note.duration);
+        putString(data, note.kind);
+        putString(data, note.notation);
+        putString(data, note.articulation);
+        data.push_back(note.velocity ? 1 : 0);
+        if (note.velocity)
+            putInteger(data, static_cast<std::uint32_t>(*note.velocity));
+        data.push_back(note.shape ? 1 : 0);
+        if (note.shape) putString(data, *note.shape);
+    }
+    const auto& changes = measure.tempoChanges;
+    putInteger(data, changes ? changes->size() : 0);
+    if (changes)
+        for (const auto& change : *changes)
+        {
+            putString(data, change.beatOffset);
+            putInteger(data, std::bit_cast<std::uint64_t>(change.bpm));
+        }
     return data;
 }
 
@@ -295,6 +297,52 @@ MeasureData decode(const std::string& data)
     std::size_t pos = 0;
     MeasureData result;
     result.timeSignature = getString(data, pos);
+    if (data.compare(pos, measureFormatMarker.size(), measureFormatMarker) == 0)
+    {
+        pos += measureFormatMarker.size();
+        const auto noteCount = getInteger(data, pos);
+        if (noteCount > 10000) throw ScoreError("StorageError", "corrupt measure");
+        result.notes.reserve(static_cast<std::size_t>(noteCount));
+        for (std::uint64_t i = 0; i < noteCount; ++i)
+        {
+            ScoreNote note;
+            note.beatOffset = getString(data, pos);
+            note.duration = getString(data, pos);
+            note.kind = getString(data, pos);
+            note.notation = getString(data, pos);
+            note.articulation = getString(data, pos);
+            if (pos >= data.size()) throw ScoreError("StorageError", "corrupt measure");
+            const auto hasVelocity = static_cast<unsigned char>(data[pos++]);
+            if (hasVelocity > 1) throw ScoreError("StorageError", "corrupt measure");
+            if (hasVelocity)
+            {
+                const auto velocity = getInteger(data, pos);
+                if (velocity > std::numeric_limits<std::uint32_t>::max())
+                    throw ScoreError("StorageError", "corrupt measure");
+                note.velocity = static_cast<int>(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(velocity)));
+            }
+            if (pos >= data.size()) throw ScoreError("StorageError", "corrupt measure");
+            const auto hasShape = static_cast<unsigned char>(data[pos++]);
+            if (hasShape > 1) throw ScoreError("StorageError", "corrupt measure");
+            if (hasShape) note.shape = getString(data, pos);
+            if (const auto legacy = legacyConnectedByArticulation(note.articulation))
+                note.articulation = *legacy;
+            result.notes.push_back(std::move(note));
+        }
+        const auto changeCount = getInteger(data, pos);
+        if (changeCount > 10000) throw ScoreError("StorageError", "corrupt measure");
+        std::vector<TempoChange> changes;
+        changes.reserve(static_cast<std::size_t>(changeCount));
+        for (std::uint64_t i = 0; i < changeCount; ++i)
+        {
+            const auto offset = getString(data, pos);
+            const auto bpm = std::bit_cast<double>(getInteger(data, pos));
+            changes.push_back({offset, bpm});
+        }
+        if (pos != data.size()) throw ScoreError("StorageError", "corrupt measure");
+        result.tempoChanges = std::move(changes);
+        return result;
+    }
     const bool hasShape = data.compare(pos, shapeFormatMarker.size(), shapeFormatMarker) == 0;
     const bool hasVelocity = hasShape || data.compare(pos, velocityFormatMarker.size(), velocityFormatMarker) == 0;
     if (hasVelocity) pos += velocityFormatMarker.size();
@@ -331,7 +379,48 @@ MeasureData decode(const std::string& data)
         }
         result.notes.push_back(std::move(note));
     }
+    result.tempoChanges = std::vector<TempoChange>{};
     return result;
+}
+
+void normalizeTempoChanges(MeasureData& measure)
+{
+    if (!measure.tempoChanges) measure.tempoChanges.emplace();
+    struct OffsetLess
+    {
+        bool operator()(const std::string& a, const std::string& b) const
+        {
+            return compareOffsets(a, b) < 0;
+        }
+    };
+    std::set<std::string, OffsetLess> offsets;
+    for (const auto& change : *measure.tempoChanges)
+    {
+        if (!std::isfinite(change.bpm) || change.bpm <= 0)
+            throw ScoreError("InvalidTempo", "BPM must be positive and finite");
+        try
+        {
+            if (!validPositionOffset(change.beatOffset, measure.timeSignature))
+                throw ScoreError("InvalidPosition", "tempo change must be inside its measure");
+            if (!offsets.insert(change.beatOffset).second)
+                throw ScoreError("InvalidTempo", "duplicate tempo change position");
+        }
+        catch (const std::invalid_argument&)
+        {
+            throw ScoreError("InvalidPosition", "invalid tempo change position");
+        }
+    }
+    std::sort(measure.tempoChanges->begin(), measure.tempoChanges->end(),
+              [](const TempoChange& a, const TempoChange& b) {
+                  return compareOffsets(a.beatOffset, b.beatOffset) < 0;
+              });
+}
+
+bool sameMeasureData(const MeasureData& left, const MeasureData& right)
+{
+    return left.timeSignature == right.timeSignature && left.notes == right.notes &&
+        left.tempoChanges.value_or(std::vector<TempoChange>{}) ==
+            right.tempoChanges.value_or(std::vector<TempoChange>{});
 }
 }
 
@@ -722,12 +811,17 @@ public:
             auto measure = get(id, limit - sizeof(CandidateMeasure));
             std::uint64_t used = sizeof(CandidateMeasure) + measure.id.capacity() +
                 measure.orderKey.capacity() + measure.data.timeSignature.capacity() +
-                measure.data.notes.capacity() * sizeof(ScoreNote);
+                measure.data.notes.capacity() * sizeof(ScoreNote) +
+                (measure.data.tempoChanges
+                    ? measure.data.tempoChanges->capacity() * sizeof(TempoChange) : 0);
             if (measure.memo) used += measure.memo->capacity();
             for (const auto& note : measure.data.notes)
                 used += note.beatOffset.capacity() + note.duration.capacity() +
                         note.kind.capacity() + note.notation.capacity() + note.articulation.capacity() +
                         (note.shape ? note.shape->capacity() : 0);
+            if (measure.data.tempoChanges)
+                for (const auto& change : *measure.data.tempoChanges)
+                    used += change.beatOffset.capacity();
             if (used > limit) throw ScoreError("ReadAheadLimitReached", "candidate read limit reached");
             CandidateMeasure result{std::move(measure), {}};
             result.waitingFuture = waitingContinuation && (!waitingAnchor || key > *waitingAnchor);
@@ -748,6 +842,17 @@ public:
                 used += bytes;
                 result.tempoPoints.push_back(std::move(point));
             }
+            if (measure.data.tempoChanges)
+                for (const auto& change : *measure.data.tempoChanges)
+                {
+                    TempoPoint point{{id, change.beatOffset}, change.bpm};
+                    const auto bytes = sizeof(TempoPoint) + point.position.measureId.capacity() +
+                        point.position.beatOffset.capacity();
+                    if (bytes > limit - used)
+                        throw ScoreError("ReadAheadLimitReached", "candidate tempo limit reached");
+                    used += bytes;
+                    result.tempoPoints.push_back(std::move(point));
+                }
             return result;
         };
         validator(bpm, next);
@@ -1135,12 +1240,17 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         {
             auto measure = impl->get(q.text(0), maxBytes - result->bytes);
             std::uint64_t bytes = measure.id.capacity() + measure.orderKey.capacity() +
-                                  measure.data.timeSignature.capacity() + 3 + measure.data.notes.capacity() * sizeof(ScoreNote);
+                                  measure.data.timeSignature.capacity() + 3 + measure.data.notes.capacity() * sizeof(ScoreNote) +
+                                  (measure.data.tempoChanges
+                                      ? measure.data.tempoChanges->capacity() * sizeof(TempoChange) : 0);
             if (measure.memo) bytes += measure.memo->capacity();
             for (const auto& note : measure.data.notes)
                 bytes += note.beatOffset.capacity() + note.duration.capacity() + note.kind.capacity() +
                          note.notation.capacity() + note.articulation.capacity() +
                          (note.shape ? note.shape->capacity() : 0) + 5;
+            if (measure.data.tempoChanges)
+                for (const auto& change : *measure.data.tempoChanges)
+                    bytes += change.beatOffset.capacity() + 2;
             if (bytes > maxBytes || result->bytes > maxBytes - bytes)
                 throw ScoreError("ReadAheadLimitReached", "read-ahead byte limit reached");
             result->bytes += bytes;
@@ -1170,7 +1280,10 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
         Statement countPoints(impl->db,
             "SELECT COUNT(*) FROM tempo_points p JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=?");
         countPoints.integer(1, start); countPoints.integer(2, end); countPoints.step();
-        const auto pointCount = static_cast<std::uint64_t>(countPoints.integer(0));
+        auto pointCount = static_cast<std::uint64_t>(countPoints.integer(0));
+        for (const auto& measure : result->measures)
+            if (measure.data.tempoChanges)
+                pointCount += measure.data.tempoChanges->size();
         if (pointCount > (maxBytes - result->bytes) / sizeof(TempoPoint))
             throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
         result->tempoPoints.reserve(static_cast<std::size_t>(pointCount));
@@ -1182,19 +1295,8 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             "SELECT p.measure_id,p.offset,p.bpm,m.order_key FROM tempo_points p "
             "JOIN measures m ON m.id=p.measure_id WHERE m.order_key>=? AND m.order_key<=? ORDER BY m.order_key");
         points.integer(1, start); points.integer(2, end);
-        Key previousKey = 0;
-        std::size_t groupStart = 0;
-        const auto sortGroup = [&] {
-            std::sort(result->tempoPoints.begin() + groupStart, result->tempoPoints.end(),
-                      [](const TempoPoint& a, const TempoPoint& b) {
-                          return compareOffsets(a.position.beatOffset, b.position.beatOffset) < 0;
-                      });
-        };
         while (points.step())
         {
-            const auto key = points.integer(3);
-            if (previousKey && key != previousKey) { sortGroup(); groupStart = result->tempoPoints.size(); }
-            previousKey = key;
             TempoPoint point{{points.text(0), points.text(1)}, points.real(2)};
             const auto bytes = point.position.measureId.capacity() + point.position.beatOffset.capacity() + 2;
             if (bytes > maxBytes - result->bytes)
@@ -1202,7 +1304,29 @@ std::shared_ptr<const ReadAhead> ScoreStream::readAhead(const std::string& first
             result->bytes += bytes;
             result->tempoPoints.push_back(std::move(point));
         }
-        sortGroup();
+        for (const auto& measure : result->measures)
+            if (measure.data.tempoChanges)
+                for (const auto& change : *measure.data.tempoChanges)
+                {
+                    TempoPoint point{{measure.id, change.beatOffset}, change.bpm};
+                    const auto bytes = point.position.measureId.capacity() +
+                        point.position.beatOffset.capacity() + 2;
+                    if (bytes > maxBytes - result->bytes)
+                        throw ScoreError("ReadAheadLimitReached", "read-ahead tempo limit reached");
+                    result->bytes += bytes;
+                    result->tempoPoints.push_back(std::move(point));
+                }
+        std::map<std::string, Key> orderKeys;
+        for (const auto& measure : result->measures)
+            orderKeys.emplace(measure.id, parseKey(measure.orderKey));
+        std::stable_sort(result->tempoPoints.begin(), result->tempoPoints.end(),
+                         [&](const TempoPoint& a, const TempoPoint& b) {
+            const auto aKey = orderKeys.at(a.position.measureId);
+            const auto bKey = orderKeys.at(b.position.measureId);
+            return aKey == bKey
+                ? compareOffsets(a.position.beatOffset, b.position.beatOffset) < 0
+                : aKey < bKey;
+        });
         exec(impl->db, "COMMIT");
         return result;
     }
@@ -1233,7 +1357,7 @@ void ScoreStream::validatePlaybackRange(const ScorePosition& position, std::int6
 BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& operations,
                                          std::int64_t expectedRevision, const EditGuard& guard,
                                          std::optional<std::string> memo, std::optional<TempoUpdate> tempo,
-                                         const CandidateValidator& validator)
+                                         const CandidateValidator& validator, bool validateOnly)
 {
     if (operations.empty()) throw ScoreError("InvalidArgument", "empty batch");
     std::lock_guard lock(impl->mutex);
@@ -1294,6 +1418,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
         const auto keys = impl->allocate(before, measures.size());
         for (std::size_t i = 0; i < measures.size(); ++i)
         {
+            auto data = measures[i];
             auto id = uuid7();
             for (;;)
             {
@@ -1304,7 +1429,7 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
             }
             const auto timestamp = timestampFromUuid7(id);
             Statement q(impl->db, "INSERT INTO measures(id,order_key,data,created_at,updated_at,memo) VALUES(?,?,?,?,?,NULL)");
-            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(measures[i]));
+            q.text(1, id); q.integer(2, keys[i]); q.blob(3, encode(data));
             q.text(4, timestamp); q.text(5, timestamp); q.step();
             changed.insert(id); inserted.push_back(id);
             insertedLocations.emplace(id, std::make_pair(operationIndex, i));
@@ -1388,12 +1513,12 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
                                          {{targets[i].first, std::nullopt, "measure already started"}});
                     const auto old = impl->get(targets[i].first,
                         validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
-                    const auto replacement = encode(value.replacementMeasures[i]);
-                    if (replacement != encode(old.data))
+                    auto data = value.replacementMeasures[i];
+                    if (!data.tempoChanges) data.tempoChanges = old.data.tempoChanges.value_or(std::vector<TempoChange>{});
+                    const auto replacement = encode(data);
+                    if (!sameMeasureData(old.data, data))
                     {
-                        const auto notesChanged = encodeNotes(old.data.notes) !=
-                            encodeNotes(value.replacementMeasures[i].notes);
-                        if (notesChanged)
+                        if (old.data.notes != data.notes)
                         {
                             Statement update(impl->db,
                                 "UPDATE measures SET data=?,created_at=COALESCE(created_at,?),updated_at=? WHERE id=?");
@@ -1493,7 +1618,10 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     std::vector<ValidationError> errors;
     for (const auto& id : changed)
     {
-        const auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
+        auto measure = impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX);
+        normalizeTempoChanges(measure.data);
+        Statement update(impl->db, "UPDATE measures SET data=? WHERE id=?");
+        update.blob(1, encode(measure.data)); update.text(2, id); update.step();
         auto result = validateMeasure(measure, impl->capabilities);
         errors.insert(errors.end(), result.begin(), result.end());
         Statement points(impl->db, "SELECT offset FROM tempo_points WHERE measure_id=?");
@@ -1532,6 +1660,15 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     }
     if (impl->hotBytes() > impl->options.maxHotBytes)
         throw ScoreError("StorageLimitReached", "hot storage capacity reached");
+    if (validateOnly)
+    {
+        BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, std::nullopt};
+        for (const auto& id : inserted)
+            if (const auto location = insertedLocations.find(id); location != insertedLocations.end())
+                result.inserted.push_back(impl->get(id, validator ? impl->options.maxReadAheadBytes : UINT64_MAX));
+        return result;
+    }
     exec(impl->db, "UPDATE metadata SET revision=revision+1 WHERE id=1");
     BatchResult result{expectedRevision + 1, {}, std::move(deleted), std::nullopt, std::nullopt, std::nullopt,
                        std::nullopt, std::nullopt};
@@ -1565,5 +1702,16 @@ BatchResult ScoreStream::applyScoreBatch(const std::vector<ScoreOperation>& oper
     pending.committed = true;
     metadataColumnGuard.added = false;
     return result;
+}
+
+BatchResult ScoreStream::validateScoreBatch(const std::vector<ScoreOperation>& operations,
+                                             std::int64_t expectedRevision,
+                                             const EditGuard& guard,
+                                             std::optional<std::string> memo,
+                                             std::optional<TempoUpdate> tempo,
+                                             const CandidateValidator& validator)
+{
+    return applyScoreBatch(operations, expectedRevision, guard, std::move(memo),
+                           std::move(tempo), validator, true);
 }
 }

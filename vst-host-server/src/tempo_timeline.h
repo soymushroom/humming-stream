@@ -22,11 +22,15 @@ public:
     // Fractional sample offset at the query origin, carried from the previous window.
     TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
                   const std::string& samplePhase = "0/1");
+    TempoTimeline(const ReadAhead& snapshot, std::int64_t sampleRate,
+                  const ScorePosition& origin, double initialBpm,
+                  const std::string& samplePhase = "0/1");
     ~TempoTimeline();
     TempoTimeline(const TempoTimeline&) = delete;
     TempoTimeline& operator=(const TempoTimeline&) = delete;
     std::int64_t revision() const noexcept;
     std::int64_t sampleRate() const noexcept;
+    double bpmAt(const ScorePosition& position) const;
     double bpmAtWindowEnd() const noexcept;
     std::string durationForSamples(const ScorePosition& from, std::uint64_t samples,
                                    bool atScoreEnd = false) const;
@@ -48,10 +52,11 @@ private:
     friend ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream&, const ReadAhead&, std::size_t,
                                               const ScorePosition&, const ScorePosition&,
                                               const std::string&, std::int64_t, const std::string&,
-                                              ScoreReadBudget*);
+                                              ScoreReadBudget*, std::optional<double>);
     friend std::string durationForScoreSamples(ScoreStream&, const ReadAhead&, std::size_t,
                                                 const ScorePosition&, std::uint64_t, std::int64_t,
-                                                const std::string&, const std::string&);
+                                                const std::string&, const std::string&,
+                                                std::optional<double>);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -65,12 +70,14 @@ ScoreSampleEnd samplesToScoreNoteEnd(ScoreStream& stream, const ReadAhead& first
                                    std::size_t maxMeasures, const ScorePosition& origin,
                                    const ScorePosition& start, const std::string& duration,
                                    std::int64_t sampleRate, const std::string& samplePhase = "0/1",
-                                   ScoreReadBudget* budget = nullptr);
+                                   ScoreReadBudget* budget = nullptr,
+                                   std::optional<double> initialBpm = std::nullopt);
 std::string durationForScoreSamples(ScoreStream& stream, const ReadAhead& first,
                                     std::size_t maxMeasures, const ScorePosition& from,
                                     std::uint64_t samples, std::int64_t sampleRate,
                                     const std::string& endSamplePhase = "0/1",
-                                    const std::string& originSamplePhase = "0/1");
+                                    const std::string& originSamplePhase = "0/1",
+                                    std::optional<double> initialBpm = std::nullopt);
 std::string waitingDurationForSamples(std::uint64_t samples, double bpm, std::int64_t sampleRate,
                                      const std::string& endSamplePhase = "0/1",
                                      const std::string& originSamplePhase = "0/1");

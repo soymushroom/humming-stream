@@ -72,7 +72,7 @@ target_link_libraries(humming_realtime_voices PUBLIC humming_hummingbird_midi hu
 add_library(humming_realtime_midi STATIC src/realtime_midi.cpp)
 target_link_libraries(humming_realtime_midi PUBLIC humming_realtime_voices humming_midi_schedule)
 
-add_library(humming_score_stream STATIC src/score_stream.cpp)
+add_library(humming_score_stream STATIC src/score_stream.cpp src/score_migration.cpp)
 target_link_libraries(humming_score_stream PUBLIC humming_score_types sqlite3 PRIVATE bcrypt)
 
 set(MCP_TOOLS_SCHEMA "${CMAKE_CURRENT_SOURCE_DIR}/schemas/mcp-tools.json")
@@ -141,6 +141,9 @@ target_link_libraries(humming_server_composition PUBLIC humming_playback_runtime
 
 add_executable(humming_stream_server src/main.cpp)
 target_link_libraries(humming_stream_server PRIVATE humming_server_composition)
+
+add_executable(humming_score_tempo_migration src/score_tempo_migration_main.cpp)
+target_link_libraries(humming_score_tempo_migration PRIVATE humming_score_stream)
 
 add_library(humming_plugin_render STATIC src/plugin_render.cpp src/plugin_state.cpp src/plugin_state_coordinator.cpp src/plugin_state_lock.cpp)
 target_include_directories(humming_plugin_render PUBLIC src)
@@ -278,6 +281,9 @@ if(BUILD_TESTING)
   add_dependencies(humming_vst_playback_integration_test humming_synthetic_vst_VST3)
   add_test(NAME humming_vst_playback_integration COMMAND humming_vst_playback_integration_test
     "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3")
+  add_test(NAME humming_vst_following_piece_tempo COMMAND humming_vst_playback_integration_test
+    "${CMAKE_CURRENT_BINARY_DIR}/humming_synthetic_vst_artefacts/$<CONFIG>/VST3/Humming Synthetic.vst3"
+    --following-piece-tempo)
   add_executable(humming_vst_concurrent_capture_test tests/vst_concurrent_capture.cpp)
   target_link_libraries(humming_vst_concurrent_capture_test PRIVATE humming_plugin_render)
   target_compile_definitions(humming_vst_concurrent_capture_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
@@ -316,6 +322,10 @@ if(BUILD_TESTING)
     HUMMINGBIRD_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/instruments/hummingbird.yaml"
     VERIFICATION_PROFILE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/issue-110/verification.yaml")
   add_test(NAME humming_playback_runtime COMMAND humming_playback_runtime_test)
+  add_test(NAME humming_playback_multi_measure_repair COMMAND humming_playback_runtime_test --multi-measure-repair)
+  add_test(NAME humming_playback_current_tempo COMMAND humming_playback_runtime_test --current-tempo)
+  add_test(NAME humming_playback_waiting_append_tempo_event COMMAND humming_playback_runtime_test --waiting-append-tempo-event)
+  add_test(NAME humming_playback_dense_tempo COMMAND humming_playback_runtime_test --dense-tempo)
   add_test(NAME humming_playback_cross_measure_connections COMMAND humming_playback_runtime_test --cross-measure-connections)
   add_test(NAME humming_playback_skip_past_tail COMMAND humming_playback_runtime_test --skip-past-tail)
   add_test(NAME humming_playback_waiting_rewind COMMAND humming_playback_runtime_test --waiting-rewind)
@@ -435,6 +445,9 @@ if(BUILD_TESTING)
   add_executable(humming_score_storage_test tests/score_storage.cpp)
   target_link_libraries(humming_score_storage_test PRIVATE humming_score_stream)
   add_test(NAME humming_score_storage COMMAND humming_score_storage_test)
+  add_executable(humming_score_migration_test tests/score_migration.cpp)
+  target_link_libraries(humming_score_migration_test PRIVATE humming_score_stream)
+  add_test(NAME humming_score_migration COMMAND humming_score_migration_test)
   add_executable(humming_score_commands_test tests/score_commands.cpp)
   target_link_libraries(humming_score_commands_test PRIVATE humming_score_commands)
   target_compile_definitions(humming_score_commands_test PRIVATE

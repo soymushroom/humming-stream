@@ -73,8 +73,18 @@ V positionJson(const ScorePosition& p)
 }
 MeasureData measureData(const V& v)
 {
-    fields(v, {"timeSignature", "notes"});
+    fields(v, {"timeSignature", "notes", "tempoChanges"});
     MeasureData result{string(property(v, "timeSignature")), {}};
+    if (v.getDynamicObject()->hasProperty("tempoChanges"))
+    {
+        std::vector<TempoChange> changes;
+        for (const auto& change : array(property(v, "tempoChanges")))
+        {
+            fields(change, {"beatOffset", "bpm"});
+            changes.push_back({string(property(change, "beatOffset")), number(property(change, "bpm"))});
+        }
+        result.tempoChanges = std::move(changes);
+    }
     auto notes = property(v, "notes");
     for (const auto& n : array(notes))
     {
@@ -138,7 +148,18 @@ V measureJson(const Measure& m)
     put(o, "timeSignature", text(m.data.timeSignature));
     A notes;
     for (const auto& n : m.data.notes) notes.add(noteJson(n));
-    put(o, "notes", V(notes)); return o;
+    put(o, "notes", V(notes));
+    A changes;
+    if (m.data.tempoChanges)
+        for (const auto& change : *m.data.tempoChanges)
+        {
+            auto item = object();
+            put(item, "beatOffset", text(change.beatOffset));
+            put(item, "bpm", V(change.bpm));
+            changes.add(item);
+        }
+    put(o, "tempoChanges", V(changes));
+    return o;
 }
 V measureSummaryJson(const Measure& m)
 {
@@ -161,7 +182,26 @@ V errorJson(const ScoreError& e)
         if (d.requiredIntervalSamples) put(item, "requiredIntervalSamples", integer(*d.requiredIntervalSamples));
         if (d.actualIntervalSamples) put(item, "actualIntervalSamples", integer(*d.actualIntervalSamples));
         if (d.sampleRate) put(item, "sampleRate", integer(*d.sampleRate));
-        put(item, "reason", text(d.reason)); details.add(item);
+        put(item, "reason", text(d.reason));
+        put(item, "suggestion", text(d.suggestion.empty() ? validationSuggestion(d) : d.suggestion));
+        if (d.conflictingWith)
+        {
+            auto conflict = object();
+            if (!d.conflictingWith->measureId.empty())
+                put(conflict, "measureId", text(d.conflictingWith->measureId));
+            if (d.conflictingWith->noteIndex)
+                put(conflict, "noteIndex", integer(static_cast<std::int64_t>(*d.conflictingWith->noteIndex)));
+            if (d.conflictingWith->beatOffset)
+                put(conflict, "beatOffset", text(*d.conflictingWith->beatOffset));
+            if (d.conflictingWith->operationIndex)
+                put(conflict, "operationIndex",
+                    integer(static_cast<std::int64_t>(*d.conflictingWith->operationIndex)));
+            if (d.conflictingWith->measureIndex)
+                put(conflict, "measureIndex",
+                    integer(static_cast<std::int64_t>(*d.conflictingWith->measureIndex)));
+            put(item, "conflictingWith", V(conflict));
+        }
+        details.add(item);
     }
     put(error, "details", V(details)); put(o, "error", error); return o;
 }
@@ -311,29 +351,31 @@ juce::var ScoreCommands::execute(const juce::var& command)
             put(result, "startIndex", integer(page.startIndex));
             put(result, "anchorIndex", page.anchorIndex ? integer(*page.anchorIndex) : V());
         }
-        else if (type == "applyScoreBatch" || type == "applyScoreTempoBatch")
+        else if (type == "validateScoreBatch")
         {
-            if (type == "applyScoreBatch") fields(command, {"type", "operations", "expectedRevision", "memo"});
-            else fields(command, {"type", "operations", "expectedRevision", "memo", "tempo"});
+            fields(command, {"type", "operations", "expectedRevision", "memo"});
             auto ops = operations(property(command, "operations"));
             std::optional<std::string> memo;
             auto* obj = command.getDynamicObject();
             if (obj->hasProperty("memo")) memo = string(obj->getProperty("memo"));
             const auto revision = numberInteger(property(command, "expectedRevision"));
-            std::optional<TempoUpdate> tempo;
-            if (type == "applyScoreTempoBatch")
-            {
-                const auto t = property(command, "tempo");
-                fields(t, {"defaultBpm", "upsertPoints", "deletePoints"});
-                tempo = TempoUpdate{number(property(t, "defaultBpm")), {}, {}};
-                for (const auto& p : array(property(t, "upsertPoints")))
-                {
-                    fields(p, {"position", "bpm"});
-                    tempo->upsertPoints.push_back({position(property(p, "position")), number(property(p, "bpm"))});
-                }
-                for (const auto& p : array(property(t, "deletePoints")))
-                    tempo->deletePoints.push_back(position(p));
-            }
+            auto lease = playback.acquireEditLease();
+            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
+            if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
+            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
+            stream.validateScoreBatch(ops, revision, lease->guard, std::move(memo),
+                                      std::nullopt, candidateValidator);
+            put(result, "valid", V(true));
+            put(result, "revision", integer(revision));
+        }
+        else if (type == "applyScoreBatch")
+        {
+            fields(command, {"type", "operations", "expectedRevision", "memo"});
+            auto ops = operations(property(command, "operations"));
+            std::optional<std::string> memo;
+            auto* obj = command.getDynamicObject();
+            if (obj->hasProperty("memo")) memo = string(obj->getProperty("memo"));
+            const auto revision = numberInteger(property(command, "expectedRevision"));
             auto lease = playback.acquireEditLease();
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
@@ -343,26 +385,8 @@ juce::var ScoreCommands::execute(const juce::var& command)
             });
             if (hasDeletion && !playback.canDeleteMeasures())
                 throw ScoreError("PlaybackConflict", "measure deletion is unavailable in this playback state");
-            if (tempo && lease->guard.playbackActive)
-            {
-                if (tempo->defaultBpm != stream.defaultTempo())
-                    throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
-                const auto next = playback.nextUnrenderedPosition();
-                const auto current = stream.getMeasure(next.measureId);
-                const auto check = [&](const ScorePosition& target) {
-                    const auto measure = stream.getMeasure(target.measureId);
-                    int offsetOrder;
-                    try { offsetOrder = compareOffsets(target.beatOffset, next.beatOffset); }
-                    catch (const std::invalid_argument&) { throw ScoreError("InvalidPosition", "invalid tempo position"); }
-                    if (measure.orderKey < current.orderKey ||
-                        (measure.orderKey == current.orderKey && offsetOrder < 0))
-                        throw ScoreError("PlaybackConflict", "cannot edit a rendered tempo position");
-                };
-                for (const auto& point : tempo->upsertPoints) check(point.position);
-                for (const auto& point : tempo->deletePoints) check(point);
-            }
             playback.beforeScoreChange();
-            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::move(tempo),
+            auto batch = stream.applyScoreBatch(ops, revision, lease->guard, std::move(memo), std::nullopt,
                                                 candidateValidator);
             if (hasDeletion)
                 playback.scoreMeasuresDeleted(batch.deletedMeasureIds, std::move(batch.firstPosition),
@@ -378,62 +402,6 @@ juce::var ScoreCommands::execute(const juce::var& command)
             A deleted; for (const auto& id : batch.deletedMeasureIds) deleted.add(text(id));
             put(result, "deletedMeasureIds", V(deleted));
         }
-        else if (type == "getTempoMap")
-        {
-            fields(command, {"type"});
-            const auto map = stream.getTempoMap();
-            put(result, "defaultBpm", V(map.defaultBpm)); put(result, "revision", integer(map.revision));
-            A points;
-            for (const auto& p : map.points)
-            {
-                auto point = object(); put(point, "position", positionJson(p.position)); put(point, "bpm", V(p.bpm));
-                points.add(point);
-            }
-            put(result, "points", V(points));
-        }
-        else if (type == "updateTempoMap")
-        {
-            fields(command, {"type", "defaultBpm", "upsertPoints", "deletePoints", "expectedRevision"});
-            const auto bpm = number(property(command, "defaultBpm"));
-            if (bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
-            std::vector<TempoPoint> upserts;
-            auto values = property(command, "upsertPoints");
-            for (const auto& p : array(values))
-            {
-                fields(p, {"position", "bpm"});
-                upserts.push_back({position(property(p, "position")), number(property(p, "bpm"))});
-                if (upserts.back().bpm <= 0) throw ScoreError("InvalidTempo", "BPM must be positive and finite");
-            }
-            std::vector<ScorePosition> deletes;
-            values = property(command, "deletePoints");
-            for (const auto& p : array(values)) deletes.push_back(position(p));
-            auto lease = playback.acquireEditLease();
-            if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
-            const auto expected = numberInteger(property(command, "expectedRevision"));
-            if (stream.revision() != expected) throw ScoreError("RevisionConflict", "stale revision");
-            if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
-            if (lease->guard.playbackActive)
-            {
-                if (bpm != stream.defaultTempo())
-                    throw ScoreError("PlaybackConflict", "cannot change the default tempo during playback");
-                const auto next = playback.nextUnrenderedPosition();
-                const auto current = stream.getMeasure(next.measureId);
-                const auto guard = [&](const ScorePosition& target) {
-                    const auto measure = stream.getMeasure(target.measureId);
-                    if (!validTempoPositionOffset(target.beatOffset, measure.data.timeSignature))
-                        throw ScoreError("InvalidPosition", "invalid tempo position");
-                    if (measure.orderKey < current.orderKey ||
-                        (measure.orderKey == current.orderKey && compareOffsets(target.beatOffset, next.beatOffset) < 0))
-                        throw ScoreError("PlaybackConflict", "cannot edit a rendered tempo position");
-                };
-                for (const auto& point : upserts) guard(point.position);
-                for (const auto& point : deletes) guard(point);
-            }
-            playback.beforeScoreChange();
-            const auto revision = stream.updateTempoMap(bpm, upserts, deletes, expected, candidateValidator);
-            playback.scoreChanged();
-            put(result, "revision", integer(revision));
-        }
         else if (type == "setPlaybackTempo")
         {
             fields(command, {"type", "bpm", "expectedRevision"});
@@ -444,9 +412,9 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
             const auto next = playback.nextUnrenderedPosition();
-            const auto defaultBpm = stream.defaultTempo();
+            playback.validatePlaybackTempo(bpm, revision);
             playback.beforeScoreChange();
-            const auto updated = stream.updateTempoMap(defaultBpm, {{next, bpm}}, {}, revision, candidateValidator);
+            const auto updated = playback.setPlaybackTempo(bpm, revision);
             playback.scoreChanged();
             put(result, "revision", integer(updated)); put(result, "position", positionJson(next));
         }
@@ -521,16 +489,38 @@ juce::var ScoreCommands::execute(const juce::var& command)
         }
         else if (type == "getNotationCapabilities")
         {
-            fields(command, {"type"});
+            fields(command, {"type", "chords"});
             A chords, pitches, articulations, shapes, playKeys;
             auto fx = object();
             auto singleNoteArticulationRanges = object();
+            std::set<std::string> chordFilter;
+            A unknownChords;
+            bool hasChordFilter = false;
+            if (auto* commandObject = command.getDynamicObject(); commandObject && commandObject->hasProperty("chords"))
+            {
+                hasChordFilter = true;
+                const auto filterValue = commandObject->getProperty("chords");
+                const auto* filterArray = filterValue.getArray();
+                if (!filterArray) throw ScoreError("InvalidArgument", "chords must be an array");
+                std::set<std::string> unknown;
+                for (const auto& chordValue : *filterArray)
+                {
+                    if (!chordValue.isString()) throw ScoreError("InvalidArgument", "chord names must be strings");
+                    const auto name = chordValue.toString().toStdString();
+                    if (capabilities.chords.contains(name) ||
+                        capabilities.chordAllowedShapes.contains(name) ||
+                        capabilities.chordAllowedShapeArticulations.contains(name))
+                        chordFilter.insert(name);
+                    else if (unknown.insert(name).second)
+                        unknownChords.add(text(name));
+                }
+            }
             std::set<std::string> all;
             for (const auto& [name, values] : capabilities.chords)
             {
                 bool supported = false;
                 for (const auto& value : values) if (knownArticulation(value)) { all.insert(value); supported = true; }
-                if (supported) chords.add(text(name));
+                if (supported && (!hasChordFilter || chordFilter.contains(name))) chords.add(text(name));
             }
             std::optional<std::pair<int, std::string>> lowest, highest;
             if (capabilities.singleNoteArticulations.contains("normal"))
@@ -572,8 +562,44 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     put(singleNoteArticulationRanges, articulation.c_str(), V(range));
                 }
             }
+            if (hasChordFilter)
+            {
+                all.clear();
+                for (const auto& name : chordFilter)
+                {
+                    const auto chord = capabilities.chords.find(name);
+                    if (chord != capabilities.chords.end())
+                        for (const auto& articulation : chord->second)
+                            if (knownArticulation(articulation)) all.insert(articulation);
+                    const auto shapeMap = capabilities.chordAllowedShapeArticulations.find(name);
+                    if (shapeMap != capabilities.chordAllowedShapeArticulations.end())
+                        for (const auto& [shape, names] : shapeMap->second)
+                        {
+                            shapes.add(text(shape));
+                            for (const auto& articulation : names)
+                                if (knownArticulation(articulation)) all.insert(articulation);
+                        }
+                    const auto allowedShapes = capabilities.chordAllowedShapes.find(name);
+                    if (allowedShapes != capabilities.chordAllowedShapes.end())
+                        for (const auto& shape : allowedShapes->second)
+                            if (std::find_if(shapes.begin(), shapes.end(), [&shape](const V& value) {
+                                    return value.toString().toStdString() == shape;
+                                }) == shapes.end())
+                                shapes.add(text(shape));
+                    if (shapeMap == capabilities.chordAllowedShapeArticulations.end() &&
+                        allowedShapes == capabilities.chordAllowedShapes.end())
+                        for (const auto& shape : capabilities.chordShapes)
+                            if (std::find_if(shapes.begin(), shapes.end(), [&shape](const V& value) {
+                                    return value.toString().toStdString() == shape;
+                                }) == shapes.end())
+                                shapes.add(text(shape));
+                }
+            }
+            else
+            {
+                for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
+            }
             for (const auto& a : all) articulations.add(text(a));
-            for (const auto& shape : capabilities.chordShapes) shapes.add(text(shape));
             for (const auto& key : capabilities.playKeys) playKeys.add(text(key));
             for (const auto& [articulation, notations] : capabilities.fx)
             {
@@ -592,12 +618,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto allowedArticulations = object();
                 for (const auto& [chord, names] : capabilities.chordAllowedShapes)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedShapes, chord.c_str(), V(values));
                 }
                 for (const auto& [chord, names] : capabilities.chords)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     A values;
                     for (const auto& name : names) values.add(text(name));
                     put(allowedArticulations, chord.c_str(), V(values));
@@ -611,6 +639,7 @@ juce::var ScoreCommands::execute(const juce::var& command)
                 auto defaults = object();
                 for (const auto& [chord, shapesForChord] : capabilities.chordAllowedShapeArticulations)
                 {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     auto shapeMap = object();
                     for (const auto& [shape, names] : shapesForChord)
                     {
@@ -621,10 +650,14 @@ juce::var ScoreCommands::execute(const juce::var& command)
                     put(matrix, chord.c_str(), shapeMap);
                 }
                 for (const auto& [chord, shape] : capabilities.chordDefaultShapes)
+                {
+                    if (hasChordFilter && !chordFilter.contains(chord)) continue;
                     put(defaults, chord.c_str(), text(shape));
+                }
                 put(result, "chordAllowedShapeArticulations", matrix);
                 put(result, "chordDefaultShapes", defaults);
             }
+            if (hasChordFilter) put(result, "unknownChords", V(unknownChords));
         }
         else if (type == "getStorageMetrics")
         {

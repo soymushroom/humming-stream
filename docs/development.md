@@ -29,7 +29,7 @@ vp run lint
 vp run format:check
 ```
 
-自動修正は明示的に `vp run lint:fix`、整形は `vp run format` で実行します。対象はルートのJavaScript・TypeScript・JSON設定と `pnpm-workspace.yaml`、`scripts` と `web-ui` のJavaScript・TypeScript・JSON、および `vst-host-server/schemas` の共有JSON Schemaです。C++、Markdown、生成物、依存物、および独立した `web-audio` は対象外です。CIも同じ読み取り専用の検査を実行します。
+自動修正は明示的に `vp run lint:fix`、整形は `vp run format` で実行します。対象はルートのJavaScript・TypeScript・JSON設定と `pnpm-workspace.yaml`、`scripts` と `web-ui` のJavaScript・TypeScript・JSON、`vst-host-server/schemas` の共有JSON Schema、およびComposer作例のJSON譜面です。C++、Markdown、生成物、依存物、および独立した `web-audio` は対象外です。CIも同じ読み取り専用の検査を実行します。
 
 ## Backendの個別buildとtest
 

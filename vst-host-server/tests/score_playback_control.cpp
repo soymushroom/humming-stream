@@ -74,20 +74,21 @@ int main()
     require(!effects.restoreNotes, "paused skip resumes without restoring earlier notes");
     control.acknowledgeNextUnrendered({bars[7].id, "1/2"});
     expect("RevisionConflict", [&] { control.setPlaybackTempo(90, 1); });
-    require(control.setPlaybackTempo(90, 2) == 3, "tempo uses acknowledged unrendered position");
+    require(control.setPlaybackTempo(90, 2) == 2 && control.currentTempo() == 90,
+            "manual tempo updates only the current playback tempo");
     const auto map = stream.getTempoMap();
-    require(map.points.size() == 1 && map.points[0].position.measureId == bars[7].id &&
-            map.points[0].position.beatOffset == "1/2" && map.points[0].bpm == 90, "tempo persisted");
+    require(map.revision == 2 && map.points.empty() && map.defaultBpm == 120,
+            "manual tempo does not persist to the score");
     auto ahead = control.readAhead(2);
-    require(ahead->revision == 3 && ahead->measures[0].id == bars[7].id &&
+    require(ahead->revision == 2 && ahead->measures[0].id == bars[7].id &&
             ahead->measures[1].id == future.inserted[0].id &&
-            ahead->tempoPoints[0].position.beatOffset == "1/2", "bounded snapshot includes edits and tempo");
+            ahead->tempoPoints.empty(), "bounded snapshot is unchanged by manual tempo");
     require(converter.convert(ahead->measures[0].data.notes[0]).back().anchor == MidiAnchor::end,
             "cross-bar note conversion retains end anchor");
     expect("ReadAheadLimitReached", [&] { control.readAhead(129); });
     control.reachedEnd();
     require(control.state() == PlaybackState::WaitingForData, "wait on end");
-    auto add = control.applyScoreBatch({AppendMeasures{{bar}}}, 3);
+    auto add = control.applyScoreBatch({AppendMeasures{{bar}}}, 2);
     require(control.state() == PlaybackState::Playing && control.position()->measureId == add.inserted[0].id,
             "appended data resumes");
     effects = control.stop();
@@ -96,7 +97,7 @@ int main()
     control.skip(SkipDirection::next, 1);
     require(control.state() == PlaybackState::Stopped && control.position()->measureId == bars[1].id,
             "stopped skip");
-    control.applyScoreBatch({AppendMeasures{{bar}}}, 4);
+    control.applyScoreBatch({AppendMeasures{{bar}}}, 3);
     require(control.state() == PlaybackState::Stopped, "stopped append does not start");
 
     ScoreStream heldStream(":memory:", converter.capabilities());

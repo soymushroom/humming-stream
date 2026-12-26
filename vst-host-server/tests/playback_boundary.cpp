@@ -46,12 +46,12 @@ int main()
     // position: 32 samples after onset at 120 BPM is 1/750 quarter note.
     boundary.acknowledgeNextUnrendered({id, "1/750"});
     result = call(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/750" &&
-            boundary.takeScoreChange(), "tempo change is stored at acknowledged boundary");
-    result = call(R"({"type":"setPlaybackTempo","bpm":80,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/750" &&
+            boundary.takeScoreChange(), "tempo change updates runtime state at acknowledged boundary");
+    result = call(R"({"type":"setPlaybackTempo","bpm":80,"expectedRevision":0})");
     require(result["error"]["code"] == "RevisionConflict" && !boundary.takeScoreChange(), "stale tempo rejected");
 
-    TempoTimeline timeline(*stream.readAhead(id, 1), 48000);
+    TempoTimeline timeline(*stream.readAhead(id, 1), 48000, {id, "1/750"}, 60);
     const auto remaining = timeline.samplesForDuration({id, "1/750"}, "1499/750");
     require(remaining == 95936, "new tempo recomputes remaining samples");
     const std::array changes{VoiceRetime{5, 40, static_cast<std::uint64_t>(remaining)}};
@@ -93,7 +93,7 @@ int main()
             "stop delivered");
     require(render.render(notice.state, 512, output, written), "mock stop block");
     result = call(R"({"type":"getPlaybackStatus"})");
-    require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 2, "status visible");
+    require(result["state"] == "Stopped" && static_cast<int>(result["revision"]) == 1, "status visible");
     result = call(R"({"type":"seekPlayback","position":{"measureId":")" + id +
                   R"(","beatOffset":"1/2"}})");
     require(result["error"].isVoid() && boundary.takeNotice(notice) &&
@@ -183,12 +183,12 @@ int main()
     require(detection.takeNotice(notice), "detect start notice");
     detection.reachedEnd();
     require(detection.takeNotice(notice), "detect waiting notice");
-    result = detectionApi.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 && detection.takeScoreChange() &&
+    result = detectionApi.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && detection.takeScoreChange() &&
             !detection.detectAppended(), "tempo notification does not simulate an append");
-    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     const auto appendedId = result["inserted"][0]["id"].toString().toStdString();
-    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
                                      appendedId + R"(","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     const auto insertedId = result["inserted"][0]["id"].toString().toStdString();
     require(detection.takeScoreChange() && detection.detectAppended() && detection.takeNotice(notice) &&

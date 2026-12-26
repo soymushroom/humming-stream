@@ -21,6 +21,27 @@ int main() try
 {
     {
         HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
+        ScoreStream localTempoStream(":memory:", singles.capabilities());
+        const auto measure = localTempoStream.applyScoreBatch({AppendMeasures{{
+            {"4/4",
+             {{"0/1", "1/1", "singleNote", "E1", "normal"},
+              {"3/1", "1/1", "singleNote", "F1", "normal"}},
+             std::vector<TempoChange>{{"0/1", 120.0}, {"2/1", 60.0}}}
+        }}}, 0).inserted.front().id;
+        const ScorePosition origin{measure, "0/1"};
+        const auto read = readContinuousScore(localTempoStream, singles, origin, 1, 48000, "0/1", 1,
+                                              ScoreReadBudget(16));
+        const auto plan = prepareContinuousScore(localTempoStream, read, singles, 1, 0, 96, true);
+        std::vector<std::int64_t> triggerSamples;
+        for (const auto& event : plan.schedule->events())
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                triggerSamples.push_back(event.sample);
+        require(triggerSamples.size() == 2 && triggerSamples[1] - triggerSamples[0] == 96000,
+                "MIDI trigger timing follows measure-local tempo changes inside an appended measure");
+    }
+
+    {
+        HummingbirdMidi singles({5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}});
         ScoreStream shortStream(":memory:", singles.capabilities());
         const auto batch = shortStream.applyScoreBatch({AppendMeasures{{
             {"1/4000", {}}, {"1/4000", {}},
@@ -223,18 +244,17 @@ int main() try
     // The test host joins the callback before acknowledging the exact fence.
     boundary.acknowledgeNextUnrendered({id, "1/750"});
     auto result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 &&
+    require(static_cast<int>(result["revision"]) == 1 &&
             result["position"]["beatOffset"] == "1/750" && boundary.takeScoreChange(),
-            "tempo command notifies worker at fenced position");
+            "tempo command changes runtime state without changing score revision");
     plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-        stream, converter, {id, "1/750"}, 2, 48000, 0, 8, PlanMode::tempoChange));
+        stream, converter, {id, "1/750"}, 2, 48000, 0, 8, PlanMode::tempoChange, "0/1", 60));
     require(handoff.publish(plan), "worker publishes tempo plan");
     std::thread tempo([&] {
         const auto next = handoff.take();
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
-        ok = next.plan && !installScorePlan(renderer, *next.plan, 1, output, written) &&
-             installScorePlan(renderer, *next.plan, 2, output, written) && written == 0;
+        ok = next.plan && installScorePlan(renderer, *next.plan, 1, output, written) && written == 0;
         if (ok) { handoff.release(active); active = next; }
     });
     tempo.join();
@@ -275,13 +295,13 @@ int main() try
     waiting.join();
     require(ok, "held voice survives waiting");
 
-    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"G1","articulation":"normal"}]}]}]})");
-    require(static_cast<int>(result["revision"]) == 3 && boundary.takeScoreChange(), "append notifies worker");
+    result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"G1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(result["revision"]) == 2 && boundary.takeScoreChange(), "append notifies worker");
     const auto newId = result["inserted"][0]["id"].toString().toStdString();
     require(boundary.detectAppended() && boundary.takeNotice(notice) &&
             notice.state == PlaybackState::Playing, "worker resumes appended measure");
     plan = std::make_unique<PreparedScorePlan>(prepareScorePlan(
-        stream, converter, {newId, "0/1"}, 2, 48000, 0, 8, PlanMode::continuation));
+        stream, converter, {newId, "0/1"}, 2, 48000, 0, 8, PlanMode::continuation, "0/1", 60));
     require(handoff.publish(plan), "worker publishes continuation");
     std::int64_t nextOn = -1, nextOff = -1;
     elapsed = 0;
@@ -290,7 +310,7 @@ int main() try
         const auto next = handoff.take();
         std::array<RenderMidiEvent, 16> output{};
         std::size_t written = 0;
-        ok = next.plan && installScorePlan(renderer, *next.plan, 3, output, written);
+        ok = next.plan && installScorePlan(renderer, *next.plan, 2, output, written);
         if (!ok) return;
         handoff.release(active);
         active = next;

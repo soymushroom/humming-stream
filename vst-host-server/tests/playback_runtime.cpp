@@ -208,8 +208,8 @@ void deleteArchivedPlayedMeasure(HummingbirdProfile profile)
         std::vector<TimedMidi> events;
         renderTo(runtime, 24128, elapsed, events);
         McpAdapter mcp(commands);
-        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
-            R"(","measureCount":1}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}}}})");
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+            R"(","measureCount":1}]}}})");
         const auto result = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
         require(static_cast<int>(result["revision"]) == 2 && result["deletedMeasureIds"][0] == juce::String(first),
                 "MCP deletes archived played measure atomically");
@@ -217,17 +217,28 @@ void deleteArchivedPlayedMeasure(HummingbirdProfile profile)
     std::filesystem::remove_all(directory);
 }
 
-void playedDeletionRetimesHeldVoice(HummingbirdProfile profile, bool paused)
+void playedDeletionRetimesHeldVoice(HummingbirdProfile profile, bool paused, bool measureLocalTempo = false)
 {
     profile.playKeyMappings.emplace("noise", 29);
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    const auto added = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
-        {"0/1", "3/1", "playKey", "noise", ""}}}, {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0);
+    MeasureData firstMeasure;
+    firstMeasure.timeSignature = "1/4";
+    firstMeasure.notes = {{"0/1", "3/1", "playKey", "noise", ""}};
+    if (measureLocalTempo)
+        firstMeasure.tempoChanges = std::vector<TempoChange>{{"0/1", 60}};
+    const auto added = stream.applyScoreBatch({AppendMeasures{{
+        firstMeasure, {"1/4", {}}, {"1/4", {}}, {"1/4", {}}}}}, 0);
     const auto first = added.inserted[0].id;
-    stream.updateTempoMap(120, {{{first, "0/1"}, 60}}, {}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
     auto& commands = runtime.commands();
+    if (!measureLocalTempo)
+    {
+        const auto tempo = commands.executeJson(
+            R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"3/1","kind":"playKey","notation":"noise"}],"tempoChanges":[{"beatOffset":"0/1","bpm":60}]}]}]})");
+        require(static_cast<int>(tempo["revision"]) == 2, "attach a local tempo event before playback");
+    }
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
                                  R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start played held voice");
     std::uint64_t elapsed = 0;
@@ -235,22 +246,29 @@ void playedDeletionRetimesHeldVoice(HummingbirdProfile profile, bool paused)
     renderTo(runtime, 48128, elapsed, events);
     if (paused)
         require(commands.executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(), "pause held deletion");
-    const auto result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first + R"(","measureCount":1}]})");
-    require(static_cast<int>(result["revision"]) == 3, "delete sounding note source");
+    const auto expectedRevision = measureLocalTempo ? 1 : 2;
+    const auto result = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":)" + std::to_string(expectedRevision) +
+        R"(,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1}]})");
+    require(static_cast<int>(result["revision"]) == expectedRevision + 1, "delete sounding note source");
     if (paused)
         require(commands.executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(), "resume held deletion");
     events.clear();
     elapsed = 0;
-    renderTo(runtime, 48000, elapsed, events);
+    renderTo(runtime, 100000, elapsed, events);
     bool ended = false;
     for (const auto& [sample, event] : events)
     {
         require(!(event.number == 29 && event.message == MidiMessage::noteOn),
                 "deleted sounding note is not retriggered");
         if (event.number == 29 && event.message == MidiMessage::noteOff)
-            ended = sample == 47936;
+        {
+            ended = sample == 95872;
+        }
     }
-    require(ended && runtime.lastError().empty(), "held voice uses inherited tempo for remaining duration");
+    require(ended && runtime.lastError().empty(),
+            "deleting a passed tempo event preserves the actual current tempo for a held voice");
 }
 
 void playedDeletionRejectsHeldConflict(HummingbirdProfile profile, int kind)
@@ -278,24 +296,19 @@ void playedDeletionRejectsHeldConflict(HummingbirdProfile profile, int kind)
     const std::string note = kind == 0 ? R"("kind":"playKey","notation":"noise")" :
         kind == 1 ? R"("kind":"singleNote","notation":"F1")" :
                     R"("kind":"chord","notation":"C","articulation":"strumDown")";
+    const auto tempoChanges = kind == 2
+        ? R"(,"tempoChanges":[{"beatOffset":"0/1","bpm":90}])" : "";
     const auto operations = R"([{"op":"deleteMeasureRange","firstMeasureId":")" + first +
         R"(","measureCount":1},{"op":"replaceMeasureRange","firstMeasureId":")" + future +
-        R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1",)" + note + R"(}]}]}])";
+        R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1",)" + note + R"(}])" +
+        tempoChanges + R"(}]}])";
     juce::var result;
-    if (kind == 2)
-    {
-        McpAdapter mcp(commands);
-        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":{"expectedRevision":1,"operations":)" +
-            operations + R"(,"tempo":{"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-            future + R"(","beatOffset":"0/1"},"bpm":90}],"deletePoints":[]}}}})");
-        result = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
-    }
-    else result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":)" + operations + "}");
+    result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":)" + operations + "}");
     require(result["error"]["code"] == "PlaybackScheduleConflict", "reject deleted source held-key conflict");
-    require(static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+    require(stream.revision() == 1,
             "held conflict leaves revision unchanged");
     require(commands.executeJson(R"({"type":"getMeasure","measureId":")" + first + R"("})")["measure"]["id"] == juce::String(first) &&
-            commands.executeJson(R"({"type":"getTempoMap"})")["points"].getArray()->isEmpty(),
+            stream.getMeasure(future).data.tempoChanges.value_or(std::vector<TempoChange>{}).empty(),
             "held conflict rolls back deletion and tempo changes");
 }
 
@@ -409,9 +422,11 @@ void deleteWaitingAndAppendHeld(HummingbirdProfile profile, bool separate)
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
-        {"0/1", "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
-    stream.updateTempoMap(120, {{{first, "0/1"}, 60}}, {}, 1);
+    MeasureData held;
+    held.timeSignature = "1/4";
+    held.notes = {{"0/1", "3/1", "singleNote", "E1", "normal"}};
+    held.tempoChanges = std::vector<TempoChange>{{"0/1", 60}};
+    const auto first = stream.applyScoreBatch({AppendMeasures{{held}}}, 0).inserted[0].id;
     PlaybackRuntime runtime(stream, {profile, 48000, 0, 4, 64});
     auto& commands = runtime.commands();
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
@@ -424,9 +439,9 @@ void deleteWaitingAndAppendHeld(HummingbirdProfile profile, bool separate)
     eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
                "wait with held note before deletion");
     const auto append = R"({"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1"}]}]})";
-    const auto batch = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
+    const auto batch = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
         R"(","measureCount":1})" + (separate ? "" : "," + std::string(append)) + "]}");
-    require(static_cast<int>(batch["revision"]) == 3 && batch["deletedMeasureIds"][0] == juce::String(first),
+    require(static_cast<int>(batch["revision"]) == 2 && batch["deletedMeasureIds"][0] == juce::String(first),
             "delete and append atomically while waiting");
     std::uint64_t elapsed = 0;
     std::vector<TimedMidi> events;
@@ -434,23 +449,27 @@ void deleteWaitingAndAppendHeld(HummingbirdProfile profile, bool separate)
     {
         renderTo(runtime, 12000, elapsed, events);
         require(events.empty(), "held voice continues after deleting all measures");
-        const auto added = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[)" +
+        const auto added = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[)" +
                                                 std::string(append) + "]}");
-        require(static_cast<int>(added["revision"]) == 4, "append after deleting all");
+        require(static_cast<int>(added["revision"]) == 3, "append after deleting all");
     }
-    renderTo(runtime, 48049, elapsed, events);
+    renderTo(runtime, 100000, elapsed, events);
     bool nextStarted = false, heldEnded = false;
     for (const auto& [sample, event] : events)
     {
         require(!(event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn),
                 "held note is not retriggered after deletion");
         if (event.number == 41 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+        {
             nextStarted = sample == (separate ? 12048 : 48);
+        }
         if (event.number == 40 && event.role == MidiRole::trigger && event.message == MidiMessage::noteOff)
-            heldEnded = sample == 48048;
+        {
+            heldEnded = sample == 96048;
+        }
     }
     require(nextStarted && heldEnded && runtime.lastError().empty(),
-            "same-batch append preserves held voice and applies deleted tempo from the boundary");
+            "same-batch append preserves the held voice at its actual current tempo");
 }
 
 void protectCurrentBoundary(HummingbirdProfile profile)
@@ -678,20 +697,20 @@ void waitingDeletionAtomicMcp(HummingbirdProfile profile)
                "wait before MCP rollback");
     McpAdapter mcp(commands);
     const auto call = [&](const std::string& args) {
-        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreTempoBatch","arguments":)" + args + "}}");
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":)" + args + "}}");
         return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
     };
     const auto stale = call(R"({"expectedRevision":0,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
-                            R"(","measureCount":1}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+                            R"(","measureCount":1}]})");
     require(stale["error"]["code"] == "RevisionConflict", "MCP rejects stale waiting deletion");
     const auto invalid = call(R"({"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
-        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"F1"}]}]}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"0/1","kind":"singleNote","notation":"F1"}]}]}]})");
     require(!invalid["error"].isVoid() &&
             commands.executeJson(R"({"type":"getMeasure","measureId":")" + first + R"("})")["measure"]["id"] == juce::String(first) &&
-            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            stream.revision() == 1,
             "invalid combined deletion rolls back score and tempo");
     const auto valid = call(R"({"expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
-        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}],"tempo":{"defaultBpm":120,"upsertPoints":[],"deletePoints":[]}})");
+        R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
     require(static_cast<int>(valid["revision"]) == 2 && valid["deletedMeasureIds"][0] == juce::String(first),
             "MCP commits waiting deletion and append together");
     eventually([&] { return processedRender(runtime, 512, output, written, consumed) && consumed; },
@@ -776,7 +795,7 @@ void waitingDeletionRejectsHeldConflict(HummingbirdProfile profile)
     const auto result = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
         R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"E1"}]}]}]})");
     require(result["error"]["code"] == "PlaybackScheduleConflict" &&
-            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+            stream.revision() == 1,
             "deletion cannot commit a retrigger conflicting with the sounding note");
     const auto valid = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" + first +
         R"(","measureCount":1},{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"2/1","duration":"1/1","kind":"singleNote","notation":"E1"}]}]}]})");
@@ -824,7 +843,7 @@ void pausedWaitingRejectsHeldConflict(HummingbirdProfile profile, bool keepTail)
     require(append("E1", "0/1")["error"]["code"] == "PlaybackScheduleConflict",
             "paused empty waiting rejects a held trigger collision");
     require(append("F1", "4801/2400")["error"]["code"] == "PlaybackScheduleConflict" &&
-            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 2,
+            static_cast<int>(commands.executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 2,
             "paused empty waiting rejects a selection before the held trigger ends");
     require(static_cast<int>(append("F1", "1001/500")["revision"]) == 3,
             "paused empty waiting accepts a selection at the held end");
@@ -867,7 +886,7 @@ void pausedWaitingProtectsCurrentAfterDeletion(HummingbirdProfile profile)
     const auto rejected = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"deleteMeasureRange","firstMeasureId":")" +
         measures[1].id + R"(","measureCount":1}]})");
     require(rejected["error"]["code"] == "PlaybackConflict" &&
-            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == 2 &&
+            static_cast<int>(commands.executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 2 &&
             commands.executeJson(R"({"type":"getMeasure","measureId":")" + measures[1].id + R"("})")["measure"]["id"] == juce::String(measures[1].id),
             "paused waiting protects the remaining current measure");
     const auto after = commands.executeJson(R"({"type":"getPlaybackStatus"})");
@@ -909,24 +928,22 @@ void waitingDeletionRejectsHeldPreparationConflict(HummingbirdProfile profile, b
         ? R"("kind":"chord","notation":"C","articulation":"strumDown")"
         : R"("kind":"singleNote","notation":"F1")";
     const auto attempt = [&](const char* offset) {
-        return commands.executeJson(std::string(shape ? R"({"type":"applyScoreTempoBatch","expectedRevision":)" :
-                                                       R"({"type":"applyScoreBatch","expectedRevision":)") +
+        const auto command = R"({"type":"applyScoreBatch","expectedRevision":)" +
             std::string(separate ? "2" : "1") + R"(,"operations":[)" + (separate ? "" : deletion + ",") +
             R"({"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":")" +
-            offset + R"(","duration":"1/1",)" + note + R"(}]}]}])" +
-            (shape ? R"(,"tempo":{"defaultBpm":60,"upsertPoints":[],"deletePoints":[]}})" : "}"));
+            offset + R"(","duration":"1/1",)" + note + R"(}]}]}]})";
+        return commands.executeJson(command);
     };
     const auto rejected = attempt(shape ? "4001/2000" : "4801/2400");
     require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
-            static_cast<int>(commands.executeJson(R"({"type":"getTempoMap"})")["revision"]) == (separate ? 2 : 1) &&
-            (!shape || static_cast<double>(commands.executeJson(R"({"type":"getTempoMap"})")["defaultBpm"]) == 120),
+            static_cast<int>(commands.executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == (separate ? 2 : 1),
             "held trigger rejects overlapping selection or shape before its end");
-    const auto valid = attempt(shape ? "2001/1000" : "1001/500");
+    const auto valid = attempt(shape ? "2002/1000" : "1001/500");
     require(static_cast<int>(valid["revision"]) == (separate ? 3 : 2),
             "selection or shape at the held end is accepted");
     std::uint64_t elapsed = 0;
     std::vector<TimedMidi> events;
-    const std::uint64_t heldEnd = shape ? 96000 : 48000;
+    const std::uint64_t heldEnd = 48000;
     renderTo(runtime, heldEnd + 49, elapsed, events);
     bool ended = false, prepared = false;
     for (const auto& [sample, event] : events)
@@ -961,7 +978,7 @@ void privatePlayKey(HummingbirdProfile profile)
     const auto id = added["inserted"][0]["id"].toString().toStdString();
     const auto rejected = call("applyScoreBatch", R"({"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"2/1","kind":"playKey","notation":"noise"},{"beatOffset":"1/1","duration":"1/1","kind":"playKey","notation":"noise"}]}]}]})");
     require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
-            static_cast<int>(call("getTempoMap", "{}")["revision"]) == 1,
+            static_cast<int>(call("getPlaybackStatus", "{}")["revision"]) == 1,
             "overlapping Play Key MIDI is rejected atomically");
     const auto simultaneous = call("applyScoreBatch", R"({"expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"noise"},{"beatOffset":"0/1","duration":"1/1","kind":"playKey","notation":"otherNoise"}]}]}]})");
     require(static_cast<int>(simultaneous["revision"]) == 2,
@@ -1045,9 +1062,6 @@ void releasedChordPlayback(bool minimal = false)
         R"({"expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[)" + first +
         (minimal ? "" : rest) + "]}]}");
     require(static_cast<int>(added["revision"]) == 1, "released chord score is accepted");
-    if (!minimal)
-        require(static_cast<int>(call("updateTempoMap", R"({"expectedRevision":1,"defaultBpm":120,"upsertPoints":[],"deletePoints":[]})")["revision"]) == 2,
-                "released chord score tempo is accepted");
     const auto id = added["inserted"][0]["id"].toString().toStdString();
     require(call("startPlayback", R"({"position":{"measureId":")" + id +
                  R"(","beatOffset":"0/1"}})")["error"].isVoid(), "released chord start is accepted");
@@ -1079,6 +1093,167 @@ void renderTo(PlaybackRuntime& runtime, std::uint64_t target, std::uint64_t& ela
         for (std::size_t i = 0; i < written; ++i)
             events.emplace_back(elapsed + output[i].sampleOffset, output[i]);
         elapsed += consumed;
+    }
+}
+
+void currentTempoIsRuntimeState(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData earlier;
+        earlier.timeSignature = "4/4";
+        earlier.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        MeasureData later;
+        later.timeSignature = "4/4";
+        later.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{earlier, later}}}, 0);
+
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const auto start = runtime.commands().executeJson(
+            R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[1].id +
+            R"(","beatOffset":"0/1"}})");
+        require(start["error"].isVoid(), "start at a later measure without replaying earlier tempo");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 26000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 24000,
+                "a fresh host starts at 120 BPM instead of reconstructing a passed tempo event");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData slower;
+        slower.timeSignature = "4/4";
+        slower.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        MeasureData closeNotes;
+        closeNotes.timeSignature = "4/4";
+        closeNotes.tempoChanges = std::vector<TempoChange>{{"0/1", 90}};
+        closeNotes.notes = {
+            {"1/1000", "1/4", "singleNote", "E1", "normal"},
+            {"1/375", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{slower, closeNotes}}}, 0);
+        require(added.revision == 1, "a score that is safe at its recorded tempo can be saved");
+
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        const auto start = runtime.commands().executeJson(
+            R"({"type":"startPlayback","position":{"measureId":")" + added.inserted[1].id +
+            R"(","beatOffset":"1/1000"}})");
+        if (start["error"].isVoid())
+        {
+            juce::var status;
+            eventually([&] {
+                status = runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})");
+                return !status["lastError"].isVoid();
+            }, "relocation at the actual 120 BPM reports its schedule conflict");
+            require(status["lastError"]["code"] == "PlaybackScheduleConflict" &&
+                    status["state"] == "Stopped",
+                    "a conflicting relocation is rejected without invalidating the saved score");
+        }
+        else
+            require(start["error"]["code"] == "PlaybackScheduleConflict",
+                    "a conflicting relocation is rejected at its public operation boundary");
+
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        processedRender(runtime, 128, output, written, consumed);
+        require(written == 0 && stream.revision() == 1 &&
+                stream.getMeasure(added.inserted[1].id).data.notes.size() == 2,
+                "failed relocation emits no MIDI and leaves the schedulable score intact");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData measure;
+        measure.timeSignature = "4/4";
+        measure.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto id = stream.applyScoreBatch({AppendMeasures{{measure}}}, 0).inserted[0].id;
+        {
+            PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+            auto& commands = runtime.commands();
+            require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+                R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start before manual tempo change");
+            const auto changed = commands.executeJson(
+                R"({"type":"setPlaybackTempo","bpm":100,"expectedRevision":1})");
+            const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+            require(static_cast<int>(changed["revision"]) == 1 &&
+                    static_cast<int>(status["revision"]) == 1 &&
+                    stream.getMeasure(id).data.tempoChanges.value_or(std::vector<TempoChange>{}).empty(),
+                    "manual tempo changes runtime state without changing the saved score or revision");
+            std::uint64_t elapsed = 0;
+            std::vector<TimedMidi> events;
+            renderTo(runtime, 50000, elapsed, events);
+            std::vector<std::uint64_t> onsets;
+            for (const auto& [sample, event] : events)
+                if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                    onsets.push_back(sample);
+            require(onsets.size() >= 2 && onsets[1] - onsets[0] == 28800,
+                    "manual tempo controls subsequent note timing");
+        }
+        PlaybackRuntime restarted(stream, {profile, 48000, 0, 1, 64});
+        require(restarted.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + id +
+            R"(","beatOffset":"0/1"}})")["error"].isVoid(), "restart host with unchanged score");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(restarted, 26000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 24000,
+                "manual tempo resets to 120 BPM when a new host starts");
+    }
+
+    {
+        ScoreStream stream(":memory:", converter.capabilities());
+        MeasureData eventMeasure;
+        eventMeasure.timeSignature = "4/4";
+        eventMeasure.tempoChanges = std::vector<TempoChange>{{"1/1", 90}};
+        eventMeasure.notes = {{"0/1", "1/4", "singleNote", "E1", "normal"}};
+        MeasureData later;
+        later.timeSignature = "4/4";
+        later.notes = {
+            {"0/1", "1/4", "singleNote", "E1", "normal"},
+            {"1/1", "1/4", "singleNote", "F1", "normal"}};
+        const auto added = stream.applyScoreBatch({AppendMeasures{{eventMeasure, later}}}, 0);
+        PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 64});
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                    added.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "start before an upcoming tempo event");
+        std::uint64_t elapsed = 0;
+        std::vector<TimedMidi> events;
+        renderTo(runtime, 48000, elapsed, events);
+        require(runtime.commands().executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+                "stop after encountering the tempo event");
+        std::array<RenderMidiEvent, 16> output{};
+        std::size_t written = 0;
+        std::uint32_t consumed = 0;
+        eventually([&] {
+            return processedRender(runtime, 128, output, written, consumed) && runtime.shutdownReady();
+        }, "settle stop after encountering the tempo event");
+        require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
+                    added.inserted[1].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+                "re-enter an unspecified measure after stopping");
+        elapsed = 0;
+        events.clear();
+        renderTo(runtime, 33000, elapsed, events);
+        std::vector<std::uint64_t> onsets;
+        for (const auto& [sample, event] : events)
+            if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn)
+                onsets.push_back(sample);
+        const auto diagnostic = "stopping and re-entering retains an encountered 90 BPM event (" +
+                                std::to_string(onsets.size()) + " onsets, interval " +
+                                (onsets.size() >= 2 ? std::to_string(onsets[1] - onsets[0]) : "n/a") + ")";
+        require(onsets.size() >= 2 && onsets[1] - onsets[0] == 32000, diagnostic.c_str());
     }
 }
 
@@ -1646,9 +1821,9 @@ void racesAndShutdown(const HummingbirdProfile& profile)
         });
         go.store(true, std::memory_order_release);
         first.join(); second.join();
-        require((static_cast<int>(a["revision"]) == 2 && b["error"]["code"] == "RevisionConflict") ||
-                (static_cast<int>(b["revision"]) == 2 && a["error"]["code"] == "RevisionConflict"),
-                "concurrent commands serialize and reject stale write");
+        require(static_cast<int>(a["revision"]) == 1 && static_cast<int>(b["revision"]) == 1 &&
+                a["error"].isVoid() && b["error"].isVoid(),
+                "concurrent runtime tempo commands do not create stale score writes");
         require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop during replan");
         eventually([&] { return runtime.lastError().empty() &&
                                api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Stopped"; },
@@ -1681,6 +1856,39 @@ void racesAndShutdown(const HummingbirdProfile& profile)
     }
 }
 
+void multiMeasureRepairIsAtomic(const HummingbirdProfile& profile)
+{
+    ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
+    McpAdapter mcp(candidate.commands());
+    const auto call = [&](const std::string& name, const std::string& args) {
+        const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":")" +
+                                             name + R"(","arguments":)" + args + "}}");
+        return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
+    };
+    const auto initial = call("applyScoreBatch", R"({"expectedRevision":0,"memo":"original","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(initial["revision"]) == 1, "MCP accepts separated boundary notes");
+    require(call("stopPlayback", "{}")["error"].isVoid(), "stop initial append before editing the score");
+    const auto first = initial["inserted"][0]["id"].toString().toStdString();
+    const auto second = initial["inserted"][1]["id"].toString().toStdString();
+    const auto rejected = call("applyScoreBatch",
+        R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
+    const auto serialized = juce::JSON::toString(rejected);
+    const auto current = call("getPlaybackStatus", "{}");
+    const auto saved = call("getMeasure", R"({"measureId":")" + first + R"("})");
+    const bool rejectionIsAtomic = rejected["error"]["code"] == "PlaybackScheduleConflict" &&
+        juce::String(serialized).contains(first) && juce::String(serialized).contains(second) &&
+        static_cast<int>(current["revision"]) == 1 && saved["measure"]["memo"] == "original";
+    require(rejectionIsAtomic,
+            "score conflict across read-ahead boundary rolls back and identifies saved measures");
+    const auto repair = call("applyScoreBatch",
+        R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + first +
+        R"(","measureCount":2,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    const bool repairSucceeded = static_cast<int>(repair["revision"]) == 2 &&
+        static_cast<int>(call("getPlaybackStatus", "{}")["revision"]) == 2;
+    require(repairSucceeded, "multi-measure repair validates the final candidate atomically");
+}
+
 void serverInjection(const HummingbirdProfile& profile)
 {
     {
@@ -1699,7 +1907,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 static_cast<int>(details[1]["requiredIntervalSamples"]) == 48 &&
                 static_cast<int>(details[1]["actualIntervalSamples"]) == 24 &&
                 candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
-                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 0,
                 "MCP rejects conflicting selection sequences without saving score, memo or revision");
     }
     {
@@ -1727,7 +1935,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 std::string(duration) + R"(","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]}}})");
             const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
             require(payload["error"]["code"] == "PlaybackLimitReached" &&
-                    static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0 &&
+                    static_cast<int>(candidate.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 0 &&
                     candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
                     "MCP rejects an unrepresentably long overlapping note without committing");
         }
@@ -1785,33 +1993,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 payload["error"]["details"][0]["measureId"].isVoid(),
                 "unsupported unsaved notation is classified without exposing a provisional ID");
     }
-    {
-        ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
-        McpAdapter mcp(candidate.commands());
-        const auto call = [&](const std::string& name, const std::string& args) {
-            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":")" +
-                                                 name + R"(","arguments":)" + args + "}}");
-            return juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
-        };
-        const auto initial = call("applyScoreBatch", R"({"expectedRevision":0,"memo":"original","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-        require(static_cast<int>(initial["revision"]) == 1, "MCP accepts separated boundary notes");
-        const auto first = initial["inserted"][0]["id"].toString().toStdString();
-        const auto second = initial["inserted"][1]["id"].toString().toStdString();
-        require(call("stopPlayback", "{}")["error"].isVoid(), "stop before tempo edit");
-        const auto rejected = call("updateTempoMap", R"({"expectedRevision":1,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})");
-        const auto details = rejected["error"]["details"];
-        require(rejected["error"]["code"] == "PlaybackScheduleConflict" &&
-                details[0]["measureId"] == juce::String(first) && details[1]["measureId"] == juce::String(second) &&
-                static_cast<int>(call("getTempoMap", "{}")["revision"]) == 1 &&
-                call("getMeasure", R"({"measureId":")" + first + R"("})")["measure"]["memo"] == "original",
-                "tempo conflict across read-ahead boundary rolls back and identifies saved measures");
-        const auto repair = call("applyScoreTempoBatch",
-            R"({"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + second +
-            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}],"tempo":{"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]}})");
-        require(static_cast<int>(repair["revision"]) == 2 &&
-                static_cast<int>(call("getTempoMap", "{}")["defaultBpm"]) == 1000,
-                "combined score and tempo edit validates the final candidate atomically");
-    }
+    multiMeasureRepairIsAtomic(profile);
     {
         ServerComposition candidate(":memory:", PlaybackRuntimeOptions{profile, 48000, 96, 1, 32});
         McpAdapter mcp(candidate.commands());
@@ -1824,7 +2006,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 failure["error"]["details"][0]["measureId"] == id &&
                 failure["error"]["details"][1]["measureId"].isVoid() &&
                 static_cast<int>(failure["error"]["details"][1]["operationIndex"]) == 0 &&
-                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1,
                 "same-key conflict across windows identifies persisted and unsaved measures");
     }
     {
@@ -1839,7 +2021,7 @@ void serverInjection(const HummingbirdProfile& profile)
         require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
                 failure["error"]["details"][0]["measureId"].isVoid() &&
                 failure["error"]["details"][1]["measureId"] == juce::String(id) &&
-                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1,
                 "insertion checks the existing following measure and rolls back");
     }
     {
@@ -1859,7 +2041,7 @@ void serverInjection(const HummingbirdProfile& profile)
         const auto payload = juce::JSON::parse(result["content"][0]["text"].toString());
         require(payload["error"]["code"] == "PlaybackScheduleConflict" &&
                 payload["error"]["details"][0]["measureId"] == juce::String(initial.inserted[0].id) &&
-                static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                static_cast<int>(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                 runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" +
                     initial.inserted[0].id + R"("})")["measure"]["notes"].getArray()->size() == 2,
                 "changed profile revalidates existing score without rewriting it");
@@ -1902,7 +2084,7 @@ void serverInjection(const HummingbirdProfile& profile)
         const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"setPlaybackTempo","arguments":{"expectedRevision":1,"bpm":1000}}})");
         const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
         require(payload["error"]["code"] == "PlaybackScheduleConflict" &&
-                static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+                static_cast<int>(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1,
                 "live tempo change rejects a future-window conflict");
     }
     {
@@ -1914,7 +2096,7 @@ void serverInjection(const HummingbirdProfile& profile)
         const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
         require(payload["error"]["code"] == "ReadAheadLimitReached" &&
                 candidate.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
-                static_cast<int>(candidate.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                static_cast<int>(candidate.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 0,
                 "candidate read capacity failure rolls back the batch");
     }
     {
@@ -1948,10 +2130,12 @@ void serverInjection(const HummingbirdProfile& profile)
             require(fs::remove(archived), "remove synthetic archive segment");
             PlaybackRuntime runtime(existing, {profile, 48000, 96, 1, 32});
             McpAdapter mcp(runtime.commands());
-            const auto response = mcp.handleLine(R"({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"updateTempoMap","arguments":{"expectedRevision":1,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}}})");
+            const auto response = mcp.handleLine(
+                R"({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"applyScoreBatch","arguments":{"expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+                initial.inserted[0].id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":90}]}]}]}}})");
             const auto payload = juce::JSON::parse(juce::JSON::parse(*response)["result"]["content"][0]["text"].toString());
             require(payload["error"]["code"] == "StorageError" &&
-                    static_cast<int>(runtime.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                    static_cast<int>(runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                     runtime.commands().executeJson(R"({"type":"getMeasure","measureId":")" +
                         initial.inserted[1].id + R"("})")["measure"]["id"] == juce::String(initial.inserted[1].id),
                     "archive read failure rejects tempo write and preserves readable data");
@@ -1995,21 +2179,24 @@ void serverInjection(const HummingbirdProfile& profile)
         const auto failure = call(R"({"type":"applyScoreBatch","expectedRevision":0,"memo":"rollback","operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"2/1","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"E1","articulation":"normal"}]}]}]})");
         require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
                 failure["error"]["details"].getArray()->size() == 2 &&
-                static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 0,
+                static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 0,
                 "websocket rejects same-key conflict without committing");
         const auto initial = call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"399/100","duration":"1/100","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
         require(static_cast<int>(initial["revision"]) == 1, "websocket accepts separated boundary notes");
+        const auto firstId = initial["inserted"][0]["id"].toString().toStdString();
         const auto id = initial["inserted"][1]["id"].toString().toStdString();
-        require(call(R"({"type":"stopPlayback"})")["error"].isVoid(), "websocket stop before tempo edit");
-        require(call(R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "RevisionConflict",
+        require(call(R"({"type":"stopPlayback"})")["error"].isVoid(), "websocket stop before score edit");
+        const auto firstMeasureEdit = R"({"op":"replaceMeasureRange","firstMeasureId":")" + firstId +
+            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]}]})";
+        require(call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[)" + firstMeasureEdit + "]}")["error"]["code"] == "RevisionConflict",
                 "websocket rejects stale revision");
-        require(call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "PlaybackScheduleConflict" &&
-                static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1,
-                "websocket rejects boundary tempo conflict without committing");
-        const auto repaired = call(R"({"type":"applyScoreTempoBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" + id +
-            R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}],"tempo":{"defaultBpm":1000,"upsertPoints":[],"deletePoints":[]}})");
+        require(call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[)" + firstMeasureEdit + "]}")["error"]["code"] == "PlaybackScheduleConflict" &&
+                static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 1,
+                "websocket rejects boundary score conflict without committing");
+        const auto repaired = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+            firstId + R"(","measureCount":2,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"3999/1000","duration":"1/1000","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"4/4","notes":[{"beatOffset":"1/2","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
         require(static_cast<int>(repaired["revision"]) == 2,
-                "websocket commits simultaneous score and tempo repair");
+                "websocket commits the multi-measure repair");
         client.stop();
         server.stop();
         ix::uninitNetSystem();
@@ -2056,8 +2243,7 @@ void serverInjection(const HummingbirdProfile& profile)
             ServerComposition noProfile(":memory:");
             withSocket(noProfile.commands(), [&](const auto& call) {
                 require(call(R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})")["error"]["code"] == "PlaybackUnavailable" &&
-                        call(R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "PlaybackUnavailable" &&
-                        static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 0 &&
+                        static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 0 &&
                         call(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty(),
                         "websocket preserves readable score when the profile is unavailable");
             });
@@ -2075,7 +2261,7 @@ void serverInjection(const HummingbirdProfile& profile)
                 const auto failure = call(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
                 require(failure["error"]["code"] == "PlaybackScheduleConflict" &&
                         failure["error"]["details"][0]["measureId"] == juce::String(initial.inserted[0].id) &&
-                        static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                        static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                         call(R"({"type":"getMeasure","measureId":")" + initial.inserted[0].id + R"("})")["measure"]["notes"][1]["beatOffset"] == "1/10",
                         "websocket revalidates existing data against a changed profile without modifying it");
             });
@@ -2094,8 +2280,11 @@ void serverInjection(const HummingbirdProfile& profile)
                 require(fs::remove(fs::directory_iterator(dir)->path()), "remove synthetic websocket archive segment");
                 PlaybackRuntime runtime(existing, {profile, 48000, 96, 1, 32});
                 withSocket(runtime.commands(), [&](const auto& call) {
-                    require(call(R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]})")["error"]["code"] == "StorageError" &&
-                            static_cast<int>(call(R"({"type":"getTempoMap"})")["revision"]) == 1 &&
+                    const auto failedWrite = call(
+                        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+                        initial.inserted[0].id + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":90}]}]}]})");
+                    require(failedWrite["error"]["code"] == "StorageError" &&
+                            static_cast<int>(call(R"({"type":"getPlaybackStatus"})")["revision"]) == 1 &&
                             call(R"({"type":"getMeasure","measureId":")" + initial.inserted[1].id + R"("})")["measure"]["id"] == juce::String(initial.inserted[1].id),
                             "websocket rejects writes on archive read failure while preserving readable data");
                 });
@@ -2132,13 +2321,8 @@ void serverInjection(const HummingbirdProfile& profile)
     const auto failure = juce::JSON::parse(wrapper["content"][0]["text"].toString());
     require(static_cast<bool>(wrapper["isError"]) && failure["error"]["code"] == "PlaybackUnavailable" &&
             ordinary.commands().executeJson(R"({"type":"listMeasures","limit":10})")["measures"].getArray()->isEmpty() &&
-            static_cast<int>(ordinary.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
+            static_cast<int>(ordinary.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 0,
             "MCP rejects writes without a profile and preserves readable score and revision");
-    const auto rejectedTempo = ordinaryMcp.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"updateTempoMap","arguments":{"expectedRevision":0,"defaultBpm":90,"upsertPoints":[],"deletePoints":[]}}})");
-    const auto tempoFailure = juce::JSON::parse(juce::JSON::parse(*rejectedTempo)["result"]["content"][0]["text"].toString());
-    require(tempoFailure["error"]["code"] == "PlaybackUnavailable" &&
-            static_cast<int>(ordinary.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 0,
-            "MCP rejects tempo writes without a profile");
 }
 
 void initialAppendPlayback(const HummingbirdProfile& profile)
@@ -2179,8 +2363,9 @@ void initialAppendSkipsStoredScore(const HummingbirdProfile& profile)
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 2, 16});
     auto& commands = runtime.commands();
     const auto tempo = commands.executeJson(
-        R"({"type":"updateTempoMap","defaultBpm":90,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
-    require(static_cast<int>(tempo["revision"]) == 2, "initial tempo edit is accepted without a playback position");
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        stored + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"12/1","kind":"singleNote","notation":"E1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"0/1","bpm":90}]}]}]})");
+    require(static_cast<int>(tempo["revision"]) == 2, "initial measure-tempo edit is accepted without a playback position");
     std::this_thread::sleep_for(30ms);
     const auto waiting = commands.executeJson(R"({"type":"getPlaybackStatus"})");
     require(waiting["state"] == "WaitingForData" && waiting["position"].isVoid() &&
@@ -2401,32 +2586,26 @@ void targetProfileScheduling()
             notation + R"(","articulation":"normal"}]}]}]})");
         require(!rejected["error"].isVoid(), "out-of-range Normal Key label is rejected");
     }
-    require(static_cast<int>(server.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
+    require(static_cast<int>(server.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 1,
             "rejected boundary writes do not advance revision");
     const auto fallback = ServerComposition(":memory:").commands().executeJson(R"({"type":"getNotationCapabilities"})");
     require(fallback["singleNotes"].isArray() && fallback["singleNotes"].getArray()->isEmpty() &&
             fallback["singleNoteRange"].isVoid(), "fallback does not advertise profile-only pitches");
 
     ServerComposition spacedChords(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 16});
-    require(spacedChords.commands().executeJson(
-                R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":180,"upsertPoints":[],"deletePoints":[]})")["error"].isVoid(),
-            "set tempo for the selection-gap boundary");
     const auto spaced = spacedChords.commands().executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/16","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}]}]}]})");
-    require(spaced["error"].isVoid() && static_cast<int>(spaced["revision"]) == 2,
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/16","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}],"tempoChanges":[{"beatOffset":"0/1","bpm":180}]}]}]})");
+    require(spaced["error"].isVoid() && static_cast<int>(spaced["revision"]) == 1,
             "a 20.83 ms chord-selection spacing is valid with the 10 ms profile gap");
 
     ServerComposition overlappingChords(":memory:", PlaybackRuntimeOptions{profile, 48000, 4800, 2, 16});
-    require(overlappingChords.commands().executeJson(
-                R"({"type":"updateTempoMap","expectedRevision":0,"defaultBpm":180,"upsertPoints":[],"deletePoints":[]})")["error"].isVoid(),
-            "set tempo for the overlapping selection case");
     const auto overlap = overlappingChords.commands().executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/32","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}]}]}]})");
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"0/1","duration":"1/64","kind":"chord","notation":"C","articulation":"strumDown"},{"beatOffset":"1/32","duration":"1/64","kind":"chord","notation":"G","articulation":"strumDown"}]}]}]})");
     require(overlap["error"]["code"] == "PlaybackScheduleConflict" &&
             static_cast<int>(overlap["error"]["details"][1]["requiredIntervalSamples"]) == 960 &&
-            static_cast<int>(overlap["error"]["details"][1]["actualIntervalSamples"]) == 500 &&
-            static_cast<int>(overlappingChords.commands().executeJson(R"({"type":"getTempoMap"})")["revision"]) == 1,
-            "a 10.42 ms chord-selection spacing remains a conflict without committing");
+            static_cast<int>(overlap["error"]["details"][1]["actualIntervalSamples"]) == 750 &&
+            static_cast<int>(overlappingChords.commands().executeJson(R"({"type":"getPlaybackStatus"})")["revision"]) == 0,
+            "a 15.63 ms chord-selection spacing remains a conflict without committing");
 }
 
 void chordStartPreparation()
@@ -2479,7 +2658,7 @@ void stoppedTempoPlayback()
         const auto changed = api.executeJson(
             std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
             R"(,"expectedRevision":1})");
-        require(static_cast<int>(changed["revision"]) == 2, "apply stopped tempo");
+        require(static_cast<int>(changed["revision"]) == 1, "apply stopped tempo without a score write");
         require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
                 "start after stopped tempo edit");
@@ -2487,6 +2666,7 @@ void stoppedTempoPlayback()
         std::size_t written = 0;
         std::uint32_t consumed = 0;
         int noteOns = 0, noteOffs = 0;
+        std::uint64_t rendered = 0;
         eventually([&] {
             if (!processedRender(runtime, 512, output, written, consumed))
                 return !runtime.lastError().empty();
@@ -2505,11 +2685,13 @@ void stoppedTempoPlayback()
     }
 
     ScoreStream stream(":memory:", converter.capabilities());
+    MeasureData opening;
+    opening.timeSignature = "4/4";
+    opening.tempoChanges = std::vector<TempoChange>{{"0/1", 140}};
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
-        {"4/4", {}},
+        opening,
         {"4/4", {{"2/1", "2/1", "singleNote", "A3", "normal"}}},
         {"4/4", {{"0/1", "1/1", "singleNote", "A3", "normal"}}}}}}, 0);
-    stream.updateTempoMap(140, {}, {}, 1);
     const auto plan = prepareScorePlan(stream, converter, {batch.inserted[0].id, "0/1"},
                                        3, 48000, 4800, 64, PlanMode::startOrSeek);
     RealtimeMidi renderer;
@@ -2542,9 +2724,10 @@ void stoppedTempoDensePlayback()
         PlaybackRuntime runtime(stream, {profile, 48000, 4800, 2, 64});
         auto& api = runtime.commands();
         require(api.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(), "stop before dense tempo edit");
-        require(static_cast<int>(api.executeJson(
+        const auto tempoResult = api.executeJson(
             std::string(R"({"type":"setPlaybackTempo","bpm":)") + std::to_string(bpm) +
-            R"(,"expectedRevision":1})")["revision"]) == 2, "apply dense tempo while stopped");
+            R"(,"expectedRevision":1})");
+        require(static_cast<int>(tempoResult["revision"]) == 1, "apply dense tempo while stopped");
         require(api.executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
                                 batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(),
                 "start dense score after tempo edit");
@@ -2573,10 +2756,13 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
     const auto profile = loadHummingbirdProfile(HUMMINGBIRD_PROFILE_PATH);
     const HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
+    MeasureData opening;
+    opening.timeSignature = "1/4";
+    opening.notes = {
         {"0/1", "1/4", "singleNote", "E3", "normal"},
-        {"1/4", "1/4", "singleNote", "F3", "normal"}}}}}}, 0).inserted[0].id;
-    stream.updateTempoMap(140, {}, {}, 1);
+        {"1/4", "1/4", "singleNote", "F3", "normal"}};
+    opening.tempoChanges = std::vector<TempoChange>{{"0/1", 140}};
+    const auto first = stream.applyScoreBatch({AppendMeasures{{opening}}}, 0).inserted[0].id;
     PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
         first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start dense live tempo test");
@@ -2585,9 +2771,9 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
     std::uint32_t consumed = 0;
     eventually([&] { return processedRender(runtime, 7680, output, written, consumed); },
                "render to dense live tempo boundary");
-    require(consumed == 7680, "dense live edit is at beat 7/50");
+    require(consumed == 7680, "dense live edit is at beat 3/25");
     const auto changed = runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":2})");
+        R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":1})");
     require(changed["error"].isVoid() && changed["position"]["beatOffset"] == "7/50",
             "apply dense live tempo at the next unrendered position");
     if (repeatDuringPreparation)
@@ -2596,7 +2782,7 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                    "render part of dense live preparation");
         require(consumed == 128, "advance dense live preparation");
         const auto repeated = runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})");
+            R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":1})");
         require(repeated["error"].isVoid() && repeated["position"]["beatOffset"] == "7/50",
                 "repeated preparation edit preserves the accepted score position");
     }
@@ -2610,15 +2796,19 @@ void denseLiveTempoPlayback(bool repeatDuringPreparation = false)
                 {
                     if (output[i].message == MidiMessage::noteOn)
                     {
-                        require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
+                        const auto expected = repeatDuringPreparation ? 2272 : 2400;
+                        require(rendered + output[i].sampleOffset == expected,
                                 "next trigger keeps the full 50 ms selection lead");
                         ++noteOns;
                     }
                     if (output[i].message == MidiMessage::noteOff)
                     {
                         if (!noteOffs)
-                            require(rendered + output[i].sampleOffset == (repeatDuringPreparation ? 2272 : 2400),
+                        {
+                            const auto expected = repeatDuringPreparation ? 2272 : 2400;
+                            require(rendered + output[i].sampleOffset == expected,
                                     "held note gains only the missing 640 preparation samples");
+                        }
                         ++noteOffs;
                     }
                 }
@@ -2637,10 +2827,10 @@ void fractionalTempoWindows(int tempoChanges = 0)
     const HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
-        {"1/4", {{"0/1", "5/2", "singleNote", "A3", "normal"}}},
-        {"1/4", {}},
-        {"1/4", {{"1/2", "1/2", "singleNote", "A3", "normal"}}}}}}, 0);
-    stream.updateTempoMap(140, {}, {}, 1);
+        {"1/4", {{"0/1", "5/2", "singleNote", "A3", "normal"}}, std::vector<TempoChange>{{"0/1", 140}}},
+        {"1/4", {}, std::vector<TempoChange>{{"0/1", 140}}},
+        {"1/4", {{"1/2", "1/2", "singleNote", "A3", "normal"}}, std::vector<TempoChange>{{"0/1", 140}}},
+        {"1/4", {}}}}}, 0);
     PlaybackRuntime runtime(stream, {profile, 48000, 4800, 1, 64});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
         batch.inserted[0].id + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional windows");
@@ -2658,7 +2848,7 @@ void fractionalTempoWindows(int tempoChanges = 0)
                 ++noteOns;
         require(noteOns == 1, "held note starts once before fractional tempo edit");
         require(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"].isVoid(),
+            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":1})")["error"].isVoid(),
             "apply live tempo across fractional windows");
         if (tempoChanges > 1)
         {
@@ -2666,7 +2856,7 @@ void fractionalTempoWindows(int tempoChanges = 0)
             renderTo(runtime, 40371, elapsed, events);
             require(events.size() == previousEvents, "held voice survives first fractional live edit");
             require(runtime.commands().executeJson(
-                R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":3})")["error"].isVoid(),
+                R"({"type":"setPlaybackTempo","bpm":180,"expectedRevision":1})")["error"].isVoid(),
                 "apply another live tempo while holding the same voice");
         }
     }
@@ -2689,9 +2879,11 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {
-        {"0/1", "5/2", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
-    stream.updateTempoMap(140, {}, {}, 1);
+    MeasureData held;
+    held.timeSignature = "1/4";
+    held.notes = {{"0/1", "5/2", "singleNote", "E1", "normal"}};
+    held.tempoChanges = std::vector<TempoChange>{{"0/1", 140}};
+    const auto first = stream.applyScoreBatch({AppendMeasures{{held}}}, 0).inserted[0].id;
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 32});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
         first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional waiting note");
@@ -2707,10 +2899,10 @@ void fractionalWaitingContinuation(const HummingbirdProfile& profile, bool editW
         require(processedRender(runtime, 1000, output, written, consumed) && written == 0,
                 "held note advances while waiting");
         require(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})")["error"].isVoid(),
+            R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":1})")["error"].isVoid(),
             "apply tempo while waiting with a fractional held endpoint");
     }
-    const auto revision = editWhileWaiting ? "3" : "2";
+    const auto revision = "1";
     const auto onset = editWhileWaiting ? "209/144" : "3/2";
     const auto append =
         std::string(R"({"type":"applyScoreBatch","expectedRevision":)") + revision +
@@ -2840,14 +3032,9 @@ void fractionalContinuousTiming()
         validateScoreSchedule(bpm, next, converter, converter.capabilities(), 48000);
     });
     const auto added = score.executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[{"beatOffset":"0/1","duration":"5/1","kind":"singleNote","notation":"E1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"0/1","bpm":140}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":105}]},{"timeSignature":"1/4","notes":[]},{"timeSignature":"1/4","notes":[{"beatOffset":"1/2","duration":"1/2","kind":"singleNote","notation":"G1","articulation":"normal"}]},{"timeSignature":"1/4","notes":[]}]}]})");
     require(static_cast<int>(added["revision"]) == 1, "append fractional continuous score");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
-    const auto third = added["inserted"][2]["id"].toString().toStdString();
-    const auto tempo = score.executeJson(
-        R"({"type":"updateTempoMap","defaultBpm":140,"upsertPoints":[{"position":{"measureId":")" +
-        third + R"(","beatOffset":"1/2"},"bpm":105}],"deletePoints":[],"expectedRevision":1})");
-    require(static_cast<int>(tempo["revision"]) == 2, "set fractional continuous tempo map");
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 64});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" +
             first + R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start fractional continuous score");
@@ -2961,13 +3148,13 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
         require(runtime.commands().executeJson(R"({"type":"pausePlayback"})")["error"].isVoid(),
                 "pause for repeated tempo changes");
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "first tempo change while paused");
         eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                    "apply first tempo while paused");
         require(written == 0, "paused pending note stays silent");
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})")["revision"]) == 3,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":120})")["revision"]) == 1,
             "second tempo change while paused");
         require(runtime.commands().executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(),
                 "resume after repeated tempo changes");
@@ -2991,23 +3178,21 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
                 "pause before appending tempo");
     if (appendBeforeFlush || appendedTempoBeforeFlush || fractionalTempoBeforeFlush)
     {
+        const auto tempoChange = appendedTempoBeforeFlush || fractionalTempoBeforeFlush
+            ? R"(,"tempoChanges":[{"beatOffset":")" +
+                std::string(fractionalTempoBeforeFlush ? "1/96000" : "0/1") + R"(","bpm":60}])"
+            : "";
         const auto append = runtime.commands().executeJson(
             std::string(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[)") +
             (appendedTempoBeforeFlush || fractionalTempoBeforeFlush ?
              R"({"beatOffset":"1/2","duration":"1/4","kind":"singleNote","notation":"F1","articulation":"normal"})" : "") +
-            R"(]}]}]})");
+            R"(])" + tempoChange + R"(}]}]})");
         require(static_cast<int>(append["revision"]) == 2, "append before rounded tail onset");
         if (appendedTempoBeforeFlush || fractionalTempoBeforeFlush)
         {
             eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                        "prepare appended score while paused");
             require(written == 0, "paused appended score stays silent");
-            const auto next = append["inserted"][0]["id"].toString().toStdString();
-            const auto tempo = runtime.commands().executeJson(
-                R"({"type":"updateTempoMap","expectedRevision":2,"defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                next + R"(","beatOffset":")" + (fractionalTempoBeforeFlush ? "1/96000" : "0/1") +
-                R"("},"bpm":60}],"deletePoints":[]})");
-            require(static_cast<int>(tempo["revision"]) == 3, "set tempo at appended boundary");
             require(runtime.commands().executeJson(R"({"type":"resumePlayback"})")["error"].isVoid(),
                     "resume after appending tempo");
         }
@@ -3026,7 +3211,7 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
     {
         const auto tempo = runtime.commands().executeJson(
             R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})");
-        require(static_cast<int>(tempo["revision"]) == 2, "change tempo before rounded tail onset");
+        require(static_cast<int>(tempo["revision"]) == 1, "change tempo before rounded tail onset");
     }
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                "render rounded tail onset");
@@ -3037,7 +3222,7 @@ void roundedTailOnset(const HummingbirdProfile& profile, RoundedTailCase test = 
             "onset rounded to the tail is not lost");
     if (test == RoundedTailCase::tempoAfterStart)
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "change tempo after pending tail starts");
     eventually([&] { return processedRender(runtime, 3, output, written, consumed) && consumed; },
                "render rounded tail note end");
@@ -3067,14 +3252,17 @@ void preciseTempoPlayback(const HummingbirdProfile& profile, bool maximumPrecisi
     PlaybackRuntime runtime(stream, {profile, 48000, 0, 1, 32});
     auto& commands = runtime.commands();
     const auto added = commands.executeJson(
-        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[]}]}]})");
+        R"({"type":"applyScoreBatch","expectedRevision":0,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":137}]}]}]})");
     require(static_cast<int>(added["revision"]) == 1, "append precise-tempo score");
+    require(commands.executeJson(R"({"type":"stopPlayback"})")["error"].isVoid(),
+            "stop initial append before editing the tempo point");
     const auto first = added["inserted"][0]["id"].toString().toStdString();
-    const auto tempo = commands.executeJson(
-        R"({"type":"updateTempoMap","expectedRevision":1,"defaultBpm":137,"upsertPoints":[{"position":{"measureId":")" +
-        first + R"(","beatOffset":"1/)" + (maximumPrecision ? "1" + std::string(127, '0') :
-                                            "100000000000000000000") +
-        R"("},"bpm":113}],"deletePoints":[]})");
+    const auto tempoRequest =
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"replaceMeasureRange","firstMeasureId":")" +
+        first + R"(","measureCount":1,"replacementMeasures":[{"timeSignature":"1/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":137},{"beatOffset":"1/)" +
+        (maximumPrecision ? "1" + std::string(127, '0') : "100000000000000000000") +
+        R"(","bpm":113}]}]}]})";
+    const auto tempo = commands.executeJson(tempoRequest);
     require(static_cast<int>(tempo["revision"]) == 2, "accept precise tempo point");
     require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
             R"(","beatOffset":"0/1"}})")["error"].isVoid(), "start precise-tempo score");
@@ -3096,7 +3284,7 @@ void preciseTempoPlayback(const HummingbirdProfile& profile, bool maximumPrecisi
     const auto offset = status["position"]["beatOffset"].toString();
     const auto changed = commands.executeJson(
         R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})");
-    require(static_cast<int>(changed["revision"]) == 3 &&
+    require(static_cast<int>(changed["revision"]) == 2 &&
             changed["position"]["beatOffset"] == offset,
             "live tempo change accepts the exact reported position");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
@@ -3144,9 +3332,9 @@ void roundedTailSameKey(const HummingbirdProfile& profile)
     eventually([&] {
         return runtime.commands().executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData";
     }, "reach same-key tail");
-    require(static_cast<int>(runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
-        "retime same-key pending note");
+    const auto tempo = runtime.commands().executeJson(
+        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})");
+    require(static_cast<int>(tempo["revision"]) == 1, "retime same-key pending note");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed) && consumed; },
                "release and start same key at tail");
     require(written == 3 && output[0].role == MidiRole::trigger &&
@@ -3155,7 +3343,7 @@ void roundedTailSameKey(const HummingbirdProfile& profile)
             output[2].role == MidiRole::trigger && output[2].message == MidiMessage::noteOn &&
             output[2].number == 40, "same-key release precedes pending start");
     require(static_cast<int>(runtime.commands().executeJson(
-        R"({"type":"setPlaybackTempo","expectedRevision":2,"bpm":120})")["revision"]) == 3,
+        R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":120})")["revision"]) == 1,
         "retime started same-key note");
     eventually([&] { return processedRender(runtime, 2, output, written, consumed) && consumed; },
                "finish started same-key note");
@@ -3375,9 +3563,11 @@ void tailReceiptPauseTempo(const HummingbirdProfile& profile, bool fractional = 
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
-    const auto first = stream.applyScoreBatch({AppendMeasures{{
-        {"1/4", {{"0/1", fractional ? "2/1" : "3/1", "singleNote", "E1", "normal"}}}}}}, 0).inserted[0].id;
-    if (fractional) stream.updateTempoMap(140, {}, {}, 1);
+    MeasureData opening;
+    opening.timeSignature = "1/4";
+    opening.notes = {{"0/1", fractional ? "2/1" : "3/1", "singleNote", "E1", "normal"}};
+    if (fractional) opening.tempoChanges = std::vector<TempoChange>{{"0/1", 140}};
+    const auto first = stream.applyScoreBatch({AppendMeasures{{opening}}}, 0).inserted[0].id;
     std::mutex mutex;
     std::condition_variable cv;
     bool entered = false, release = false;
@@ -3413,8 +3603,9 @@ void tailReceiptPauseTempo(const HummingbirdProfile& profile, bool fractional = 
     require(!runtime.render(128, output, written, consumed, blocked),
             "unconfirmed tail receipt blocks later plugin output");
     runtime.acknowledgeProcessed(receipt);
-    require(commands.executeJson(std::string(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":)") +
-                                 (fractional ? "2" : "1") + "}")["error"].isVoid(),
+    const auto retime = commands.executeJson(
+        R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
+    require(retime["error"].isVoid(),
             "retime held voice while paused at the score tail");
     {
         std::lock_guard lock(mutex);
@@ -3468,7 +3659,7 @@ void tailRoundedOnsetWithoutWorker(const HummingbirdProfile& profile, bool tempo
     if (tempoBeforeStart)
     {
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "accept tempo change at exhausted rounded tail before trigger");
         {
             std::lock_guard lock(mutex);
@@ -3490,7 +3681,7 @@ void tailRoundedOnsetWithoutWorker(const HummingbirdProfile& profile, bool tempo
             "rounded tail trigger does not wait for worker preparation");
     if (tempoWhileInFlight)
         require(static_cast<int>(runtime.commands().executeJson(
-            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 2,
+            R"({"type":"setPlaybackTempo","expectedRevision":1,"bpm":60})")["revision"]) == 1,
             "retime rounded tail while its trigger receipt is in flight");
     runtime.acknowledgeProcessed(receipt);
     {
@@ -3900,7 +4091,7 @@ void tempoAtDelayedWindowBoundary(const HummingbirdProfile& profile)
             "held voice starts before boundary tempo change");
     const auto changed = commands.executeJson(
         R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(changed["revision"]) == 2 &&
+    require(static_cast<int>(changed["revision"]) == 1 &&
             changed["position"]["measureId"] == juce::String(first) &&
             changed["position"]["beatOffset"] == "499/500",
             "tempo edit is accepted at the exhausted safe boundary");
@@ -4008,11 +4199,12 @@ void spanningReadAhead(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
     ScoreStream stream(":memory:", converter.capabilities());
+    MeasureData next;
+    next.timeSignature = "4/4";
+    next.tempoChanges = std::vector<TempoChange>{{"1/1", 60}};
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
-        {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {}}}}}, 0);
+        {"4/4", {{"0/1", "6/1", "singleNote", "E1", "normal"}}}, next}}}, 0);
     const auto first = batch.inserted[0].id, second = batch.inserted[1].id;
-    stream.updateTempoMap(120, {{{second, "1/1"}, 60}}, {}, 1);
     try
     {
         const auto plan = prepareScorePlan(stream, converter, {first, "0/1"}, 1, 48000, 96, 16, PlanMode::startOrSeek);
@@ -4031,18 +4223,18 @@ void spanningReadAhead(const HummingbirdProfile& profile)
     std::uint32_t consumed = 0;
     eventually([&] { return processedRender(runtime, 128, output, written, consumed); }, "spanning onset");
     require(written == 3 && output[2].number == 40 && consumed == 128, "spanning onset is rendered");
-    auto changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":2})");
-    require(static_cast<int>(changed["revision"]) == 3 && changed["position"]["beatOffset"] == "1/750",
+    auto changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
+    require(static_cast<int>(changed["revision"]) == 1 && changed["position"]["beatOffset"] == "1/750",
             "first tempo change is at the next unrendered sample");
-    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
-    require(static_cast<int>(changed["revision"]) == 4 && changed["position"]["beatOffset"] == "1/750",
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":1})");
+    require(static_cast<int>(changed["revision"]) == 1 && changed["position"]["beatOffset"] == "1/750",
             "coalesced tempo changes preserve the same boundary");
     std::uint64_t elapsed = 128;
     std::vector<TimedMidi> events;
     renderTo(runtime, 144085, elapsed, events);
     require(events.empty(), "spanning voice survives across the retimed window");
-    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":4})");
-    require(static_cast<int>(changed["revision"]) == 5 && changed["position"]["measureId"] == second &&
+    changed = runtime.commands().executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":1})");
+    require(static_cast<int>(changed["revision"]) == 1 && changed["position"]["measureId"] == second &&
             changed["position"]["beatOffset"] == "47999/96000",
             "spanning tempo uses next unrendered position including the preceding window's sample phase");
     renderTo(runtime, 204086, elapsed, events);
@@ -4068,12 +4260,8 @@ void spanningAppendedWindows(const HummingbirdProfile& profile)
     eventually([&] { return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData"; },
                "enter waiting with long voice");
     require(processedRender(runtime, 12000, output, written, consumed) && written == 0, "advance voice during waiting");
-    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[]}]}]})");
+    const auto appended = commands.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]},{"timeSignature":"4/4","notes":[],"tempoChanges":[{"beatOffset":"0/1","bpm":60}]}]}]})");
     require(static_cast<int>(appended["revision"]) == 2, "append two windows");
-    const auto third = appended["inserted"][1]["id"].toString().toStdString();
-    const auto changed = commands.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                                              third + R"(","beatOffset":"0/1"},"bpm":60}],"deletePoints":[],"expectedRevision":2})");
-    require(static_cast<int>(changed["revision"]) == 3, "set tempo beyond appended read-ahead");
     std::uint64_t elapsed = 0;
     std::vector<TimedMidi> events;
     renderTo(runtime, 96000, elapsed, events);
@@ -4191,7 +4379,7 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
                    "render part of appended preparation");
         const auto changed = commands.executeJson(
             R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
-        require(static_cast<int>(changed["revision"]) == 3, "tempo change during appended preparation");
+        require(static_cast<int>(changed["revision"]) == 2, "tempo change during appended preparation");
         bool triggered = false;
         std::uint32_t renderedAfterEdit = 0;
         std::uint32_t triggerAfterEdit = 0;
@@ -4249,6 +4437,45 @@ void waitingAppendAtBeatZero(const HummingbirdProfile& profile, std::uint32_t te
     }
 }
 
+void waitingAppendAppliesBeatZeroTempoBeforeNotes(const HummingbirdProfile& profile)
+{
+    HummingbirdMidi converter(profile);
+    ScoreStream stream(":memory:", converter.capabilities());
+    const auto first = stream.applyScoreBatch({AppendMeasures{{{"1/4", {}}}}}, 0).inserted[0].id;
+    PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
+    auto& commands = runtime.commands();
+    require(commands.executeJson(R"({"type":"startPlayback","position":{"measureId":")" + first +
+                                 R"(","beatOffset":"0/1"}})")["error"].isVoid(),
+            "start before tempo-bearing waiting append");
+
+    std::uint64_t elapsed = 0;
+    std::vector<TimedMidi> events;
+    renderTo(runtime, 24096, elapsed, events);
+    eventually([&] {
+        return commands.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "WaitingForData";
+    }, "wait at the original score end");
+
+    const auto appended = commands.executeJson(
+        R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","tempoChanges":[{"beatOffset":"0/1","bpm":60}],"notes":[{"beatOffset":"0/1","duration":"1/2","kind":"singleNote","notation":"E1","articulation":"normal"},{"beatOffset":"1/1","duration":"1/4","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
+    require(static_cast<int>(appended["revision"]) == 2, "append the first tempo-bearing measure");
+    eventually([&] {
+        const auto status = commands.executeJson(R"({"type":"getPlaybackStatus"})");
+        return status["state"] == "Playing" || !status["lastError"].isVoid();
+    }, "resume from waiting with the new measure");
+
+    renderTo(runtime, 72224, elapsed, events);
+    std::vector<std::uint64_t> onsets;
+    for (const auto& [sample, event] : events)
+        if (event.role == MidiRole::trigger && event.message == MidiMessage::noteOn &&
+            (event.number == 40 || event.number == 41))
+            onsets.push_back(sample);
+
+    require(runtime.lastError().empty() && onsets.size() == 2 &&
+            onsets[0] == 24144 && onsets[1] == 72144 &&
+            onsets[1] - onsets[0] == 48000,
+            "the appended measure's beat-zero tempo controls MIDI timing from its first note");
+}
+
 void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
 {
     HummingbirdMidi converter(profile);
@@ -4277,11 +4504,11 @@ void tempoEditWithSubSampleHeldNote(const HummingbirdProfile& profile)
     eventually([&] { return processedRender(runtime, 24, output, written, consumed); },
                "render preparation before first tempo edit");
     auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":400,"expectedRevision":2})");
-    require(static_cast<int>(changed["revision"]) == 3, "shorten held note below one sample");
+    require(static_cast<int>(changed["revision"]) == 2, "shorten held note below one sample");
     eventually([&] { return processedRender(runtime, 1, output, written, consumed); },
                "render replanned preparation");
-    changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":3})");
-    require(static_cast<int>(changed["revision"]) == 4, "edit tempo again during preparation");
+    changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":90,"expectedRevision":2})");
+    require(static_cast<int>(changed["revision"]) == 2, "edit tempo again during preparation");
     eventually([&] {
         return !runtime.lastError().empty() || processedRender(runtime, 25, output, written, consumed);
     }, "finish preparation after second tempo edit");
@@ -4405,9 +4632,9 @@ void spanningSeek(const HummingbirdProfile& profile)
     ScoreStream stream(":memory:", converter.capabilities());
     const auto batch = stream.applyScoreBatch({AppendMeasures{{
         {"4/4", {{"0/1", "10/1", "singleNote", "E1", "normal"}}},
-        {"4/4", {}}, {"4/4", {{"1/1", "1/1", "singleNote", "F1", "normal"}}}}}}, 0);
+        {"4/4", {}}, {"4/4", {{"1/1", "1/1", "singleNote", "F1", "normal"}},
+                      std::vector<TempoChange>{{"1/1", 60}}}}}}, 0);
     const auto second = batch.inserted[1].id, third = batch.inserted[2].id;
-    stream.updateTempoMap(120, {{{third, "1/1"}, 60}}, {}, 1);
     PlaybackRuntime runtime(stream, {profile, 48000, 96, 1, 16});
     require(runtime.commands().executeJson(R"({"type":"startPlayback","position":{"measureId":")" + second +
                                            R"(","beatOffset":"1/1"}})")["error"].isVoid(), "seek into held note");
@@ -4442,7 +4669,7 @@ void failedEditCapture(const HummingbirdProfile& profile)
                "render after rejected edit");
     require(written == 0, "no MIDI after rejected edit");
     const auto changed = commands.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-    require(static_cast<int>(changed["revision"]) == 2 && changed["position"]["beatOffset"] == "751/750",
+    require(static_cast<int>(changed["revision"]) == 1 && changed["position"]["beatOffset"] == "751/750",
             "tempo uses position after rejected edit");
     eventually([&] { return processedRender(runtime, 150000, output, written, consumed); }, "render retimed tail");
     require(consumed == 143936 && written == 0, "voice remains active at tail");
@@ -5565,6 +5792,11 @@ void captureStopCancellationAndFailure(const HummingbirdProfile& profile)
 int main(int argc, char** argv) try
 {
     HummingbirdProfile profile{5, 96, 17, 40, 100, 23, 1000us, {}, {}, {}};
+    if (argc == 2 && std::string(argv[1]) == "--multi-measure-repair")
+    {
+        multiMeasureRepairIsAtomic(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--cross-measure-connections")
     {
         crossMeasureConnections();
@@ -5578,6 +5810,8 @@ int main(int argc, char** argv) try
         playedDeletionRejectsHeldConflict(profile, 2);
         playedDeletionRetimesHeldVoice(profile, false);
         playedDeletionRetimesHeldVoice(profile, true);
+        playedDeletionRetimesHeldVoice(profile, false, true);
+        playedDeletionRetimesHeldVoice(profile, true, true);
         deleteArchivedPlayedMeasure(profile);
         playedDeletionAtBoundary(profile);
         playedDeletionDuringReceipt(profile);
@@ -5664,6 +5898,11 @@ int main(int argc, char** argv) try
     if (argc == 2 && std::string(argv[1]) == "--invalid-tempo-position")
     {
         invalidSavedTempoPosition(profile);
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--current-tempo")
+    {
+        currentTempoIsRuntimeState(profile);
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--read-ahead-boundary")
@@ -5956,6 +6195,11 @@ int main(int argc, char** argv) try
         waitingAppendAtBeatZero(profile, 32, true);
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--waiting-append-tempo-event")
+    {
+        waitingAppendAppliesBeatZeroTempoBeforeNotes(profile);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--waiting-append-short-voice")
     {
         tempoEditWithSubSampleHeldNote(profile);
@@ -6024,7 +6268,7 @@ int main(int argc, char** argv) try
             return playingStatus["position"]["beatOffset"] == "1/750" && playingStatus["lastError"].isVoid();
         }, "worker updates playback position without status-side clock tracking");
         auto result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":60,"expectedRevision":1})");
-        require(static_cast<int>(result["revision"]) == 2 && result["position"]["beatOffset"] == "1/750",
+        require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "1/750",
                 "tempo command captures next unrendered sample");
         eventually([&] { return render(192000); }, "automatic tempo replan");
         require(consumed == 191936, "block is split exactly at the score boundary");
@@ -6032,19 +6276,16 @@ int main(int argc, char** argv) try
                    "automatic score end");
         eventually([&] { return render(12000); }, "held note advances while waiting");
         require(written == 0, "waiting block contains no MIDI");
-        result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":2})");
-        require(static_cast<int>(result["revision"]) == 3 && result["position"]["beatOffset"] == "4/1",
+        result = api.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":1})");
+        require(static_cast<int>(result["revision"]) == 1 && result["position"]["beatOffset"] == "4/1",
                 "waiting tempo command");
         eventually([&] { return render(12000); }, "automatic waiting retime");
         require(written == 0, "voice survives waiting tempo");
-        result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}]}]}]})");
-        require(static_cast<int>(result["revision"]) == 4, "append");
+        result = api.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[{"beatOffset":"1/1","duration":"1/1","kind":"singleNote","notation":"F1","articulation":"normal"}],"tempoChanges":[{"beatOffset":"1/2","bpm":60}]}]}]})");
+        require(static_cast<int>(result["revision"]) == 2, "append");
         const auto next = result["inserted"][0]["id"].toString().toStdString();
         eventually([&] { return api.executeJson(R"({"type":"getPlaybackStatus"})")["state"] == "Playing"; },
                    "worker resumes appended score");
-        result = api.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[{"position":{"measureId":")" +
-                                 next + R"(","beatOffset":"1/2"},"bpm":60}],"deletePoints":[],"expectedRevision":4})");
-        require(static_cast<int>(result["revision"]) == 5, "future tempo edit");
         eventually([&] { return render(40000); }, "replan after waiting");
         require(written == 3 && output[2].number == 41 && output[2].sampleOffset == 36000,
                 "future onset uses new tempo");
