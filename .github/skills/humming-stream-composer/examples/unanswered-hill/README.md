@@ -1,6 +1,6 @@
 # 返事のない坂
 
-「同じ問いに、違う返事をする」。短い三音を覚えてもらい、伴奏が引いた後に和声を変えて再び聴かせます。120 BPM、20小節。[譜面](score.json)／[隔離通し再生の音声（未聴取）](isolated-render.flac)／[試作録音](https://github.com/user-attachments/assets/ae967e34-2ba8-46fe-9913-e1904e105d2d)（[元の説明](https://github.com/soymushroom/humming-stream/pull/145#issuecomment-8031566045)）。
+「同じ問いに、違う返事をする」。短い三音を覚えてもらい、伴奏が引いた後に和声を変えて再び聴かせます。120 BPM、20小節。[譜面](score.json)／[隔離通し再生の音声（未聴取）](isolated-render.flac)。
 
 ## 構成と進行
 
@@ -25,4 +25,4 @@
 
 ## 確認状況
 
-試作動画はHummingbird単独の録音として掲載されています。小節とテンポはその試作に基づきます。[隔離MCPでの譜面検証と通し再生](../README.md)を行いましたが、人による聴取確認は未実施です。
+[隔離MCPでの譜面検証と通し再生](../README.md)を行いましたが、人による聴取確認は未実施です。

@@ -363,10 +363,10 @@ juce::var ScoreCommands::execute(const juce::var& command)
             if (!lease) throw ScoreError("PlaybackUnavailable", "playback edit guard unavailable");
             if (stream.revision() != revision) throw ScoreError("RevisionConflict", "stale revision");
             if (!scoreWritesAvailable) throw ScoreError("PlaybackUnavailable", "score validation requires a playback profile");
-            auto batch = stream.validateScoreBatch(ops, revision, lease->guard, std::move(memo),
-                                                   std::nullopt, candidateValidator);
+            stream.validateScoreBatch(ops, revision, lease->guard, std::move(memo),
+                                      std::nullopt, candidateValidator);
             put(result, "valid", V(true));
-            put(result, "revision", integer(batch.revision));
+            put(result, "revision", integer(revision));
         }
         else if (type == "applyScoreBatch")
         {

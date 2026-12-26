@@ -243,6 +243,9 @@ test("the Composer Skill authorizes ordinary composition and requires safe valid
   assert.match(skill, /unknown outcome|unknown response/i);
   assert.match(skill, /Session info[\s\S]*Model[\s\S]*Request[\s\S]*Thinking[\s\S]*Plan/);
   assert.match(skill, /saved score[\s\S]*memo[\s\S]*start measure/i);
+  assert.match(skill, /`measure` field of `getMeasure`/);
+  assert.match(skill, /omitted `tempoChanges` and an empty array both mean no tempo events/i);
+  assert.match(skill, /omitted single-note `articulation` and `"normal"` are equivalent/i);
   assert.match(skill, /proposal|preview/i);
 });
 
@@ -479,7 +482,7 @@ test("the Composer Skill specifies continuation insertion, tempo compensation, a
   assert.match(skill, /original BPM is not known from the score, ask rather than guessing/i);
   assert.match(
     skill,
-    /use `getScoreContinuations` on the existing following piece's first measure[\s\S]*After saving, check continuation notes/i,
+    /If there is a following piece[\s\S]*use `getScoreContinuations` on its first measure[\s\S]*After saving, check continuation notes/i,
   );
   assert.match(skill, /if tempo compensation was applied[\s\S]*report its restored BPM/i);
 });
