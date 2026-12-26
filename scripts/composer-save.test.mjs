@@ -479,7 +479,7 @@ test("the Composer Skill specifies continuation insertion, tempo compensation, a
   assert.match(skill, /original BPM is not known from the score, ask rather than guessing/i);
   assert.match(
     skill,
-    /use `getScoreContinuations` on the existing following piece's first measure[\s\S]*After saving, check continuation notes/i,
+    /If there is a following piece[\s\S]*use `getScoreContinuations` on its first measure[\s\S]*After saving, check continuation notes/i,
   );
   assert.match(skill, /if tempo compensation was applied[\s\S]*report its restored BPM/i);
 });

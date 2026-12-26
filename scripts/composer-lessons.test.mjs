@@ -4,6 +4,21 @@ import test from "node:test";
 
 const root = new URL("../.github/skills/humming-stream-composer/examples/", import.meta.url);
 
+test("the bundled skill directly locates each named lesson and its score and audio", async () => {
+  const skill = await readFile(new URL("../SKILL.md", root), "utf8");
+  for (const [title, folder] of [
+    ["青信号の裏拍", "green-light"],
+    ["返事のない坂", "unanswered-hill"],
+  ]) {
+    assert.ok(skill.includes(`[${title}](examples/${folder}/README.md)`));
+    const lesson = await readFile(new URL(`${folder}/README.md`, root), "utf8");
+    assert.ok(lesson.includes("[譜面](score.json)"));
+    assert.ok(lesson.includes("](isolated-render.flac)"));
+    assert.ok((await readFile(new URL(`${folder}/isolated-render.flac`, root))).length > 0);
+    assert.ok((await score(folder)).length > 0);
+  }
+});
+
 async function score(name) {
   return JSON.parse(await readFile(new URL(`${name}/score.json`, root), "utf8"));
 }
