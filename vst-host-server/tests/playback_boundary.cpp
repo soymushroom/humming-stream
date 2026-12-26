@@ -183,12 +183,12 @@ int main()
     require(detection.takeNotice(notice), "detect start notice");
     detection.reachedEnd();
     require(detection.takeNotice(notice), "detect waiting notice");
-    result = detectionApi.executeJson(R"({"type":"updateTempoMap","defaultBpm":120,"upsertPoints":[],"deletePoints":[],"expectedRevision":1})");
-    require(static_cast<int>(result["revision"]) == 2 && detection.takeScoreChange() &&
+    result = detectionApi.executeJson(R"({"type":"setPlaybackTempo","bpm":120,"expectedRevision":1})");
+    require(static_cast<int>(result["revision"]) == 1 && detection.takeScoreChange() &&
             !detection.detectAppended(), "tempo notification does not simulate an append");
-    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":1,"operations":[{"op":"appendMeasures","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     const auto appendedId = result["inserted"][0]["id"].toString().toStdString();
-    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":3,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
+    result = detectionApi.executeJson(R"({"type":"applyScoreBatch","expectedRevision":2,"operations":[{"op":"insertMeasuresBefore","beforeMeasureId":")" +
                                      appendedId + R"(","measures":[{"timeSignature":"4/4","notes":[]}]}]})");
     const auto insertedId = result["inserted"][0]["id"].toString().toStdString();
     require(detection.takeScoreChange() && detection.detectAppended() && detection.takeNotice(notice) &&
